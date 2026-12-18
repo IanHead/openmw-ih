@@ -184,9 +184,10 @@ namespace MWRender
         for (unsigned int i = 0; i < w * h; ++i)
         {
             float d = mDepthPixels[i];
-            // MOC depth is 1/w (reciprocal clip-space w). 0 = far/empty, larger = closer.
-            // Clamp and invert for visualization: dark = far, bright = near
-            imageData[i] = std::min(d * 50.0f, 1.0f);
+            // MOC depth is 1/w (reciprocal clip-space w). 0 = far, larger = closer;
+            // untouched pixels hold MOC's clear value -1.
+            // Clamp for visualization: dark = far or empty, bright = near
+            imageData[i] = std::clamp(d * 50.0f, 0.0f, 1.0f);
         }
         mDebugImage->dirty();
 
