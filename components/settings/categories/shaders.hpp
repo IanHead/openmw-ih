@@ -38,6 +38,8 @@ namespace Settings
         SettingValue<std::string> mTerrainSpecularMapPattern{ mIndex, "Shaders", "terrain specular map pattern" };
         SettingValue<bool> mApplyLightingToEnvironmentMaps{ mIndex, "Shaders", "apply lighting to environment maps" };
         SettingValue<bool> mClusteredLighting{ mIndex, "Shaders", "clustered lighting" };
+        // Native Vulkan renderer: shade the main view's point lights from a GPU cluster grid.
+        SettingValue<bool> mVulkanClusteredLighting{ mIndex, "Shaders", "vulkan clustered lighting" };
         SettingValue<bool> mClassicFalloff{ mIndex, "Shaders", "classic falloff" };
         SettingValue<bool> mMatchSunlightToSun{ mIndex, "Shaders", "match sunlight to sun" };
         SettingValue<float> mLightRadiusMultiplier{ mIndex, "Shaders", "light radius multiplier",

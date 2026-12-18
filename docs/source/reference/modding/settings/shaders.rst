@@ -206,6 +206,29 @@ Shaders Settings
       It is highly recommended to use this with per-pixel lighting enabled as vertex lighting can cause light pop at screen edges.
 
 .. omw-setting::
+   :title: vulkan clustered lighting
+   :type: boolean
+   :range: true, false
+   :default: false
+
+   Vulkan renderer only. Shades the main view's point lights the way
+   ``clustered lighting`` does for OpenGL: every visible point light is
+   uploaded once per frame, a compute pass bins the lights into a
+   16 x 8 x 24 view-frustum grid (screen tiles times logarithmic depth slices
+   up to ``maximum light distance``), and each pixel or vertex shades from its
+   cluster's list, up to 512 lights per cluster. The per-object light limit
+   (``max lights``) no longer applies to the main view, and the CPU no longer
+   builds per-object light lists for it.
+
+   Point lights are bounded by their radius in this mode, so ``classic falloff``
+   does not apply to the main view. Lights carried by an actor also light that
+   actor. Water reflections, the character preview and other offscreen views
+   keep per-object light lists.
+
+   It is separate from ``clustered lighting``, which configures the OpenGL
+   renderer and requires OpenGL 4.3. It can be toggled while the game runs.
+
+.. omw-setting::
    :title: light radius multiplier
    :type: float32
    :range: 1.0-100.0
