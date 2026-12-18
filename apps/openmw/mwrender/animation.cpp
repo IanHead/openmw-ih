@@ -1014,14 +1014,18 @@ namespace MWRender
             state.mLoopStopTime = std::numeric_limits<float>::max();
         }
         state.mStopTime = stopkey->first;
-        // Attack wind-ups and bow draws hold at "max attack": ease the shown
-        // pose into that hold instead of stopping dead (see AnimationTime).
-        constexpr std::string_view holdKey = "max attack";
-        const bool hold = stop.size() >= holdKey.size()
-            && Misc::StringUtils::ciEqual(stop.substr(stop.size() - holdKey.size()), holdKey);
-        *state.mEaseStop = hold ? state.mStopTime : -1.f;
-
         state.setTime(state.mStartTime + ((state.mStopTime - state.mStartTime) * startpoint));
+
+        // Attack wind-ups and bow draws hold at "max attack", and weapon
+        // equip/unequip end abruptly: ease the shown pose into those stops
+        // instead of stopping dead (see AnimationTime).
+        const auto endsWith = [&](std::string_view key) {
+            return stop.size() >= key.size() && Misc::StringUtils::ciEqual(stop.substr(stop.size() - key.size()), key);
+        };
+        EaseStop& ease = *state.mEaseStop;
+        ease.mStop = (endsWith("max attack") || endsWith("equip stop")) ? state.mStopTime : -1.f;
+        ease.mWindow = std::min(Settings::game().mAnimationHoldEasing.get(), state.mStopTime - state.getTime());
+        ease.mClock = ease.mLast = state.getTime();
 
         // mLoopStartTime and mLoopStopTime normally get assigned when encountering these keys while playing the
         // animation (see handleTextKey). But if startpoint is already past these keys, or start time is == stop time,
@@ -1399,6 +1403,15 @@ namespace MWRender
 
                 if (timepassed <= 0.0f)
                     break;
+            }
+
+            // The easing clock keeps running after the logical time reaches a
+            // held stop, so the shown pose can glide in (see AnimationTime).
+            if (EaseStop& ease = *state.mEaseStop; ease.mStop >= 0.f)
+            {
+                const float time = state.getTime();
+                ease.mClock = time < ease.mLast ? time : std::max(ease.mClock + duration * state.mSpeedMult, time);
+                ease.mLast = time;
             }
 
             if (!state.mPlaying && state.mAutoDisable)
@@ -2073,19 +2086,18 @@ namespace MWRender
         if (!mTimePtr)
             return 0.f;
         const float time = *mTimePtr;
-        // Ease the shown pose into a held stop (attack wind-up, bow draw): over
-        // the last `window` seconds, f(u) = u + u^2 - u^3 keeps the speed
-        // continuous on entry (f'(0) = 1) and lands with zero speed at the hold
-        // (f'(1) = 0). Gameplay reads the logical time, which is untouched.
-        if (mEaseStopPtr && *mEaseStopPtr >= 0.f)
+        // Ease the shown pose into a stop (attack wind-up hold, end of equip or
+        // unequip). From `window` before the stop, the shown speed falls
+        // linearly from full to zero over 2 * window of (unclamped) clock time,
+        // so it never speeds up and lands gently, `window` after the logical
+        // time arrived. Gameplay reads the logical time, which is untouched.
+        if (mEaseStopPtr && mEaseStopPtr->mStop >= 0.f && mEaseStopPtr->mWindow > 0.f)
         {
-            const float stop = *mEaseStopPtr;
-            const float window = Settings::game().mAnimationHoldEasing;
-            if (window > 0.f && time > stop - window && time <= stop)
-            {
-                const float u = (time - (stop - window)) / window;
-                return stop - window + window * (u + u * u - u * u * u);
-            }
+            const EaseStop& ease = *mEaseStopPtr;
+            const float w = ease.mWindow;
+            const float tau = ease.mClock - (ease.mStop - w);
+            if (tau > 0.f)
+                return tau >= 2.f * w ? ease.mStop : ease.mStop - w + tau - tau * tau / (4.f * w);
         }
         return time;
     }

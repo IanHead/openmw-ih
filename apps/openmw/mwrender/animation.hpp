@@ -130,17 +130,25 @@ namespace MWRender
             NodeMap;
 
     protected:
+        struct EaseStop
+        {
+            float mStop = -1.f; // Stop time eased into, or < 0 for none.
+            float mWindow = 0.f; // Easing starts this long (animation time) before the stop.
+            float mClock = 0.f; // Animation time that keeps running through the hold.
+            float mLast = 0.f; // Logical time last frame (detects restarts).
+        };
+
         class AnimationTime : public SceneUtil::ControllerSource
         {
         private:
             std::shared_ptr<float> mTimePtr;
-            std::shared_ptr<float> mEaseStopPtr;
+            std::shared_ptr<EaseStop> mEaseStopPtr;
 
         public:
             void setTimePtr(std::shared_ptr<float> time) { mTimePtr = std::move(time); }
             std::shared_ptr<float> getTimePtr() const { return mTimePtr; }
             /// Display-only easing into a held stop (logical time is unchanged).
-            void setEaseStopPtr(std::shared_ptr<float> stop) { mEaseStopPtr = std::move(stop); }
+            void setEaseStopPtr(std::shared_ptr<EaseStop> stop) { mEaseStopPtr = std::move(stop); }
 
             float getValue(osg::NodeVisitor* nv) override;
         };
@@ -162,8 +170,9 @@ namespace MWRender
             float mStopTime = 0;
 
             std::shared_ptr<float> mTime = std::make_shared<float>(0.0f);
-            // Stop time the displayed pose eases into (a held wind-up), or < 0.
-            std::shared_ptr<float> mEaseStop = std::make_shared<float>(-1.0f);
+            // Display-only easing into the stop of this section (attack wind-up
+            // hold, end of equip/unequip); see Animation::AnimationTime.
+            std::shared_ptr<EaseStop> mEaseStop = std::make_shared<EaseStop>();
             float mSpeedMult = 1;
 
             bool mPlaying = false;

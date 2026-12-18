@@ -356,7 +356,7 @@ LightFlickerMovementTooltip: "Vulkan renderer only. How far, in world units, fli
 LightFlickerStrengthValue: "Flicker Strength ({value, number, ::.00})"
 LightFlickerStrengthTooltip: "How much flickering lights vary in brightness: 1 is the original game, 0 is steady. Average brightness stays the same. Default: 0.25."
 AnimationHoldEasingValue: "Attack Wind-up Easing ({value, number, ::.00} s)"
-AnimationHoldEasingTooltip: "Attack wind-ups and bow draws ease into their held pose instead of stopping dead. Visual only."
+AnimationHoldEasingTooltip: "Attack wind-ups, bow draws and weapon equip/unequip glide to a stop instead of stopping dead. Visual only. Default: 0.20."
 AnimationHoldEasingLow: "Abrupt"
 SmoothStepping: "Smooth Stepping"
 SmoothSteppingTooltip: "Ease actors and the camera up or down stairs and ledges instead of snapping. Visual only: collision, gameplay positions and step heights are unchanged."

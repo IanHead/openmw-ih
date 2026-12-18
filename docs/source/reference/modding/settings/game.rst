@@ -491,12 +491,13 @@ Game Settings
    :title: animation hold easing
    :type: float
    :range: 0 to 0.5
-   :default: 0.15
+   :default: 0.2
 
-   Seconds over which attack wind-ups and bow draws ease into their held pose
-   ("max attack") instead of stopping dead. Only the shown pose is eased; attack
-   timing and strength use the original animation time. 0 restores the abrupt
-   stop.
+   Attack wind-ups and bow draws (into their held "max attack" pose) and weapon
+   equip/unequip glide to a stop instead of stopping dead. The shown motion
+   starts slowing this many seconds before the end and settles the same time
+   after it. Only the shown pose is eased; attack timing and strength use the
+   original animation time. 0 restores the abrupt stop.
 
 .. omw-setting::
    :title: rebalance soul gem values
