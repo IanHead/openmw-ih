@@ -7,6 +7,7 @@
 #include <components/sceneutil/lightmanager.hpp>
 
 #include <components/misc/rng.hpp>
+#include <components/settings/values.hpp>
 
 namespace SceneUtil
 {
@@ -19,6 +20,8 @@ namespace SceneUtil
         , mLastTime(0.0)
         , mTicksToAdvance(0.f)
     {
+        for (float& phase : mWander)
+            phase = Misc::Rng::rollClosedProbability() * 6.2831853f;
     }
 
     void LightController::setType(LightController::LightType type)
@@ -38,6 +41,19 @@ namespace SceneUtil
 
         SceneUtil::Light* light = node->getLight(nv->getTraversalNumber());
 
+        if (mOpenFlame)
+        {
+            // Open flames (fires, braziers, torches; not lanterns) wander
+            // smoothly: two incommensurate sines per axis with this light's
+            // own phases, about unit length, less vertical than lateral. The
+            // light manager scales it and limits it to lights near the camera.
+            const float t = static_cast<float>(time - mStartTime) * Settings::shaders().mLightFlickerSpeed.get();
+            const auto wave = [&](int axis) {
+                return 0.65f * std::sin(t * 2.3f + mWander[axis]) + 0.35f * std::sin(t * 5.1f + mWander[axis + 3]);
+            };
+            node->setFlickerOffset(osg::Vec3f(wave(0), wave(1), 0.6f * wave(2)));
+        }
+
         if (mType == LT_Normal)
         {
             light->setDiffuse(mDiffuseColor);
@@ -46,8 +62,10 @@ namespace SceneUtil
             return;
         }
 
-        // Updating flickering at 15 FPS like vanilla.
-        constexpr float updateRate = 15.f;
+        const bool flicker = mType == LT_Flicker || mType == LT_FlickerSlow;
+        // Updating flickering at 15 FPS like vanilla; flicker (not pulse)
+        // speed is configurable.
+        const float updateRate = 15.f * (flicker ? Settings::shaders().mLightFlickerSpeed.get() : 1.f);
         mTicksToAdvance
             = static_cast<float>(time - mStartTime - mLastTime) * updateRate * 0.25f + mTicksToAdvance * 0.75f;
         mLastTime = time - mStartTime;

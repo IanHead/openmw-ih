@@ -26,6 +26,8 @@ namespace SceneUtil
         bool mPulse;
         bool mPulseSlow;
         bool mOffDefault;
+        // Open flame (fires, braziers, torches; not lanterns): ESM3 "Fire" flag.
+        bool mFire = false;
 
         osg::Vec4 mColor;
         float mRadius;

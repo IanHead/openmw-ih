@@ -4,6 +4,8 @@
 #include <components/sceneutil/nodecallback.hpp>
 #include <osg/Vec4f>
 
+#include <array>
+
 namespace SceneUtil
 {
 
@@ -25,6 +27,8 @@ namespace SceneUtil
         LightController();
 
         void setType(LightType type);
+        /// Open flame (ESM "Fire" flag): the light wanders slightly near the camera.
+        void setOpenFlame(bool openFlame) { mOpenFlame = openFlame; }
 
         void setDiffuse(const osg::Vec4f& color);
         void setSpecular(const osg::Vec4f& color);
@@ -40,6 +44,8 @@ namespace SceneUtil
         double mStartTime;
         double mLastTime;
         float mTicksToAdvance;
+        std::array<float, 6> mWander{}; // Flame-movement phases, per light.
+        bool mOpenFlame = false;
     };
 
 }

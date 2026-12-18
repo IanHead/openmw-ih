@@ -160,6 +160,17 @@ namespace SceneUtil
 
         float getActorFade() const { return mActorFade; }
 
+        /// Flame movement of a flickering light: a smooth, roughly unit-length
+        /// world-space offset set by its LightController. The light manager
+        /// scales it by the configured amplitude and the camera distance.
+        void setFlickerOffset(const osg::Vec3f& offset) { mFlickerOffset = offset; }
+        const osg::Vec3f& getFlickerOffset() const { return mFlickerOffset; }
+
+    private:
+        osg::Vec3f mFlickerOffset;
+
+    public:
+
         void setEmpty(bool empty) { mEmpty = empty; }
 
         bool getEmpty() const { return mEmpty; }
@@ -320,6 +331,22 @@ namespace SceneUtil
 
         float mPointLightRadiusMultiplier;
         float mPointLightFadeEnd;
+
+        // Flame movement of nearby flickering lights (see setFlickerEye).
+        osg::Vec3f mFlickerEye;
+        bool mHasFlickerEye = false;
+        float mFlickerAmplitude = 0;
+
+    public:
+        /// Main-view eye position for the current frame. Only flickering lights
+        /// near it move, so distant lights keep stable (cacheable) shadows.
+        void setFlickerEye(const osg::Vec3f& eye)
+        {
+            mFlickerEye = eye;
+            mHasFlickerEye = true;
+        }
+
+    private:
         float mPointLightFadeStart;
 
         int mMaxLights;

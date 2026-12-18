@@ -13,6 +13,7 @@ namespace SceneUtil
         , mPulse(light.mData.mFlags & ESM::Light::Pulse)
         , mPulseSlow(light.mData.mFlags & ESM::Light::PulseSlow)
         , mOffDefault(light.mData.mFlags & ESM::Light::OffDefault)
+        , mFire(light.mData.mFlags & ESM::Light::Fire)
         , mColor(SceneUtil::colourFromRGB(light.mData.mColor))
         , mRadius(static_cast<float>(light.mData.mRadius))
 

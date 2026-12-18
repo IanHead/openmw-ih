@@ -37,6 +37,27 @@ Shaders Settings
    albedo. Mapped and authored PBR materials use linear-light shading.
 
 .. omw-setting::
+   :title: light flicker speed
+   :type: float
+   :range: 0.25 to 4
+   :default: 1.5
+
+   Animation speed of flickering lights (torches, candles, fires) relative to
+   the original game. Pulsing magical lights are not affected.
+
+.. omw-setting::
+   :title: light flicker movement
+   :type: float
+   :range: 0 to 16
+   :default: 3
+
+   Vulkan only. Open flames (lights with the "Fire" flag: fires, braziers,
+   torches; not lanterns) near the camera move by up to this many world units,
+   so their light and shadows waver like a real flame. The movement fades out
+   between 512 and 768 units from the camera, so distant lights keep their
+   cached shadows. 0 turns it off.
+
+.. omw-setting::
    :title: pbr lighting model
    :type: string
    :range: wareya, native

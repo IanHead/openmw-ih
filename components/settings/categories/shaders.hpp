@@ -22,6 +22,12 @@ namespace Settings
         SettingValue<bool> mClampLighting{ mIndex, "Shaders", "clamp lighting" };
         SettingValue<bool> mNativePbr{ mIndex, "Shaders", "native pbr" };
         // Vulkan PBR shading model: wareya's OpenMW-PBR lighting or the earlier native GGX model.
+        // Flickering lights (not pulsing ones): animation speed relative to
+        // vanilla, and flame movement in world units near the camera (0 = off).
+        SettingValue<float> mLightFlickerSpeed{ mIndex, "Shaders", "light flicker speed",
+            makeClampSanitizerFloat(0.25f, 4.f) };
+        SettingValue<float> mLightFlickerMovement{ mIndex, "Shaders", "light flicker movement",
+            makeClampSanitizerFloat(0.f, 16.f) };
         SettingValue<std::string> mPbrLightingModel{ mIndex, "Shaders", "pbr lighting model",
             makeEnumSanitizerString({ "wareya", "native" }) };
         SettingValue<bool> mPbrParallaxOcclusion{ mIndex, "Shaders", "pbr parallax occlusion" };

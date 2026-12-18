@@ -150,6 +150,7 @@ namespace SceneUtil
             ctrl->setType(SceneUtil::LightController::LT_Pulse);
         if (esmLight.mPulseSlow)
             ctrl->setType(SceneUtil::LightController::LT_PulseSlow);
+        ctrl->setOpenFlame(esmLight.mFire);
 
         lightSource->addUpdateCallback(ctrl);
 

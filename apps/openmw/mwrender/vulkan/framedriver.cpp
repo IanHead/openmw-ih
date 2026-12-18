@@ -3407,6 +3407,14 @@ namespace MWRender
                     = mFrameExterior && Settings::shadows().mWeatherShadowDiffusion ? weatherShadowDiffusion() : 0.f;
                 beginUpscaleFrame();
                 publishOcclusionDepth();
+                if (auto* manager = lightManager())
+                {
+                    // Open flames move only near the main view (keeps distant
+                    // point-light shadows cacheable).
+                    osg::Vec3d eye, center, up;
+                    mViewer.getCamera()->getViewMatrixAsLookAt(eye, center, up);
+                    manager->setFlickerEye(osg::Vec3f(eye));
+                }
                 mFrameFeatures = (mFrameExterior ? 0u : Render::SceneFeature::Interior)
                     | (mWareyaPbr ? Render::SceneFeature::WareyaPbr : 0u)
                     | (mPbrEnabled && Settings::shaders().mPbrParallaxOcclusion

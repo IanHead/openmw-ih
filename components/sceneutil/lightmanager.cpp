@@ -10,6 +10,7 @@
 #include <components/resource/scenemanager.hpp>
 #include <components/sceneutil/glextensions.hpp>
 #include <components/sceneutil/util.hpp>
+#include <components/settings/values.hpp>
 #include <components/shader/shadermanager.hpp>
 
 #include "memorybarrier.hpp"
@@ -510,6 +511,7 @@ namespace SceneUtil
             mPPLightBuffer->clear(frameNum);
 
         mLights.clear();
+        mFlickerAmplitude = std::max(0.f, Settings::shaders().mLightFlickerMovement.get());
         // Keep storage for live cameras, but invalidate all animated-light data.
         // This avoids rebuilding vector capacity and tree storage every frame.
         for (auto it = mLightsInViewSpace.begin(); it != mLightsInViewSpace.end();)
@@ -531,7 +533,23 @@ namespace SceneUtil
         LightSourceTransform l;
         l.mLightSource = lightSource;
         l.mWorldMatrix = worldMat;
-        osg::Vec3f pos = worldMat.getTrans();
+        // Flames near the camera dance slightly, so their shadows waver. The
+        // movement fades out by 768 units: distant lights stay still and keep
+        // their cached shadows. Every consumer (lighting, clustering, shadow
+        // matching) reads this one position, so lights and shadows agree.
+        if (mFlickerAmplitude > 0 && mHasFlickerEye)
+        {
+            const osg::Vec3f& unit = lightSource->getFlickerOffset();
+            if (unit.length2() > 0)
+            {
+                const float distance = (worldMat.getTrans() - mFlickerEye).length();
+                const float t = std::clamp((distance - 512.f) / 256.f, 0.f, 1.f);
+                const float weight = 1.f - t * t * (3.f - 2.f * t);
+                if (weight > 0)
+                    l.mWorldMatrix.setTrans(worldMat.getTrans() + unit * (mFlickerAmplitude * weight));
+            }
+        }
+        osg::Vec3f pos = l.mWorldMatrix.getTrans();
         lightSource->getLight(frameNum)->setPosition(osg::Vec4f(pos, 1.f));
 
         mLights.push_back(l);
