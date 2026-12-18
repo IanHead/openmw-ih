@@ -194,6 +194,35 @@
                         <Property key="TextAlign" value="Right"/>
                     </Widget>
                 </Widget>
+                <!-- Attack Wind-up Easing -->
+                <Widget type="Widget" position="300 344 290 54" align="Left Top">
+                    <Widget type="TextBox" skin="NormalText" position="0 0 290 16" align="Left Top" name="AnimationHoldEasingText">
+                        <UserString key="ToolTipType" value="Layout"/>
+                        <UserString key="ToolTipLayout" value="TextToolTip"/>
+                        <UserString key="Caption_Text" value="#{OMWEngine:AnimationHoldEasingTooltip}"/>
+                    </Widget>
+                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 20 290 14" align="Left Top">
+                        <Property key="Range" value="51"/>
+                        <Property key="Page" value="1"/>
+                        <Property key="WheelPage" value="1"/>
+                        <UserString key="SettingType" value="Slider"/>
+                        <UserString key="SettingCategory" value="Game"/>
+                        <UserString key="SettingName" value="animation hold easing"/>
+                        <UserString key="SettingValueType" value="Float"/>
+                        <UserString key="SettingMin" value="0"/>
+                        <UserString key="SettingMax" value="0.5"/>
+                        <UserString key="SettingLabelWidget" value="AnimationHoldEasingText"/>
+                        <UserString key="SettingLabelCaption" value="AnimationHoldEasingValue"/>
+                    </Widget>
+                    <Widget type="TextBox" skin="SandText" position="0 38 290 16" align="Left Top">
+                        <Property key="Caption" value="#{OMWEngine:AnimationHoldEasingLow}"/>
+                        <Property key="TextAlign" value="Left"/>
+                    </Widget>
+                    <Widget type="TextBox" skin="SandText" position="0 38 290 16" align="Left Top">
+                        <Property key="Caption" value="#{OMWEngine:SmoothSteppingTimeHigh}"/>
+                        <Property key="TextAlign" value="Right"/>
+                    </Widget>
+                </Widget>
             </Widget>
             <Widget type="TabItem">
                 <Property key="Caption" value=" #{OMWEngine:Audio} "/>
