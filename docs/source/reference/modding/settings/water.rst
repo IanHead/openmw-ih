@@ -106,6 +106,35 @@ Water Settings
    In interiors the lowest level is 2.
 
 .. omw-setting::
+   :title: reflection method
+   :type: string
+   :range: planar, ssr, hybrid
+   :default: hybrid
+
+   How the native Vulkan renderer produces water reflections. The OpenGL renderer
+   ignores this setting and always renders planar reflections.
+
+   .. list-table::
+      :header-rows: 1
+
+      * - Method
+        - Meaning
+      * - planar
+        - the whole scene is rendered again from a mirrored camera every frame,
+          as configured by "rtt size" and "reflection detail"
+      * - ssr
+        - screen-space reflections only: the water traces reflected rays through
+          the already rendered scene. No reflection camera is rendered, which saves
+          most of the reflection cost. Anything not on screen, such as objects
+          above the top of the screen, reflects the sky colour instead
+      * - hybrid
+        - screen-space reflections, falling back to a cheap planar reflection
+          where a ray leaves the screen or is hidden. The fallback is rendered at half
+          of "rtt size", shows only terrain and statics ("reflection detail"
+          is limited to 2), stops at a reduced distance, and is refreshed every
+          other frame while the camera is nearly still
+
+.. omw-setting::
    :title: rain ripple detail
    :type: int
    :range: 0, 1, 2

@@ -22,6 +22,9 @@ namespace Settings
         SettingValue<int> mRttSize{ mIndex, "Water", "rtt size", makeMaxSanitizerInt(1) };
         SettingValue<bool> mRefraction{ mIndex, "Water", "refraction" };
         SettingValue<int> mReflectionDetail{ mIndex, "Water", "reflection detail", makeClampSanitizerInt(0, 5) };
+        // Native Vulkan renderer only; OpenGL always renders planar reflections.
+        SettingValue<std::string> mReflectionMethod{ mIndex, "Water", "reflection method",
+            makeEnumSanitizerString({ "planar", "ssr", "hybrid" }) };
         SettingValue<int> mRainRippleDetail{ mIndex, "Water", "rain ripple detail", makeClampSanitizerInt(0, 2) };
         SettingValue<float> mSmallFeatureCullingPixelSize{ mIndex, "Water", "small feature culling pixel size",
             makeMaxStrictSanitizerFloat(0) };
