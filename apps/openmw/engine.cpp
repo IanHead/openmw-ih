@@ -105,6 +105,42 @@ namespace
             Log(Debug::Error) << "SDL error: " << SDL_GetError();
     }
 
+    // [Video] vulkan precompile shaders: compile every pipeline the settings
+    // can use before the first frame, under the loading screen. With a warm
+    // pipeline cache this finishes quickly and the label and bar never show.
+    void precompileShaders(Render::FrameDriver& driver, Loading::Listener& listener)
+    {
+        using Clock = std::chrono::steady_clock;
+        constexpr auto quiet = std::chrono::milliseconds(200);
+        const auto start = Clock::now();
+        Loading::ScopedLoad load(&listener);
+        bool shown = false;
+        try
+        {
+            const auto result = driver.precompile([&](std::size_t done, std::size_t total) {
+                if (!shown)
+                {
+                    if (Clock::now() - start < quiet)
+                        return;
+                    shown = true;
+                    listener.setLabel("#{OMWEngine:CompilingShaders}");
+                    listener.setProgressRange(total);
+                }
+                listener.setProgress(done);
+            });
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start);
+            Log(Debug::Info) << "Vulkan pipeline precompile: " << result.mTotal << " pipelines (" << result.mGraphics
+                             << " graphics, " << result.mCompute << " compute, " << result.mUpscaler
+                             << " FSR contexts), " << result.mCreated << " compiled on " << result.mThreads
+                             << " threads in " << elapsed.count() << " ms";
+        }
+        catch (const std::exception& error)
+        {
+            // Pipelines that were not created still compile on first use.
+            Log(Debug::Error) << "Vulkan pipeline precompile failed: " << error.what();
+        }
+    }
+
     void initStatsHandler(Resource::Profiler& profiler)
     {
         const osg::Vec4f textColor(1.f, 1.f, 1.f, 1.f);
@@ -651,6 +687,7 @@ void OMW::Engine::createWindow()
         options.mBindless = Settings::video().mVulkanBindless;
         options.mIndirectDraws = Settings::video().mVulkanIndirectDraws;
         options.mSortOpaqueDraws = Settings::video().mVulkanSortOpaqueDraws;
+        options.mPrecompile = Settings::video().mVulkanPrecompileShaders;
         if (const char* selectedGpu = std::getenv("OPENMW_RENDER_GPU"))
             options.mDevicePciAddress = selectedGpu;
         options.mPresentMode = vsync == SDLUtil::VSyncMode::Disabled ? Render::PresentMode::Immediate
@@ -1102,6 +1139,8 @@ void OMW::Engine::prepareEngine()
         dataLoading.get();
     }
     mSoundManager->warmStoreSounds();
+    if (mUseVulkan && mFrameDriver && Settings::video().mVulkanPrecompileShaders)
+        precompileShaders(*mFrameDriver, *listener);
     listener->loadingOff();
 
     mWorld->init(mMaxRecastLogLevel, mViewer, std::move(rootNode), mWorkQueue, *mUnrefQueue);

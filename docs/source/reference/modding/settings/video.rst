@@ -255,3 +255,22 @@ Video Settings
    draws sharing a pipeline keep their relative order. Coplanar opaque surfaces
    drawn by different pipelines may resolve depth ties differently. Changes
    take effect after restart.
+
+.. omw-setting::
+   :title: vulkan precompile shaders
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan only. During startup, after the game data is loaded, compile every
+   graphics and compute pipeline the current settings can use: the material
+   shader variants for the window and each render target (shadow maps,
+   reflections, post-processing scene targets), GPU skinning, clustered
+   lighting, occlusion and, with ``fsr upscaling``, the FSR 3.1 (and frame
+   generation) contexts for the current window size. Compilation runs on
+   several worker threads behind a "Compiling shaders" progress bar, and the
+   pipeline cache (``vulkan-pipelines.bin`` in the cache directory) is saved
+   as soon as it finishes. With a warm cache this takes well under a second
+   and no bar is shown. When false, pipelines compile on first use, which can
+   stall the first frames for several seconds on slow driver compilers.
+   Changes take effect after restart.

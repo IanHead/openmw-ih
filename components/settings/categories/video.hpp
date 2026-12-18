@@ -31,6 +31,8 @@ namespace Settings
         SettingValue<bool> mVulkanBindless{ mIndex, "Video", "vulkan bindless" };
         SettingValue<bool> mVulkanIndirectDraws{ mIndex, "Video", "vulkan indirect draws" };
         SettingValue<bool> mVulkanSortOpaqueDraws{ mIndex, "Video", "vulkan sort opaque draws" };
+        // Vulkan: compile every pipeline the settings need at startup, on worker threads.
+        SettingValue<bool> mVulkanPrecompileShaders{ mIndex, "Video", "vulkan precompile shaders" };
 
         SettingValue<int> mResolutionX{ mIndex, "Video", "resolution x", makeMaxSanitizerInt(1) };
         SettingValue<int> mResolutionY{ mIndex, "Video", "resolution y", makeMaxSanitizerInt(1) };

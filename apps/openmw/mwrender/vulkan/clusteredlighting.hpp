@@ -66,6 +66,7 @@ namespace MWRender::Vulkan
 
         // False once creation failed; clustered passes then shade no point lights.
         bool ensure(VkPipelineCache cache, std::size_t frames, const std::function<std::vector<std::uint32_t>()>& load);
+        bool ready() const { return mPipeline != VK_NULL_HANDLE; }
         void destroy() noexcept;
 
         // Outside a render pass, after the frame light buffer upload: writes the
