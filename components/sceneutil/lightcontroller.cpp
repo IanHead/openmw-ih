@@ -41,7 +41,8 @@ namespace SceneUtil
 
         SceneUtil::Light* light = node->getLight(nv->getTraversalNumber());
 
-        if (mOpenFlame)
+        // Only flickering open flames move; steady and pulsing lights stay put.
+        if (mOpenFlame && (mType == LT_Flicker || mType == LT_FlickerSlow))
         {
             // Open flames (fires, braziers, torches; not lanterns) wander
             // smoothly: two incommensurate sines per axis with this light's

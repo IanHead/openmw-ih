@@ -50,7 +50,7 @@ Shaders Settings
    :title: light flicker strength
    :type: float
    :range: 0 to 1
-   :default: 0.5
+   :default: 0.25
 
    How much flickering lights vary in brightness, relative to the original
    game: 1 is vanilla, 0 is steady. The average brightness stays the same.
@@ -62,7 +62,7 @@ Shaders Settings
    :range: 0 to 16
    :default: 0.75
 
-   Vulkan only. Open flames (lights with the "Fire" flag: fires, braziers,
+   Vulkan only. Flickering open flames (flickering lights with the "Fire" flag: fires, braziers,
    torches; not lanterns) near the camera move by up to this many world units,
    so their light and shadows waver like a real flame. Vertical movement is
    upward only, so a light doesn't sink into its candle. The movement fades out
