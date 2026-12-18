@@ -5,6 +5,7 @@
 #include "../vismask.hpp"
 #include "../../mwbase/environment.hpp"
 #include "../../mwbase/world.hpp"
+#include "clusteredlights.hpp"
 #include "effects.hpp"
 #include "gpuskinning.hpp"
 #include "statsoverlay.hpp"
@@ -2090,12 +2091,13 @@ namespace MWRender
                 {
                     if (geometry && geometry->getNormalArray() && !sky && !water)
                     {
-                        if (!cached.mLightsPrepared)
+                        // Clustered views shade from the frame-wide light list.
+                        if (!cached.mLightsPrepared && !mClusteredView)
                         {
                             cached.mLights = lights(resolved);
                             cached.mLightsPrepared = true;
                         }
-                        draw.mLights = cached.mLights;
+                        draw.mLights = mClusteredView ? nullptr : cached.mLights;
                         draw.mLighting
                             = RenderAssets::nativeUniform(resolved, NativeUniform::SunDiffuse) || draw.mLights;
                     }
@@ -2526,9 +2528,11 @@ namespace MWRender
                 mShadowCasting = !view.mReversedDepth;
                 mStreamMaterialTextures = view.mStreamTextures;
                 mJitterActive = view.mWindow && mUpscaleActive;
+                mClusteredView = view.mWindow && mClusteredLights.active();
                 assemble(view.mScenePlan, view.mDraws, view);
                 assemble(view.mDistortionPlan, view.mDistortion, view);
                 mJitterActive = false;
+                mClusteredView = false;
                 std::erase_if(view.mDraws, [&](const auto& draw) {
                     return view.mTarget && (draw.mTexture == view.mTarget || draw.mMaskTexture == view.mTarget);
                 });
@@ -3375,6 +3379,7 @@ namespace MWRender
             mSceneView->setCullMask(camera->getCullMask());
             mSceneView->getCullVisitor()->setDatabaseRequestHandler(mViewer.getDatabasePager());
             mSceneView->getCullVisitor()->setImageRequestHandler(mViewer.getImagePager());
+            mClusteredLights.begin(lightManager(), *camera, Settings::shaders().mVulkanClusteredLighting);
             mSceneView->cull();
             auto* stage = mSceneView->getRenderStage();
             // SceneView::cull has already sorted the stage and its children.
@@ -3394,6 +3399,8 @@ namespace MWRender
                 prepareViews();
                 assemblePointShadows();
                 const auto pointShadows = pointShadowSet(camera->getViewMatrix());
+                const auto clusteredLights
+                    = mClusteredLights.build(*camera, mViewer.getFrameStamp()->getFrameNumber());
                 Render::reserveFor(mPasses, mCompositeViewCount + mViewCount + 6 * mPointShadowCount);
                 for (std::size_t i = 0; i < mCompositeViewCount; ++i)
                 {
@@ -3426,6 +3433,7 @@ namespace MWRender
                             mPasses.back().mUpscale = std::move(upscale);
                         }
                         mPasses.back().mTerrainSnapshot = mTerrainBlendActive;
+                        mPasses.back().mClusteredLights = clusteredLights;
                         if (mGpuOcclusion && view.mProjection)
                         {
                             // Remember the unjittered view that produced this
@@ -3974,6 +3982,9 @@ namespace MWRender
         // Lights redrawn / reused from cache since the last diagnostics report.
         unsigned mPointShadowRowsRendered = 0, mPointShadowRowsCached = 0;
         osg::observer_ptr<SceneUtil::LightManager> mLightManager;
+        // [Shaders] vulkan clustered lighting: frame-wide main-view lights.
+        Vulkan::ClusteredLights mClusteredLights;
+        bool mClusteredView = false;
     };
 
     VulkanFrameDriver::VulkanFrameDriver(osgViewer::Viewer& viewer, const Render::BackendOptions& options)

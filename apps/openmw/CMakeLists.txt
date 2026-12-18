@@ -123,6 +123,8 @@ list(APPEND OPENMW_FILES
     mwrender/opengl/framedriver.hpp
     mwrender/vulkan/framedriver.cpp
     mwrender/vulkan/framedriver.hpp
+    mwrender/vulkan/clusteredlights.cpp
+    mwrender/vulkan/clusteredlights.hpp
     mwrender/vulkan/effects.cpp
     mwrender/vulkan/effects.hpp
     mwrender/vulkan/gpuskinning.cpp

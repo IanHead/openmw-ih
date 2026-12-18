@@ -261,9 +261,10 @@ vec3 wpbrShade(WareyaSurface s, InstanceData data, float shadowing)
     if (any(notEqual(sunColor, vec3(0.0))))
         olight += wpbrLight(s, shadowing, sunDir, -1.0, 1.0, 1.0, vec3(0.0), sunColor, ambientBias);
 
-    for (uint i = 0u; i < data.lighting.y; ++i)
+    uvec4 range = pointLightRange(data.lighting, viewPosition);
+    for (uint i = 0u; i < range.y; ++i)
     {
-        uint index = data.lighting.x + i;
+        uint index = pointLightIndex(range, i);
         vec4 attenuation = lights[index].attenuation;
         float radius = attenuation.w;
         if (radius <= 0.0)
@@ -289,7 +290,7 @@ vec3 wpbrShade(WareyaSurface s, InstanceData data, float shadowing)
                 / max(attenuation.x + attenuation.y * lightDistance + attenuation.z * distanceSquared, 1e-6);
             falloff = legacy * legacy;
         }
-        falloff *= cutoff;
+        falloff *= cutoff * pointLightFarFade(data.lighting, viewPosition, radius);
         // Shadowing scales direct light only; the light's ambient term remains.
         float visibility = pointLightVisibility(lights[index].position.xyz, radius, s.normal);
         vec3 lightDir = delta / max(lightDistance, 1e-6);

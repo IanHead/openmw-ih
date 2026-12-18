@@ -40,3 +40,4 @@ layout(std430, set = 2, binding = 1) readonly buffer LightBuffer
 {
     PointLight lights[];
 };
+#include "clusteredlights.glsl"

@@ -1,6 +1,7 @@
 #include "backend.hpp"
 
 #include "check.hpp"
+#include "clusteredlighting.hpp"
 #include "memory.hpp"
 #include "pipelineworker.hpp"
 
@@ -401,6 +402,8 @@ namespace MWRender::Vulkan
             std::unique_ptr<Buffer> mLightUpload;
             std::unique_ptr<Buffer> mLights;
             std::size_t mLightCapacity = 0;
+            // Clustered lighting grid (header + cells) and index list.
+            std::unique_ptr<Buffer> mClusterGrid, mClusterIndices;
             VkDescriptorSet mDataDescriptor = VK_NULL_HANDLE;
             std::vector<VkDescriptorPool> mEffectPools;
             std::size_t mEffectPoolIndex = 0;
@@ -451,7 +454,12 @@ namespace MWRender::Vulkan
             unsigned mQueryCount = 0;
         };
 
-        constexpr unsigned DataBindingCount = 15;
+        // 15-16: clustered lighting grid and index list (clusteredlighting.hpp).
+        constexpr unsigned DataBindingCount = 17;
+        constexpr bool isDataStorageBinding(unsigned binding)
+        {
+            return binding < 2 || binding == 15 || binding == 16;
+        }
         constexpr std::size_t BlendCount = 5;
         constexpr std::size_t DepthStride = BlendCount * 4;
         constexpr std::size_t CompareStride = DepthStride * 3;
@@ -515,6 +523,8 @@ namespace MWRender::Vulkan
             // Bindless slots: diffuse, mask; PBR normal, specular, properties, emissive.
             std::array<std::uint32_t, 2> mTextureSlots{};
             std::array<std::uint32_t, 4> mPbrSlots{};
+            // Shades point lights from the frame's cluster grid.
+            bool mClusteredLights = false;
         };
         // Instance flag bits beyond the 24-bit float-exact range; PBR shaders
         // read them from the instance buffer, never from interpolated floats.
@@ -576,6 +586,7 @@ namespace MWRender::Vulkan
             // The upscaler reads this pass's depth after it ends.
             bool mUpscaleDepth = false;
             std::uint64_t mOcclusionTag = 0;
+            bool mClusteredLights = false;
             struct Sample
             {
                 Image* mImage;
@@ -909,6 +920,11 @@ namespace MWRender::Vulkan
             };
             std::vector<LightOffset> mLightOffsets;
             std::vector<std::uint32_t> mDrawLightOffsets;
+            // Clustered lighting (Render::ClusteredLightSet) for this frame.
+            std::unique_ptr<ClusterPipeline> mClusterPipeline;
+            const Render::ClusteredLightSet* mClusterSet = nullptr;
+            std::optional<ClusterFrame> mClusterFrame;
+            void ensureClusterBuffers(Frame& frame);
             VkPipelineCache mPipelineCache = VK_NULL_HANDLE;
             std::unique_ptr<PipelineWorker> mPipelineWorker;
             std::uint64_t mPipelineMisses = 0, mTargetCreations = 0, mDescriptorUpdates = 0;
@@ -1021,6 +1037,7 @@ namespace MWRender::Vulkan
                 destroyUpscaler();
 #endif
                 destroyOcclusionPipeline();
+                mClusterPipeline.reset();
                 savePipelineCache();
                 // All submissions are complete and these pools/blocks are
                 // about to be destroyed in bulk. Avoid thousands of individual
@@ -1043,6 +1060,8 @@ namespace MWRender::Vulkan
                     frame.mInstanceUpload.reset();
                     frame.mLightUpload.reset();
                     frame.mLights.reset();
+                    frame.mClusterGrid.reset();
+                    frame.mClusterIndices.reset();
                     frame.mWaterDepth.reset();
                     frame.mTerrainColor.reset();
                     frame.mTerrainDepth.reset();
@@ -1579,18 +1598,19 @@ namespace MWRender::Vulkan
             for (unsigned i = 0; i < dataBindings.size(); ++i)
             {
                 dataBindings[i].binding = i;
-                dataBindings[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
-                    : i == 2 || i == 12                ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
-                                                       : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                dataBindings[i].descriptorType = isDataStorageBinding(i) ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
+                    : i == 2 || i == 12                                  ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                                                                         : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 dataBindings[i].descriptorCount = 1;
-                dataBindings[i].stageFlags = i < 2 && !mOptions.mPbr ? VK_SHADER_STAGE_VERTEX_BIT
-                    : i <= 2 ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
-                             : VK_SHADER_STAGE_FRAGMENT_BIT;
+                dataBindings[i].stageFlags = isDataStorageBinding(i) && !mOptions.mPbr
+                    ? VK_SHADER_STAGE_VERTEX_BIT
+                    : i <= 2 || isDataStorageBinding(i) ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+                                                        : VK_SHADER_STAGE_FRAGMENT_BIT;
             }
             descriptor.bindingCount = dataBindings.size();
             descriptor.pBindings = dataBindings.data();
             check(vkCreateDescriptorSetLayout(mDevice, &descriptor, nullptr, &mDataLayout), "Create frame data layout");
-            const std::array dataSizes{ VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * FramesInFlight },
+            const std::array dataSizes{ VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * FramesInFlight },
                 VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 * FramesInFlight },
                 VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 11 * FramesInFlight } };
             auto pool = vkInfo<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
@@ -2798,6 +2818,21 @@ namespace MWRender::Vulkan
             frame.mPointShadowBuffer = { staging.mPage->mBuffer, staging.mOffset, sizeof(data) };
         }
 
+        void VulkanBackend::ensureClusterBuffers(Frame& frame)
+        {
+            // Data descriptors always bind both buffers; without a grid this
+            // frame they keep their previous (or minimal) contents unread.
+            const auto gridBytes = mClusterFrame ? mClusterFrame->mGridBytes : MinimumClusterGridBytes;
+            const auto indexBytes = mClusterFrame ? mClusterFrame->mIndexBytes : MinimumClusterIndexBytes;
+            constexpr VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            if (!frame.mClusterGrid || frame.mClusterGrid->mSize < gridBytes)
+                frame.mClusterGrid = createBuffer(gridBytes, usage, MemoryKind::Geometry);
+            if (!frame.mClusterIndices || frame.mClusterIndices->mSize < indexBytes)
+                frame.mClusterIndices = createBuffer(
+                    std::max(indexBytes, frame.mClusterIndices ? frame.mClusterIndices->mSize * 2 : 0),
+                    usage, MemoryKind::Geometry);
+        }
+
         void VulkanBackend::prepareTerrainSnapshot(Frame& frame)
         {
             PreparedPass* snapshot = nullptr;
@@ -3812,7 +3847,7 @@ namespace MWRender::Vulkan
                 {
                     const std::array sizes{ VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1024 },
                         VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 256 },
-                        VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128 } };
+                        VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 256 } };
                     auto pool = vkInfo<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
                     pool.flags = persistentPool ? VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT : 0;
                     pool.maxSets = 64;
@@ -3876,6 +3911,8 @@ namespace MWRender::Vulkan
             const std::array buffers{ VkDescriptorBufferInfo{ frame.mInstances->mBuffer, 0, VK_WHOLE_SIZE },
                 VkDescriptorBufferInfo{ frame.mLights->mBuffer, 0, VK_WHOLE_SIZE },
                 VkDescriptorBufferInfo{ staging.mPage->mBuffer, staging.mOffset, sizeof(data) } };
+            const std::array clusterBuffers{ VkDescriptorBufferInfo{ frame.mClusterGrid->mBuffer, 0, VK_WHOLE_SIZE },
+                VkDescriptorBufferInfo{ frame.mClusterIndices->mBuffer, 0, VK_WHOLE_SIZE } };
             std::array<VkDescriptorImageInfo, DataBindingCount> images{};
             std::array<VkWriteDescriptorSet, DataBindingCount> writes{};
             const auto& white = mTextures.get(mWhiteTexture);
@@ -3908,6 +3945,11 @@ namespace MWRender::Vulkan
                     const auto map = i - 3;
                     write.pImageInfo = bindImage(
                         i, mTextures.get(shadows && map < shadows->mCount ? shadows->mTextures[map] : mWhiteTexture));
+                }
+                else if (i == 15 || i == 16)
+                {
+                    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                    write.pBufferInfo = &clusterBuffers[i - 15];
                 }
                 else if (i == 11)
                     write.pImageInfo = bindImage(i, frame.mPointShadowAtlas);
@@ -4979,6 +5021,32 @@ namespace MWRender::Vulkan
             if (passes.empty()
                 || std::none_of(passes.begin(), passes.end(), [](const auto& pass) { return !pass.mTarget; }))
                 throw std::invalid_argument("A presented Vulkan frame requires a window pass");
+            // Clustered lighting: the first set wins; passes sharing it use the grid.
+            mClusterSet = nullptr;
+            mClusterFrame.reset();
+            // Frame light buffers only exist for frames with draws.
+            for (const auto& pass : passes)
+                if (pass.mClusteredLights && !pass.mEffect && !mFrameDraws.empty())
+                {
+                    mClusterSet = pass.mClusteredLights.get();
+                    break;
+                }
+            if (mClusterSet)
+            {
+                if (!mClusterPipeline)
+                    mClusterPipeline = std::make_unique<ClusterPipeline>(mDevice);
+                mClusterFrame = prepareClusterFrame(*mClusterSet, 0, 0);
+                if (!mClusterFrame
+                    || !mClusterPipeline->ensure(mPipelineCache, FramesInFlight,
+                        [&] { return readShader(mOptions.mShaderPath / "clusterlights.comp.spv"); }))
+                {
+                    mClusterSet = nullptr;
+                    mClusterFrame.reset();
+                }
+            }
+            for (std::size_t i = 0; i < passes.size(); ++i)
+                mPreparedPasses[i].mClusteredLights
+                    = mClusterSet && passes[i].mClusteredLights.get() == mClusterSet && !passes[i].mEffect;
             const auto& draws = mFrameDraws;
             const auto maxInstances
                 = std::min<std::size_t>(mProperties.limits.maxStorageBufferRange / sizeof(InstanceData),
@@ -5258,6 +5326,8 @@ namespace MWRender::Vulkan
                 // Blending reads PBR instance flags; it never applies to the terrain itself.
                 mPrepared.back().mTerrainBlend = draw.mTerrainBlend && isPbr(material) && !draw.mTerrainLayer
                     && mPreparedPasses[drawPass].mTerrainSnapshot && material != MaterialShader::PbrBake;
+                mPrepared.back().mClusteredLights = mPreparedPasses[drawPass].mClusteredLights && draw.mLighting
+                    && !draw.mSky && !draw.mWater && !draw.mDistortion && !draw.mShadowCasting;
                 if (isPbr(material))
                 {
                     auto& prepared = mPrepared.back();
@@ -5323,7 +5393,7 @@ namespace MWRender::Vulkan
             {
                 const auto& set = draws[i]->mLights;
                 if (!draws[i]->mLighting || draws[i]->mSky || draws[i]->mWater || draws[i]->mDistortion || !set
-                    || set->mPoints.empty())
+                    || set->mPoints.empty() || mPrepared[i].mClusteredLights)
                 {
                     mDrawLightOffsets[i] = 0;
                     continue;
@@ -5357,6 +5427,32 @@ namespace MWRender::Vulkan
                 }
                 mDrawLightOffsets[i] = entry.mOffset;
             }
+            if (mClusterFrame)
+            {
+                // Frame-wide lights follow the per-draw lists: shader colours,
+                // then linearized colours for PBR shading.
+                const auto& points = mClusterSet->mPoints;
+                if ((mLightData.size() + 2 * points.size()) * sizeof(Render::PointLight)
+                    > mProperties.limits.maxStorageBufferRange)
+                    throw std::length_error("Vulkan point light data exceeds the device buffer limit");
+                const auto raw = static_cast<std::uint32_t>(mLightData.size());
+                mLightData.insert(mLightData.end(), points.begin(), points.end());
+                auto linear = raw;
+                if (mOptions.mPbr)
+                {
+                    linear = static_cast<std::uint32_t>(mLightData.size());
+                    for (auto light : points)
+                    {
+                        light.mAmbient = Render::linearRgbFromSrgb(light.mAmbient);
+                        light.mDiffuse = Render::linearRgbFromSrgb(light.mDiffuse);
+                        light.mSpecular = Render::linearRgbFromSrgb(light.mSpecular);
+                        mLightData.push_back(light);
+                    }
+                }
+                mClusterFrame->mHeader.mLights[0] = raw;
+                mClusterFrame->mHeader.mLights[1] = linear;
+            }
+            ensureClusterBuffers(frame);
             if (!draws.empty() && (!frame.mLights || mLightData.size() > frame.mLightCapacity))
             {
                 const auto maximum = mProperties.limits.maxStorageBufferRange / sizeof(Render::PointLight);
@@ -5417,12 +5513,14 @@ namespace MWRender::Vulkan
                     linear ? Render::linearRgbFromSrgb(draw.mSunSpecular) : draw.mSunSpecular,
                     { mDrawLightOffsets[i],
                         draw.mLighting && !draw.mSky && !draw.mWater && !draw.mDistortion && draw.mLights
+                                && !mPrepared[i].mClusteredLights
                             ? static_cast<std::uint32_t>(draw.mLights->mPoints.size())
                             : 0,
                         (draw.mLighting && !draw.mWater && !draw.mSky ? 1u : 0u) | (draw.mClassicFalloff ? 2u : 0u)
                             | (draw.mClip ? 4u : 0u) | (mPrepared[i].mReversedDepth ? 8u : 0u)
                             | (draw.mShadowAlphaTest ? 16u : 0u) | mPrepared[i].mPbrFlags
-                            | (mPrepared[i].mTerrainBlend ? PbrFlagTerrainBlend : 0u),
+                            | (mPrepared[i].mTerrainBlend ? PbrFlagTerrainBlend : 0u)
+                            | (mPrepared[i].mClusteredLights ? ClusteredLightsFlag : 0u),
                         draw.mUseVertexColor ? draw.mVertexColorMode : 0u },
                     draw.mClipPlane,
                     { mPrepared[i].mTextureSlots[0], mPrepared[i].mTextureSlots[1], 0u, 0u }, mPrepared[i].mPbrSlots };
@@ -5458,6 +5556,13 @@ namespace MWRender::Vulkan
                 vkCmdResetQueryPool(frame.mCommands, frame.mQueries, 0, 512);
             recordUploads(frame, draws.size() * sizeof(InstanceData), mLightData.size() * sizeof(Render::PointLight));
             recordSkinning(frame);
+            if (mClusterFrame && frame.mLights)
+            {
+                const auto timing = beginTiming(frame, "Clustered lights");
+                mClusterPipeline->record(frame.mCommands, mFrameIndex, frame.mLights->mBuffer,
+                    frame.mClusterGrid->mBuffer, frame.mClusterIndices->mBuffer, *mClusterFrame);
+                endTiming(frame, timing);
+            }
             initializeSnapshots(frame);
             bool windowWritten = mSwapchainInitialized[imageIndex];
             // The window depth image is left sampled once a compute pass reads it.
