@@ -7,6 +7,7 @@
 #include <osg/observer_ptr>
 
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -30,14 +31,26 @@ namespace MWRender::Vulkan
 
         // After the main cull: the camera's visible lights in view space,
         // nearest first. Valid until the next build; null when inactive.
-        std::shared_ptr<const Render::ClusteredLightSet> build(osg::Camera& camera, unsigned frameNumber);
+        // shadowSources[i] is the light of point-shadow slot i (null: free);
+        // each light records its slot (see ClusteredLightSet::mPoints).
+        std::shared_ptr<const Render::ClusteredLightSet> build(osg::Camera& camera, unsigned frameNumber,
+            std::span<const SceneUtil::LightSource* const> shadowSources = {});
 
         bool active() const { return mActive; }
 
     private:
         std::shared_ptr<Render::ClusteredLightSet> mSet;
         unsigned mMissedFrames = 0;
-        std::vector<std::pair<double, Render::PointLight>> mSorted;
+        struct Sorted
+        {
+            double mKey;
+            Render::PointLight mLight;
+            const SceneUtil::LightSource* mSource;
+        };
+        std::vector<Sorted> mSorted;
+        // The light source of each of mSet's points (compared, never read).
+        std::vector<const SceneUtil::LightSource*> mSources;
+        void assignShadowSlots(std::span<const SceneUtil::LightSource* const> shadowSources);
         osg::observer_ptr<SceneUtil::LightManager> mManager;
         bool mActive = false;
     };

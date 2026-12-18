@@ -110,8 +110,42 @@ namespace SceneUtil
             // far the camera moved since, so freshly revealed objects survive.
             mGpuDepth = GpuOcclusionFeed::latest();
             mGpuMargin = mGpuDepth ? (mViewInverse.getTrans() - mGpuDepth->mEye).length() + 16.0 : 0.0;
+            if (mGpuDepth.get() != mGpuLevelsSource)
+                buildGpuLevels();
         }
         mFrameActive = true;
+    }
+
+    void OcclusionCuller::buildGpuLevels()
+    {
+        mGpuLevelsSource = mGpuDepth.get();
+        mGpuLevels.resize(1);
+        mGpuLevels[0] = {};
+        if (!mGpuDepth || !mGpuDepth->mWidth || !mGpuDepth->mHeight
+            || mGpuDepth->mFarthest.size() < std::size_t(mGpuDepth->mWidth) * mGpuDepth->mHeight)
+            return;
+        // Level 0 aliases the published grid through mGpuDepth; coarser levels
+        // hold the maximum (farthest) of each 2x2 block, so they stay conservative.
+        mGpuLevels[0].mWidth = mGpuDepth->mWidth;
+        mGpuLevels[0].mHeight = mGpuDepth->mHeight;
+        while (mGpuLevels.back().mWidth > 1 || mGpuLevels.back().mHeight > 1)
+        {
+            const std::size_t index = mGpuLevels.size() - 1;
+            const unsigned w = mGpuLevels[index].mWidth, h = mGpuLevels[index].mHeight;
+            const float* source
+                = index == 0 ? mGpuDepth->mFarthest.data() : mGpuLevels[index].mFarthest.data();
+            GpuDepthLevel next;
+            next.mWidth = (w + 1) / 2;
+            next.mHeight = (h + 1) / 2;
+            next.mFarthest.assign(std::size_t(next.mWidth) * next.mHeight, 0.f);
+            for (unsigned y = 0; y < h; ++y)
+                for (unsigned x = 0; x < w; ++x)
+                {
+                    float& cell = next.mFarthest[std::size_t(y / 2) * next.mWidth + x / 2];
+                    cell = std::max(cell, source[std::size_t(y) * w + x]);
+                }
+            mGpuLevels.push_back(std::move(next));
+        }
     }
 
     bool OcclusionCuller::testVisibleGpu(const osg::BoundingBox& worldBB) const
@@ -119,7 +153,10 @@ namespace SceneUtil
         const auto* depth = mGpuDepth.get();
         if (!mFrameActive || !depth || !worldBB.valid() || !depth->mWidth || !depth->mHeight)
             return true;
-        const osg::Timer_t start = osg::Timer::instance()->tick();
+        // Timing every test costs about as much as a coarse test itself:
+        // sample one in 32 and scale, which keeps the reported total.
+        const bool timed = (mTestCalls & 31u) == 0;
+        const osg::Timer_t start = timed ? osg::Timer::instance()->tick() : 0;
         float minX = 1, minY = 1, maxX = -1, maxY = -1;
         double nearest = std::numeric_limits<double>::max();
         for (unsigned int i = 0; i < 8; ++i)
@@ -147,16 +184,26 @@ namespace SceneUtil
         const int x1 = std::min(static_cast<int>(depth->mWidth) - 1, tile(maxX, depth->mWidth) + 1);
         const int y0 = std::max(0, tile(minY, depth->mHeight) - 1);
         const int y1 = std::min(static_cast<int>(depth->mHeight) - 1, tile(maxY, depth->mHeight) + 1);
-        if ((x1 - x0 + 1) * (y1 - y0 + 1) > 16384)
-            return true; // Very large on screen: almost never hidden, keep it cheap.
+        // Coarsest pyramid level at which the rectangle covers at most 4x4
+        // cells (each cell the farthest depth of the tiles below it).
+        unsigned level = 0;
+        if (mGpuLevelsSource == depth)
+            while (level + 1 < mGpuLevels.size()
+                && ((x1 >> level) - (x0 >> level) + 1) * ((y1 >> level) - (y0 >> level) + 1) > 16)
+                ++level;
+        else if ((x1 - x0 + 1) * (y1 - y0 + 1) > 16384)
+            return true; // No pyramid for this depth: keep very large tests cheap.
+        const float* grid = level == 0 ? depth->mFarthest.data() : mGpuLevels[level].mFarthest.data();
+        const unsigned gridWidth = level == 0 ? depth->mWidth : mGpuLevels[level].mWidth;
         float farthest = 0;
-        for (int y = y0; y <= y1 && std::isfinite(farthest); ++y)
+        for (int y = y0 >> level; y <= (y1 >> level) && std::isfinite(farthest); ++y)
         {
-            const float* row = depth->mFarthest.data() + static_cast<std::size_t>(y) * depth->mWidth;
-            for (int x = x0; x <= x1; ++x)
+            const float* row = grid + static_cast<std::size_t>(y) * gridWidth;
+            for (int x = x0 >> level; x <= (x1 >> level); ++x)
                 farthest = std::max(farthest, row[x]);
         }
-        mTestMs += osg::Timer::instance()->delta_m(start, osg::Timer::instance()->tick());
+        if (timed)
+            mTestMs += 32 * osg::Timer::instance()->delta_m(start, osg::Timer::instance()->tick());
         const bool visible = !(nearest > static_cast<double>(farthest) * 1.02 + mGpuMargin);
         // Diagnostics: OPENMW_OCCLUSION_TRACE=1 logs the first culls of every
         // 2000 tests with the numbers behind them.

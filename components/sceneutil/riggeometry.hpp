@@ -5,9 +5,11 @@
 #include <osg/Matrixf>
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -40,49 +42,84 @@ namespace SceneUtil
 
         META_Object(SceneUtil, RigGeometry)
 
+        /// 3x4 affine matrix rows for column vectors: out[j] = dot(row j, (p, 1)).
+        using AffineRows = std::array<float, 12>;
+
+        /// State a native renderer shares with a rig. It outlives the rig, so a
+        /// render thread still working on an earlier frame never touches a rig
+        /// the simulation has meanwhile destroyed.
+        struct GpuLink
+        {
+            /// Unique per rig for the lifetime of the process.
+            std::uint64_t mId = 0;
+            /// A renderer skins this rig itself; while enabled globally, cull
+            /// only computes the pose (bone matrices), never vertices.
+            std::atomic<bool> mGpuSkinned{ false };
+        };
+
+        struct InfluenceData;
+
         /// The internal geometry emitted to cull visitors. It identifies its
         /// rig, so a native renderer can skin the rig's source mesh itself.
-        class RenderGeometry : public osg::Geometry
+        /// Everything below getRig() is written only by the cull that switches
+        /// to this buffer (the two buffers alternate on pose changes), so a
+        /// render thread may read it for the frame whose cull emitted it,
+        /// exactly as it may read the skinned vertex arrays.
+        class RenderGeometry final : public osg::Geometry
         {
         public:
-            RenderGeometry(const osg::Geometry& from, RigGeometry* rig)
-                : osg::Geometry(from, osg::CopyOp::SHALLOW_COPY)
-                , mRig(rig)
-            {
-            }
+            RenderGeometry(const osg::Geometry& from, RigGeometry* rig);
             /// Null after the owning rig is destroyed or replaced this geometry.
+            /// Simulation thread only.
             RigGeometry* getRig() const { return mRig; }
+
+            const std::shared_ptr<GpuLink>& getLink() const { return mLink; }
+            /// The rig's bind-pose mesh (immutable once loaded).
+            const osg::Geometry* getSourceGeometry() const { return mSource.get(); }
+            /// Shared, immutable influence data; identical for all clones of one mesh.
+            std::shared_ptr<const void> getInfluenceKey() const;
+            std::size_t getNumBones() const;
+            /// Influences of source vertex v are influences[offsets[v] .. offsets[v + 1]).
+            /// Returns false if the influence data does not match vertexCount.
+            bool getInfluences(std::size_t vertexCount, std::vector<std::uint32_t>& offsets,
+                std::vector<std::pair<std::uint32_t, float>>& influences) const;
+            /// The pose of the cull that emitted this geometry: per bone
+            /// (inverse bind * bone in skeleton space) and the transform applied
+            /// after blending. Missing bones are zero. Empty until first posed.
+            const std::vector<AffineRows>& getPoseBones() const { return mPoseBones; }
+            const AffineRows& getPoseTransform() const { return mPoseTransform; }
+            /// Changes whenever the pose changes.
+            std::uint64_t getPoseRevision() const { return mPoseRevision; }
+            bool hasPose() const { return mPoseValid; }
+            /// The rig's bound at that cull (what getBound() returned then).
+            const osg::BoundingSphere& getCullBound() const { return mCullBound; }
 
         private:
             friend class RigGeometry;
             RigGeometry* mRig;
+            std::shared_ptr<GpuLink> mLink;
+            osg::ref_ptr<const osg::Geometry> mSource;
+            std::shared_ptr<const InfluenceData> mData;
+            std::vector<AffineRows> mPoseBones;
+            AffineRows mPoseTransform{};
+            std::uint64_t mPoseRevision = 0;
+            bool mPoseValid = false;
+            osg::BoundingSphere mCullBound;
         };
 
         // GPU skinning support (native Vulkan renderer).
-        /// 3x4 affine matrix rows for column vectors: out[j] = dot(row j, (p, 1)).
-        using AffineRows = std::array<float, 12>;
-        /// Globally allow rigs accepted by setGpuSkinned to skip CPU vertex skinning.
+        /// Globally allow rigs accepted by a renderer (GpuLink::mGpuSkinned) to
+        /// skip CPU vertex skinning.
         static void setGpuSkinningEnabled(bool enabled);
         static bool getGpuSkinningEnabled();
-        /// A renderer skins this rig itself; while enabled globally, cull only
-        /// computes the pose (bone matrices), never vertices.
-        void setGpuSkinned(bool gpu) { mGpuSkinned = gpu; }
-        bool getGpuSkinned() const { return mGpuSkinned; }
-        /// Changes whenever the pose read by getGpuPose changes.
-        std::uint64_t getPoseRevision() const { return mPoseRevision; }
-        /// Shared, immutable influence data; identical for all clones of one mesh.
-        std::shared_ptr<const void> getInfluenceKey() const { return mData; }
-        std::size_t getNumBones() const { return mData ? mData->mBones.size() : 0; }
-        /// Influences of source vertex v are influences[offsets[v] .. offsets[v + 1]).
-        /// Returns false if the influence data does not match vertexCount.
-        bool getInfluences(std::size_t vertexCount, std::vector<std::uint32_t>& offsets,
-            std::vector<std::pair<std::uint32_t, float>>& influences) const;
-        /// The current pose: per bone (inverse bind * bone in skeleton space)
-        /// and the transform applied after blending. Missing bones are zero.
-        bool getGpuPose(std::vector<AffineRows>& bones, AffineRows& transform) const;
+        void setGpuSkinned(bool gpu) { mLink->mGpuSkinned.store(gpu, std::memory_order_relaxed); }
+        bool getGpuSkinned() const { return mLink->mGpuSkinned.load(std::memory_order_relaxed); }
         /// Bring the CPU vertex arrays up to date with the current pose, if a
-        /// GPU-skinned frame left them stale (fallback paths, ray casts).
+        /// GPU-skinned frame left them stale (ray casts). Simulation thread only.
         void skinOnCpu();
+        /// Diagnostics: CPU vertex skins since the last call, as (during cull,
+        /// on demand through skinOnCpu). Thread-safe.
+        static std::pair<unsigned, unsigned> takeSkinCounts();
 
         // Currently empty as this is difficult to implement. Technically we would need to compile both internal
         // geometries in separate frames but this method is only called once. Alternatively we could compile just the
@@ -98,6 +135,15 @@ namespace SceneUtil
 
         using BoneWeight = std::pair<size_t, float>;
         using BoneWeights = std::vector<BoneWeight>;
+        using VertexList = std::vector<unsigned short>;
+        struct InfluenceData
+        {
+            std::vector<BoneInfo> mBones;
+            std::vector<std::pair<BoneWeights, VertexList>> mInfluences;
+            std::vector<std::size_t> mUsedBones;
+            osg::Matrixf mTransform;
+            std::string mRootBone;
+        };
 
         void setBoneInfo(std::vector<BoneInfo>&& bones);
         // Convert influences in bone and weight list per vertex format
@@ -148,16 +194,11 @@ namespace SceneUtil
 
         osg::ref_ptr<osg::RefMatrix> mSkinToSkelMatrix;
 
-        using VertexList = std::vector<unsigned short>;
-        struct InfluenceData
-        {
-            std::vector<BoneInfo> mBones;
-            std::vector<std::pair<BoneWeights, VertexList>> mInfluences;
-            std::vector<std::size_t> mUsedBones;
-            osg::Matrixf mTransform;
-            std::string mRootBone;
-        };
         std::shared_ptr<InfluenceData> mData;
+        std::shared_ptr<GpuLink> mLink;
+        // The cull emits this buffer: bring what a renderer reads from it up
+        // to date (influence data, bound; the pose too if it changed).
+        void publish(RenderGeometry& geometry, bool poseChanged);
         std::vector<Bone*> mNodes;
 
         unsigned int mLastFrameNumber{ 0 };
@@ -168,9 +209,10 @@ namespace SceneUtil
         std::array<osg::ref_ptr<const osg::Array>, 3> mPoseSources;
         std::array<unsigned int, 3> mPoseSourceRevisions{};
         bool mBoundsFirstFrame{ true };
-        bool mGpuSkinned{ false };
         // The pose changed while GPU skinning skipped the CPU vertex arrays.
         bool mCpuPoseStale{ false };
+        // Guards the pose and the CPU vertex arrays between cull and skinOnCpu.
+        std::mutex mPoseMutex;
         std::uint64_t mPoseRevision{ 0 };
 
         bool initFromParentSkeleton(osg::NodeVisitor* nv);

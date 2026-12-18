@@ -31,8 +31,11 @@ else()
 endif()
 # Scene shaders: basic/pbr variants, each also built with descriptor indexing
 # (-DBINDLESS=1, Vulkan 1.2 / SPIR-V 1.5) for the optional bindless fast path.
+# Hardware-instanced (groundcover) surfaces add vertex-stage variants
+# (-DINSTANCED=1) that share the fragment shaders above.
 foreach(shader basic.vert basic.frag pbr.vert pbr.frag
-        basic_bindless.vert basic_bindless.frag pbr_bindless.vert pbr_bindless.frag)
+        basic_bindless.vert basic_bindless.frag pbr_bindless.vert pbr_bindless.frag
+        basic_instanced.vert pbr_instanced.vert basic_bindless_instanced.vert pbr_bindless_instanced.vert)
     string(REGEX MATCH "(vert|frag)$" stage "${shader}")
     set(source "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/basic.${stage}")
     set(shader_defines)
@@ -40,9 +43,12 @@ foreach(shader basic.vert basic.frag pbr.vert pbr.frag
     if(shader MATCHES "^pbr")
         list(APPEND shader_defines -DNATIVE_PBR=1)
     endif()
-    if(shader MATCHES "_bindless\\.")
+    if(shader MATCHES "_bindless[._]")
         list(APPEND shader_defines -DBINDLESS=1)
         set(shader_target vulkan1.2)
+    endif()
+    if(shader MATCHES "_instanced\\.")
+        list(APPEND shader_defines -DINSTANCED=1)
     endif()
     set(output "${vulkan_resource_root}/resources/shaders/vulkan/${shader}.spv")
     add_custom_command(OUTPUT "${output}"
@@ -54,6 +60,8 @@ foreach(shader basic.vert basic.frag pbr.vert pbr.frag
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/pbr.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/pbrwareya.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/pointshadows.glsl"
+            "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/framestate.glsl"
+            "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/ambientocclusion.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/pbrenvironment.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/srgb.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/waterssr.glsl"
@@ -63,7 +71,7 @@ foreach(shader basic.vert basic.frag pbr.vert pbr.frag
 endforeach()
 # Compute passes: FSR input preparation, GPU occlusion depth reduction, skinning
 # and clustered light binning.
-foreach(compute fsrprepare occlusiondepth skinning clusterlights)
+foreach(compute fsrprepare occlusiondepth skinning clusterlights ambientocclusion ambientocclusionfilter)
     set(compute_output "${vulkan_resource_root}/resources/shaders/vulkan/${compute}.comp.spv")
     add_custom_command(OUTPUT "${compute_output}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${vulkan_resource_root}/resources/shaders/vulkan"

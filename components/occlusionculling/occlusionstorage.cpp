@@ -82,6 +82,31 @@ namespace OcclusionCulling
         sqlite3_exec(mDb, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
         sqlite3_exec(mDb, "PRAGMA synchronous=NORMAL;", nullptr, nullptr, nullptr);
 
+        // Version of the occluder builder (occludermesh.cpp). Meshes are keyed
+        // by model path only, so a builder change would otherwise keep serving
+        // stale occluders forever. 2: alpha-blended and other unsafe drawables
+        // (masked foliage such as hanging vines) are excluded; caches written
+        // before that contain them as solid walls that cull what is behind.
+        constexpr int BuilderVersion = 2;
+        int storedVersion = 0;
+        sqlite3_stmt* versionStmt = nullptr;
+        if (sqlite3_prepare_v2(mDb, "PRAGMA user_version", -1, &versionStmt, nullptr) == SQLITE_OK)
+        {
+            if (sqlite3_step(versionStmt) == SQLITE_ROW)
+                storedVersion = sqlite3_column_int(versionStmt, 0);
+            sqlite3_finalize(versionStmt);
+        }
+        if (storedVersion != BuilderVersion)
+        {
+            if (sqlite3_exec(mDb, "DELETE FROM occlusion_meshes;", nullptr, nullptr, nullptr) == SQLITE_OK)
+            {
+                sqlite3_exec(mDb, ("PRAGMA user_version = " + std::to_string(BuilderVersion) + ";").c_str(), nullptr,
+                    nullptr, nullptr);
+                Log(Debug::Info) << "OcclusionStorage: occluder builder changed (cache version " << storedVersion
+                                 << " -> " << BuilderVersion << "), discarded cached occluder meshes";
+            }
+        }
+
         int rowCount = 0;
         sqlite3_stmt* countStmt = nullptr;
         if (sqlite3_prepare_v2(mDb, "SELECT COUNT(*) FROM occlusion_meshes", -1, &countStmt, nullptr) == SQLITE_OK)

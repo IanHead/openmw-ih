@@ -341,6 +341,25 @@ namespace RenderAssets
             }
         };
 
+        struct InstancePlacements
+        {
+            const osg::Vec4Array* mOffsets = nullptr;
+            const osg::Vec3Array* mRotations = nullptr;
+            explicit operator bool() const { return mOffsets && mRotations; }
+        };
+
+        // OpenMW groundcover: attribute 6 holds each instance's offset and
+        // uniform scale, attribute 7 its Euler rotation.
+        InstancePlacements instancePlacements(const osg::Geometry& geometry, int count)
+        {
+            const auto* offsets = dynamic_cast<const osg::Vec4Array*>(geometry.getVertexAttribArray(6));
+            const auto* rotations = dynamic_cast<const osg::Vec3Array*>(geometry.getVertexAttribArray(7));
+            if (count < 1 || !offsets || !rotations || offsets->size() < static_cast<std::size_t>(count)
+                || rotations->size() < static_cast<std::size_t>(count))
+                return {};
+            return { offsets, rotations };
+        }
+
         std::shared_ptr<Render::MeshAsset> mesh(const osg::Geometry& geometry, unsigned uvUnit,
             const osg::Matrixf& uvMatrix, std::vector<std::uint64_t>* vertexSources = nullptr,
             bool assetMetadata = true)
@@ -381,7 +400,9 @@ namespace RenderAssets
                 const auto* primitive = geometry.getPrimitiveSet(set);
                 if (!primitive)
                     throw std::invalid_argument("Model contains an absent primitive set");
-                if (primitive->getNumInstances() > 1)
+                // Placed instances are drawn by the caller (importInstances);
+                // any other instancing depends on a shader this bridge cannot see.
+                if (primitive->getNumInstances() > 1 && !instancePlacements(geometry, primitive->getNumInstances()))
                     throw std::invalid_argument(
                         "Imported model contains unsupported shader-driven primitive instancing");
                 const std::size_t indexCount = primitive->getNumIndices();
@@ -1228,6 +1249,62 @@ namespace RenderAssets
                 return false;
         }
         return true;
+    }
+
+    std::size_t OsgImporter::instanceCount(const osg::Geometry& geometry)
+    {
+        if (!geometry.getNumPrimitiveSets())
+            return 0;
+        const auto* first = geometry.getPrimitiveSet(0);
+        const int count = first ? first->getNumInstances() : 0;
+        // An explicit single instance needs placing too; without placements
+        // it is just ordinary geometry.
+        if (count < 1 || (count == 1 && !instancePlacements(geometry, count)))
+            return 0;
+        return static_cast<std::size_t>(count);
+    }
+
+    std::vector<Render::MeshInstance> OsgImporter::importInstances(const osg::Geometry& geometry)
+    {
+        const int count = geometry.getNumPrimitiveSets() && geometry.getPrimitiveSet(0)
+            ? geometry.getPrimitiveSet(0)->getNumInstances()
+            : 0;
+        for (const auto& primitive : geometry.getPrimitiveSetList())
+            if (!primitive || primitive->getNumInstances() != count)
+                throw std::invalid_argument("Imported model mixes primitive instance counts");
+        const auto placements = instancePlacements(geometry, count);
+        if (!placements)
+            throw std::invalid_argument("Imported model contains unsupported shader-driven primitive instancing");
+        std::vector<Render::MeshInstance> result(static_cast<std::size_t>(count));
+        for (std::size_t i = 0; i < result.size(); ++i)
+        {
+            const osg::Vec4f& offset = (*placements.mOffsets)[i];
+            const osg::Vec3f& angle = (*placements.mRotations)[i];
+            if (!offset.valid() || !angle.valid())
+                throw std::invalid_argument("Imported model instance placement is not finite");
+            // Exactly the matrix of files/shaders/compatibility/groundcover.vert,
+            // scaled uniformly and followed by the offset. It turns about Z by
+            // the Morrowind convention, and is only approximately a rotation
+            // for instances tilted about both X and Y; grass looks the same
+            // under either renderer.
+            const double sinX = std::sin(angle.x()), cosX = std::cos(angle.x());
+            const double sinY = std::sin(angle.y()), cosY = std::cos(angle.y());
+            const double sinZ = std::sin(angle.z()), cosZ = std::cos(angle.z());
+            const double scale = offset.w();
+            const std::array<std::array<double, 3>, 3> rows{ {
+                { cosZ * cosY + sinX * sinY * sinZ, sinZ * cosY + cosZ * sinX * sinY, -sinY * cosX },
+                { -sinZ * cosX, cosZ * cosX, sinX },
+                { cosZ * sinY + sinZ * sinX * cosY, sinZ * sinY - cosZ * sinX * cosY, cosX * cosY },
+            } };
+            auto& placement = result[i].mModelFromInstance;
+            for (std::size_t row = 0; row < 3; ++row)
+            {
+                for (std::size_t column = 0; column < 3; ++column)
+                    placement[row * 4 + column] = static_cast<float>(rows[row][column] * scale);
+                placement[row * 4 + 3] = offset[static_cast<unsigned>(row)];
+            }
+        }
+        return result;
     }
 
     MeshBuffers OsgImporter::importMeshBuffers(const osg::Geometry& geometry, unsigned uvUnit)

@@ -29,14 +29,37 @@ namespace RenderAssets
         // Sorted, fixed native interface. Keep user-defined effect names out
         // of this table so cache size cannot grow with a mod's uniform count.
         const std::array<std::string, static_cast<unsigned>(NativeUniform::Count)> nativeUniforms{ "LightBuffer",
-            "PointLightCount", "actorFade", "alpha", "alphaRef", "atmosphereFade", "blendMap", "diffuseColor",
-            "diffuseMap", "distortionStrength", "emissiveMap", "fog.color", "fog.end", "fog.start", "maskMap",
-            "material.ambient", "material.diffuse", "material.emission", "material.emissiveMult", "material.shininess",
-            "material.specStrength", "material.specular", "material.vertexColorMode", "maximumShadowMapDistance",
-            "moonBlend", "nodePosition", "normalMap", "opacity", "pass", "projectionMatrix", "reflectionMap",
-            "shadowSpaceMatrix0", "specularMap", "sun.ambient", "sun.diffuse", "sun.position", "sun.specular",
-            "terrainSpecularAlpha", "texMat0", "texMat1", "texMat2", "texMat3", "texMat4", "texMat5", "texMat6",
-            "texMat7", "waterSurface", "worldMatrix" };
+            "PointLightCount", "actorFade", "alpha", "alphaRef", "alphaTestShadows", "atmosphereFade", "blendMap",
+            "diffuseColor", "diffuseMap", "distortionStrength", "emissiveMap", "fog.color", "fog.end", "fog.start",
+            "maskMap", "material.ambient", "material.diffuse", "material.emission", "material.emissiveMult",
+            "material.shininess", "material.specStrength", "material.specular", "material.vertexColorMode",
+            "maximumShadowMapDistance", "moonBlend", "nodePosition", "normalMap", "opacity", "pass",
+            "projectionMatrix", "reflectionMap", "shadowFadeStart", "shadowSpaceMatrix0", "specularMap",
+            "sun.ambient", "sun.diffuse", "sun.position", "sun.specular", "terrainSpecularAlpha", "texMat0",
+            "texMat1", "texMat2", "texMat3", "texMat4", "texMat5", "texMat6", "texMat7", "waterSurface",
+            "worldMatrix" };
+
+        // The native slot of a uniform, or -1. Uniform names are interned by
+        // OSG: one table lookup replaces a string search of the name table
+        // for every uniform of every state set, every frame.
+        int nativeSlot(const osg::Uniform* uniform)
+        {
+            static const std::vector<std::int8_t> table = [] {
+                std::vector<std::int8_t> result;
+                for (std::size_t slot = 0; slot < nativeUniforms.size(); ++slot)
+                {
+                    const unsigned id = osg::Uniform::getNameID(nativeUniforms[slot]);
+                    if (id >= result.size())
+                        result.resize(id + 1, -1);
+                    result[id] = static_cast<std::int8_t>(slot);
+                }
+                return result;
+            }();
+            if (!uniform)
+                return -1;
+            const unsigned id = uniform->getNameID();
+            return id < table.size() ? table[id] : -1;
+        }
 
         constexpr std::array<osg::StateAttribute::GLMode, 5> nativeModes{ GL_BLEND, GL_DEPTH_TEST, GL_ALPHA_TEST,
             GL_CULL_FACE, GL_CLIP_PLANE0 };
@@ -168,10 +191,9 @@ namespace RenderAssets
         if (mLocal)
             for (const auto& [name, binding] : mLocal->getUniformList())
             {
-                const auto found = std::lower_bound(nativeUniforms.begin(), nativeUniforms.end(), name);
-                if (found == nativeUniforms.end() || *found != name)
+                const int slot = nativeSlot(binding.first.get());
+                if (slot < 0)
                     continue;
-                const auto slot = static_cast<unsigned>(found - nativeUniforms.begin());
                 mUniformCache[slot]
                     = selectBinding(mUniformCache[slot], &binding, [](const auto& value) { return value.second; });
             }
@@ -188,11 +210,8 @@ namespace RenderAssets
                 { slot, reinterpret_cast<std::uintptr_t>(&binding), reinterpret_cast<std::uintptr_t>(object), flags });
         };
         for (const auto& [name, binding] : state.getUniformList())
-        {
-            const auto found = std::lower_bound(nativeUniforms.begin(), nativeUniforms.end(), name);
-            if (found != nativeUniforms.end() && *found == name)
-                append(100 + (found - nativeUniforms.begin()), binding, binding.first.get(), binding.second);
-        }
+            if (const int slot = nativeSlot(binding.first.get()); slot >= 0)
+                append(100 + slot, binding, binding.first.get(), binding.second);
         const auto attributes = [&](int unit, const osg::StateSet::AttributeList& list) {
             for (const auto& [key, binding] : list)
                 if (const int slot = attributeSlot(unit, key.first, key.second); slot >= 0)

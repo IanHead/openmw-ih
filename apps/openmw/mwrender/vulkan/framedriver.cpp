@@ -79,14 +79,22 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <condition_variable>
+#include <exception>
 #include <map>
+#include <mutex>
 #include <numeric>
 #include <optional>
 #include <set>
+#include <span>
+#include <thread>
 #include <tuple>
+#include <type_traits>
+#include <typeinfo>
 #include <unordered_map>
 
 namespace MWRender
@@ -145,6 +153,478 @@ namespace MWRender
 #endif
         }
 
+        // Exact dynamic type test for final classes. A failing dynamic_cast
+        // walks the class hierarchy comparing type names at every level, and
+        // most leaves are neither terrain nor rigs.
+        template <class T, class S>
+        const T* exactCast(const S* object)
+        {
+            static_assert(std::is_final_v<T>);
+            return object && typeid(*object) == typeid(T) ? static_cast<const T*>(object) : nullptr;
+        }
+
+        // Developer switches for comparing builds without rebuilding:
+        // NAME=0 or NAME=1 in the environment, read once at startup.
+        bool environmentSwitch(const char* name, bool fallback)
+        {
+            const char* value = std::getenv(name);
+            if (!value || !*value)
+                return fallback;
+            return *value != '0';
+        }
+
+        constexpr bool AsyncSubmitDefault =
+#if defined(__linux__)
+            true;
+#else
+            // Swapchain work off the window's thread is unsafe on some platforms.
+            false;
+#endif
+        struct Switches
+        {
+            // Depth pre-pass of the main view's solid opaque draws.
+            bool mDepthPrepass = environmentSwitch("OPENMW_VULKAN_DEPTH_PREPASS", true);
+            // Record and submit frames on a second thread.
+            bool mAsyncSubmit = environmentSwitch("OPENMW_VULKAN_ASYNC_SUBMIT", AsyncSubmitDefault);
+            // Finish view draws on worker threads.
+            bool mParallelAssemble = environmentSwitch("OPENMW_VULKAN_PARALLEL_ASSEMBLE", false);
+            // Depth-only occluder shell ahead of terrain shading (terrain blending).
+            bool mTerrainOccluders = environmentSwitch("OPENMW_VULKAN_TERRAIN_OCCLUDERS", true);
+            // Shadow casters without alpha test or clip plane skip the fragment stage.
+            bool mSolidShadowCasters = environmentSwitch("OPENMW_VULKAN_SOLID_SHADOW_CASTERS", true);
+            // Prepare draws on the frame thread as well: the owner thread only
+            // simulates and culls (needs the frame thread).
+            bool mThreadedPrepare
+                = mAsyncSubmit && environmentSwitch("OPENMW_VULKAN_THREADED_PREPARE", AsyncSubmitDefault);
+
+            void log() const
+            {
+                const auto report = [](const char* name, bool value, bool fallback) {
+                    if (value != fallback)
+                        Log(Debug::Info) << "Vulkan: " << name << "=" << (value ? 1 : 0) << " (default "
+                                         << (fallback ? 1 : 0) << ")";
+                };
+                report("OPENMW_VULKAN_DEPTH_PREPASS", mDepthPrepass, true);
+                report("OPENMW_VULKAN_ASYNC_SUBMIT", mAsyncSubmit, AsyncSubmitDefault);
+                report("OPENMW_VULKAN_PARALLEL_ASSEMBLE", mParallelAssemble, false);
+                report("OPENMW_VULKAN_TERRAIN_OCCLUDERS", mTerrainOccluders, true);
+                report("OPENMW_VULKAN_THREADED_PREPARE", mThreadedPrepare, AsyncSubmitDefault);
+                report("OPENMW_VULKAN_SOLID_SHADOW_CASTERS", mSolidShadowCasters, true);
+            }
+        };
+
+        // Developer aid for cost breakdowns. A feature set overrides the user's
+        // settings for the frames it is active (-1 keeps the setting).
+        struct FeatureSet
+        {
+            const char* mName = "baseline";
+            // 0 hard, 1 pcf, 2 pcss.
+            int mShadowFilter = -1;
+            int mParallax = -1;
+            int mWareya = -1;
+            // 0: every surface takes the classic (vertex-lit) material path.
+            int mPbr = -1;
+            int mClustered = -1;
+            int mScreenReflections = -1;
+            int mTerrainBlend = -1;
+            int mPointShadows = -1;
+            // Render::SceneFeature debug bits.
+            std::uint32_t mDebug = 0;
+        };
+
+        // OPENMW_VULKAN_FEATURE_CYCLE=<hold seconds>[,<start delay>[,<settle>]]:
+        // once the scene has been drawing for the start delay, step through
+        // FeatureSets, holding each for the given time after a short settle,
+        // and log the averaged frame time and GPU timings of each.
+        // OPENMW_VULKAN_FEATURE_SET=<name> instead holds one set for the run.
+        struct FeatureCycle
+        {
+            using Clock = std::chrono::steady_clock;
+            static std::span<const FeatureSet> sets()
+            {
+                constexpr std::uint32_t NoSun = Render::SceneFeature::DebugNoSunShadows;
+                constexpr std::uint32_t Unlit = Render::SceneFeature::DebugUnlit;
+                static const std::array<FeatureSet, 17> all{ {
+                    { "baseline" },
+                    { .mName = "shadows-pcf", .mShadowFilter = 1 },
+                    { .mName = "shadows-hard", .mShadowFilter = 0 },
+                    { .mName = "shadows-none", .mDebug = NoSun },
+                    { .mName = "parallax-off", .mParallax = 0 },
+                    { .mName = "native-model", .mWareya = 0 },
+                    { .mName = "native-model-parallax-off", .mParallax = 0, .mWareya = 0 },
+                    { .mName = "pbr-off", .mPbr = 0 },
+                    { .mName = "clustered-off", .mClustered = 0 },
+                    { .mName = "ssr-off", .mScreenReflections = 0 },
+                    { .mName = "terrain-blend-off", .mTerrainBlend = 0 },
+                    { .mName = "point-shadows-off", .mPointShadows = 0 },
+                    { .mName = "unlit", .mParallax = 0, .mDebug = Unlit | NoSun },
+                    { .mName = "gl-equivalent-classic", .mShadowFilter = 1, .mParallax = 0, .mPbr = 0,
+                        .mTerrainBlend = 0, .mPointShadows = 0 },
+                    { .mName = "gl-equivalent-per-pixel", .mShadowFilter = 1, .mParallax = 0, .mWareya = 0,
+                        .mTerrainBlend = 0, .mPointShadows = 0 },
+                    { .mName = "full-no-parallax-pcf", .mShadowFilter = 1, .mParallax = 0 },
+                    { "baseline-again" },
+                } };
+                return all;
+            }
+
+            bool mEnabled = false;
+            double mHold = 6, mStartDelay = 15, mSettle = 1.5;
+            // Cycle position: mOrder.size() when finished.
+            std::size_t mIndex = 0;
+            bool mStarted = false;
+            Clock::time_point mSceneSince{}, mPhaseStart{}, mHoldStart{};
+            bool mSceneSeen = false, mHolding = false;
+            std::uint64_t mFrames = 0;
+            std::uint64_t mDraws = 0, mCalls = 0, mPrepass = 0;
+            double mCull = 0, mPrepare = 0, mSubmit = 0, mReady = 0, mWait = 0, mOutside = 0, mExclusive = 0, mHeld = 0;
+            struct Sum
+            {
+                std::string mName;
+                double mTotal = 0;
+                std::uint64_t mCount = 0;
+            };
+            std::vector<Sum> mGpu;
+            // Fixed set (OPENMW_VULKAN_FEATURE_SET).
+            const FeatureSet* mFixed = nullptr;
+            // The sets cycled through, in order: all of them, or those named
+            // (comma separated) by OPENMW_VULKAN_FEATURE_CYCLE_SETS.
+            std::vector<const FeatureSet*> mOrder;
+
+            FeatureCycle()
+            {
+                if (const char* name = std::getenv("OPENMW_VULKAN_FEATURE_SET"); name && *name)
+                {
+                    for (const auto& set : sets())
+                        if (std::string_view(set.mName) == name)
+                            mFixed = &set;
+                    if (!mFixed)
+                        Log(Debug::Warning) << "Vulkan: unknown OPENMW_VULKAN_FEATURE_SET " << name;
+                }
+                const char* value = std::getenv("OPENMW_VULKAN_FEATURE_CYCLE");
+                if (!value || !*value)
+                    return;
+                char* end = nullptr;
+                const double hold = std::strtod(value, &end);
+                if (end == value || !(hold > 0))
+                    return;
+                mEnabled = true;
+                mHold = hold;
+                if (const char* names = std::getenv("OPENMW_VULKAN_FEATURE_CYCLE_SETS"); names && *names)
+                {
+                    std::string_view rest(names);
+                    while (!rest.empty())
+                    {
+                        const auto comma = rest.find(',');
+                        const auto name = rest.substr(0, comma);
+                        for (const auto& set : sets())
+                            if (name == set.mName)
+                                mOrder.push_back(&set);
+                        rest = comma == std::string_view::npos ? std::string_view() : rest.substr(comma + 1);
+                    }
+                }
+                if (mOrder.empty())
+                    for (const auto& set : sets())
+                        mOrder.push_back(&set);
+                for (double* next : { &mStartDelay, &mSettle })
+                {
+                    if (*end != ',')
+                        break;
+                    const char* cursor = end + 1;
+                    const double parsed = std::strtod(cursor, &end);
+                    if (end == cursor)
+                        break;
+                    *next = std::max(parsed, 0.0);
+                }
+            }
+
+            bool active() const { return mEnabled || mFixed; }
+
+            const FeatureSet& current() const
+            {
+                static const FeatureSet baseline;
+                if (mEnabled && mStarted && mIndex < mOrder.size())
+                    return *mOrder[mIndex];
+                return mFixed ? *mFixed : baseline;
+            }
+
+            // Once per frame, before the frame reads its settings. The
+            // timings are those of the most recently completed frames.
+            void frame(std::size_t sceneDraws, const Render::EffectDiagnostics& gpu,
+                const Render::DrawDiagnostics& draws, const std::array<double, 5>& phases,
+                const std::array<double, 4>& owner)
+            {
+                if (!mEnabled || mIndex >= mOrder.size())
+                    return;
+                const auto now = Clock::now();
+                const auto seconds
+                    = [&](Clock::time_point since) { return std::chrono::duration<double>(now - since).count(); };
+                if (!mStarted)
+                {
+                    // Loading screens and menus draw only a handful of quads.
+                    if (sceneDraws < 200)
+                    {
+                        mSceneSeen = false;
+                        return;
+                    }
+                    if (!mSceneSeen)
+                    {
+                        mSceneSeen = true;
+                        mSceneSince = now;
+                    }
+                    if (seconds(mSceneSince) < mStartDelay)
+                        return;
+                    mStarted = true;
+                    mPhaseStart = now;
+                    mHolding = false;
+                    Log(Debug::Warning) << "Vulkan feature cycle: start, " << mOrder.size() << " sets, hold "
+                                        << mHold << " s, settle " << mSettle << " s";
+                    return;
+                }
+                if (!mHolding)
+                {
+                    if (seconds(mPhaseStart) < mSettle)
+                        return;
+                    mHolding = true;
+                    mHoldStart = now;
+                    mFrames = mDraws = mCalls = mPrepass = 0;
+                    mCull = mPrepare = mSubmit = mReady = mWait = mOutside = mExclusive = mHeld = 0;
+                    mGpu.clear();
+                    return;
+                }
+                ++mFrames;
+                mDraws += draws.mLogicalDraws;
+                mCalls += draws.mDrawCalls;
+                mPrepass += draws.mPrepassDraws;
+                mCull += phases[1];
+                mPrepare += phases[2];
+                mSubmit += phases[3];
+                mReady += phases[0];
+                mWait += owner[0];
+                mOutside += owner[1];
+                mExclusive += owner[2];
+                mHeld += owner[3];
+                if (gpu.mGpuAvailable)
+                    for (const auto& region : gpu.mGpu)
+                    {
+                        auto entry = std::find_if(
+                            mGpu.begin(), mGpu.end(), [&](const Sum& sum) { return sum.mName == region.mName; });
+                        if (entry == mGpu.end())
+                            entry = mGpu.insert(mGpu.end(), Sum{ region.mName });
+                        entry->mTotal += region.mMilliseconds;
+                        ++entry->mCount;
+                    }
+                const double held = seconds(mHoldStart);
+                if (held < mHold)
+                    return;
+                {
+                    const double frames = static_cast<double>(std::max<std::uint64_t>(mFrames, 1));
+                    Log line(Debug::Warning);
+                    line << "Vulkan feature cycle [" << mIndex + 1 << "/" << mOrder.size() << "] "
+                         << mOrder[mIndex]->mName << ": frames=" << mFrames << " frame=" << held * 1000 / frames
+                         << "ms fps=" << frames / held << " draws=" << mDraws / frames << " calls=" << mCalls / frames
+                         << " prepass=" << mPrepass / frames << " cull=" << mCull / frames
+                         << "ms prepare=" << mPrepare / frames << "ms submit=" << mSubmit / frames
+                         << "ms ready=" << mReady / frames << "ms owner-wait=" << mWait / frames
+                         << "ms outside=" << mOutside / frames << "ms exclusive=" << mExclusive / frames
+                         << "ms held-frames=" << mHeld << " | GPU:";
+                    // Averaged over every sampled frame: a region absent from
+                    // some frames counts as zero there.
+                    for (const auto& sum : mGpu)
+                        line << " [" << sum.mName << "]=" << sum.mTotal / frames;
+                }
+                ++mIndex;
+                mPhaseStart = now;
+                mHolding = false;
+                if (mIndex >= mOrder.size())
+                    Log(Debug::Warning) << "Vulkan feature cycle: complete";
+            }
+        };
+
+        // Runs one frame job at a time on a second thread, so the owner
+        // thread can go on with the next simulation step meanwhile. The job
+        // is either the frame's submission (Backend::renderPasses) or, with
+        // OPENMW_VULKAN_THREADED_PREPARE, its whole preparation as well.
+        // The backend has a single producer: between kick() and join() the
+        // owner must make no backend call and must leave everything the
+        // job uses untouched.
+        class FrameThread
+        {
+        public:
+            using Job = std::function<bool()>;
+
+            FrameThread() = default;
+            FrameThread(const FrameThread&) = delete;
+            FrameThread& operator=(const FrameThread&) = delete;
+            ~FrameThread() { shutdown(); }
+
+            void kick(Job job)
+            {
+                {
+                    const std::lock_guard lock(mMutex);
+                    if (mPhase != Phase::Idle || mStop)
+                        throw std::logic_error("Vulkan frame thread is busy");
+                    if (!mThread.joinable())
+                        mThread = std::thread([this] { run(); });
+                    mJob = std::move(job);
+                    mPhase = Phase::Queued;
+                }
+                mWake.notify_one();
+            }
+
+            // Wait for the kicked job: its result, or its exception.
+            // milliseconds is the time the job took. Work the job passes to
+            // serviceOnOwner runs here meanwhile; idle() is called a few times
+            // per second while waiting.
+            template <class Idle>
+            bool join(double& milliseconds, Idle&& idle)
+            {
+                std::unique_lock lock(mMutex);
+                for (;;)
+                {
+                    const bool signalled = mDone.wait_for(lock, std::chrono::milliseconds(200),
+                        [&] { return mPhase == Phase::Finished || mService; });
+                    if (!signalled)
+                    {
+                        lock.unlock();
+                        idle();
+                        lock.lock();
+                        continue;
+                    }
+                    if (mPhase == Phase::Finished)
+                        break;
+                    const auto* service = mService;
+                    lock.unlock();
+                    std::exception_ptr error;
+                    try
+                    {
+                        (*service)();
+                    }
+                    catch (...)
+                    {
+                        error = std::current_exception();
+                    }
+                    lock.lock();
+                    mService = nullptr;
+                    mServiceError = error;
+                    mServiced.notify_all();
+                }
+                mPhase = Phase::Idle;
+                milliseconds = mMilliseconds;
+                if (auto error = std::exchange(mError, nullptr))
+                    std::rethrow_exception(error);
+                return mResult;
+            }
+
+            // From inside the job: run `service` on the owner thread, which
+            // does so when it next joins, and wait for it. The owner may be
+            // anywhere in its simulation step until then, so the job must not
+            // hold anything the owner needs to get there.
+            void serviceOnOwner(const std::function<void()>& service)
+            {
+                std::unique_lock lock(mMutex);
+                mService = &service;
+                mDone.notify_all();
+                mServiced.wait(lock, [&] { return !mService; });
+                if (auto error = std::exchange(mServiceError, nullptr))
+                    std::rethrow_exception(error);
+            }
+
+            // A queued job still completes. No kick may follow.
+            void shutdown()
+            {
+                {
+                    const std::lock_guard lock(mMutex);
+                    mStop = true;
+                }
+                mWake.notify_one();
+                if (mThread.joinable())
+                    mThread.join();
+            }
+
+        private:
+            enum class Phase
+            {
+                Idle,
+                Queued,
+                Running,
+                Finished
+            };
+
+            void run()
+            {
+                std::unique_lock lock(mMutex);
+                for (;;)
+                {
+                    mWake.wait(lock, [&] { return mStop || mPhase == Phase::Queued; });
+                    if (mPhase != Phase::Queued)
+                        return;
+                    mPhase = Phase::Running;
+                    const Job job = std::move(mJob);
+                    lock.unlock();
+                    bool result = false;
+                    std::exception_ptr error;
+                    const auto start = std::chrono::steady_clock::now();
+                    try
+                    {
+                        result = job();
+                    }
+                    catch (...)
+                    {
+                        error = std::current_exception();
+                    }
+                    const double milliseconds
+                        = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                    lock.lock();
+                    mResult = result;
+                    mError = error;
+                    mMilliseconds = milliseconds;
+                    mPhase = Phase::Finished;
+                    mDone.notify_all();
+                }
+            }
+
+            std::mutex mMutex;
+            std::condition_variable mWake, mDone, mServiced;
+            Phase mPhase = Phase::Idle;
+            Job mJob;
+            const std::function<void()>* mService = nullptr;
+            std::exception_ptr mServiceError;
+            bool mResult = false;
+            std::exception_ptr mError;
+            double mMilliseconds = 0;
+            bool mStop = false;
+            std::thread mThread;
+        };
+
+        // The settings as the renderer started with them: surface shaders are
+        // compiled with or without these features.
+        bool startupAmbientOcclusion()
+        {
+            static const bool enabled = Settings::shaders().mVulkanAmbientOcclusion.get() == "native";
+            return enabled;
+        }
+
+        bool startupRainWetness()
+        {
+            static const bool enabled = [] {
+                const char* forced = std::getenv("OPENMW_VULKAN_FORCE_WETNESS");
+                return Settings::shaders().mVulkanRainWetness.get() || (forced && *forced);
+            }();
+            return enabled;
+        }
+
+        Render::BackendOptions withSwitches(Render::BackendOptions options, const Switches& switches)
+        {
+            options.mDepthPrepass = switches.mDepthPrepass;
+            options.mTerrainOccluders = switches.mTerrainOccluders;
+            options.mSolidShadowCasters = switches.mSolidShadowCasters;
+            // Compiled into the surface pipelines (BackendOptions).
+            options.mAmbientOcclusion = startupAmbientOcclusion();
+            options.mRainWetness = startupRainWetness();
+            return options;
+        }
+
         Render::Matrix matrix(const osg::Matrixd& source)
         {
             Render::Matrix result;
@@ -185,6 +665,26 @@ namespace MWRender
             }
         };
 
+        // Per-instance placements of a hardware-instanced geometry (groundcover).
+        struct GpuInstances
+        {
+            Render::Backend& mBackend;
+            Render::Residency::Charge mResidency;
+            // Empty when the source's instancing is unsupported.
+            Render::InstanceHandle mHandle;
+            std::size_t mRevision = 0;
+            GpuInstances(Render::Backend& backend, Render::Residency& budget)
+                : mBackend(backend)
+                , mResidency(&budget)
+            {
+            }
+            ~GpuInstances()
+            {
+                if (mHandle)
+                    mBackend.releaseInstances(mHandle);
+            }
+        };
+
         struct GpuMesh;
         struct SharedMesh
         {
@@ -201,7 +701,10 @@ namespace MWRender
             Static,
             BuildStream,
             UpdateStream,
-            Alias
+            Alias,
+            // Waiting for the owner thread to classify the source drawable
+            // (see classifyOnOwner); completed by planDeferredMeshes.
+            Deferred
         };
 
         struct GpuMesh
@@ -232,6 +735,16 @@ namespace MWRender
             std::exception_ptr mPreparationError;
             GpuMesh* mPreparedOwner = nullptr;
             SharedMesh* mCanonical = nullptr;
+            std::unique_ptr<GpuInstances> mInstances;
+            // Terrain blending eligibility of the source drawable (-1: not yet
+            // determined). The record is recreated with its drawable, so the
+            // flag cannot outlive it the way a raw-pointer map entry could.
+            std::int8_t mStaticSurface = -1;
+            // mTraits holds the source's classification (it needs the scene
+            // graph above the drawable, like mStaticSurface).
+            bool mClassified = false;
+            // Queued for the owner thread this frame.
+            bool mClassifyQueued = false;
             explicit GpuMesh(Render::Backend& backend, Render::Residency& residency)
                 : mBackend(backend)
                 , mStorage(std::make_shared<MeshStorage>(backend, residency))
@@ -374,7 +887,7 @@ namespace MWRender
             : mViewer(viewer)
             , mWindow(options.mWindow)
             , mPbrEnabled(options.mPbr)
-            , mModule(Render::BackendModule::load(modulePath(), options))
+            , mModule(Render::BackendModule::load(modulePath(), withSwitches(options, mSwitches)))
             , mAssetWorkers(SceneUtil::ParallelWork::workersFor(std::thread::hardware_concurrency()))
         {
             // CPU scene callbacks (including skinning and terrain selection)
@@ -396,28 +909,40 @@ namespace MWRender
                 Render::Residency::limit(localMemory, 2, 128 * MiB, 4096 * MiB, 1024 * MiB));
             viewer.setThreadingModel(osgViewer::Viewer::SingleThreaded);
             viewer.setIncrementalCompileOperation(nullptr);
-            mSceneView = new osgUtil::SceneView;
-            mSceneView->setDefaults(osgUtil::SceneView::NO_SCENEVIEW_LIGHT);
             osg::ref_ptr<osg::DisplaySettings> display = new osg::DisplaySettings;
             display->setStereo(false);
-            mSceneView->setDisplaySettings(display);
-            mSceneView->setCamera(viewer.getCamera(), false);
-            mSceneView->setState(viewer.getCamera()->getGraphicsContext()->getState());
+            // Two, as osgViewer::Renderer keeps for its draw thread: each
+            // owns a cull visitor, state graph and render stage. Without
+            // threaded preparation only the first is used.
+            for (auto& view : mSceneViews)
+            {
+                view = new osgUtil::SceneView;
+                view->setDefaults(osgUtil::SceneView::NO_SCENEVIEW_LIGHT);
+                view->setDisplaySettings(display);
+                view->setCamera(viewer.getCamera(), false);
+                view->setState(viewer.getCamera()->getGraphicsContext()->getState());
+            }
             mRenderer = new NativeRenderer(viewer.getCamera());
             mRenderer->mDevice = &device;
             mRenderer->mRender = [this] { render(); };
             mRenderer->mStats = [this](int level) {
+                syncBackend();
                 if (!mStats)
                     mStats = std::make_unique<Vulkan::StatsOverlay>(backend());
                 mStats->setLevel(level);
             };
-            mRenderer->mPresentMode = [this](Render::PresentMode mode) { backend().setPresentMode(mode); };
+            mRenderer->mPresentMode = [this](Render::PresentMode mode) {
+                syncBackend();
+                backend().setPresentMode(mode);
+            };
             mRenderer->mCapture = [this](bool includeGui) {
+                syncBackend();
                 backend().requestCapture(includeGui);
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
                 do
                 {
                     render();
+                    syncBackend();
                     auto pixels = backend().takeCapture();
                     if (pixels.mWidth)
                         return pixels;
@@ -428,11 +953,47 @@ namespace MWRender
             const std::array<std::byte, 4> transparent{};
             mTransparent = backend().createTexture(1, 1, transparent, false, false);
             mSkinning = std::make_unique<Vulkan::GpuSkinning>(backend());
+            // Developer aid: per-pass GPU timestamps without the stats overlay
+            // (reported with "Vulkan slow frame" warnings).
+            // 2 also times the window scene's draws by kind of content.
+            if (const char* timings = std::getenv("OPENMW_VULKAN_GPU_TIMINGS");
+                timings && (*timings == '1' || *timings == '2'))
+            {
+                backend().setEffectDiagnostics(true);
+                mCategoryTimings = *timings == '2';
+            }
+            if (mFeatureCycle.mEnabled)
+            {
+                backend().setEffectDiagnostics(true);
+                mCategoryTimings = true;
+            }
+            if (mFeatureCycle.mFixed)
+                Log(Debug::Info) << "Vulkan: OPENMW_VULKAN_FEATURE_SET=" << mFeatureCycle.mFixed->mName;
+            // Developer aid: OPENMW_VULKAN_AUTO_SCREENSHOT="<seconds>[,<seconds>...]"
+            // saves the presented window that long after startup, as binary
+            // PPM files named by OPENMW_VULKAN_AUTO_SCREENSHOT_PREFIX plus an
+            // index (default "vulkan-auto-"). For headless visual checks.
+            if (const char* times = std::getenv("OPENMW_VULKAN_AUTO_SCREENSHOT"); times && *times)
+            {
+                for (const char* cursor = times; *cursor;)
+                {
+                    char* end = nullptr;
+                    const double seconds = std::strtod(cursor, &end);
+                    if (end == cursor)
+                        break;
+                    mAutoScreenshotTimes.push_back(seconds);
+                    cursor = *end == ',' ? end + 1 : end;
+                }
+                std::sort(mAutoScreenshotTimes.begin(), mAutoScreenshotTimes.end());
+                if (const char* prefix = std::getenv("OPENMW_VULKAN_AUTO_SCREENSHOT_PREFIX"); prefix && *prefix)
+                    mAutoScreenshotPrefix = prefix;
+            }
             if (Settings::shaders().mVulkanMeshCache && !options.mPipelineCachePath.empty())
                 mMeshBuilder.setCache(RenderAssets::MeshDiskCache::open(
                     options.mPipelineCachePath.parent_path() / RenderAssets::MeshCacheDirectoryName,
                     std::uint64_t(Settings::shaders().mVulkanMeshCacheSize) * MiB));
             Log(Debug::Info) << "Vulkan Renderer: " << backend().deviceInfo().mName;
+            mSwitches.log();
             SDL_SetWindowTitle(options.mWindow, "OpenMW — Vulkan (experimental)");
             // Publish the callback only after construction can no longer fail
             // while allocating renderer resources.
@@ -441,6 +1002,15 @@ namespace MWRender
 
         ~Impl() override
         {
+            // No frame may still be recording when resources go away.
+            try
+            {
+                finishSubmittedFrame();
+            }
+            catch (...)
+            {
+            }
+            mSubmit.shutdown();
             mRenderer->mDevice = nullptr;
             mRenderer->mRender = {};
             mRenderer->mStats = {};
@@ -463,6 +1033,10 @@ namespace MWRender
             const auto now = mMeshBuilder.stats();
             const auto& base = sinceLastReport ? mReportedMeshStats : RenderAssets::StaticMeshBuildStats{};
             const auto ms = [](std::uint64_t ns) { return ns / 1e6; };
+            // Before the log line takes the log's lock: the cache's writer
+            // thread logs while holding the cache's.
+            const auto& cache = mMeshBuilder.cache();
+            const auto disk = cache ? cache->stats() : RenderAssets::MeshCacheStats{};
             Log log(level);
             log << "Vulkan mesh conversion (" << (sinceLastReport ? "since last report" : "session total")
                 << "): converted=" << now.mBuilt - base.mBuilt << " in "
@@ -480,9 +1054,8 @@ namespace MWRender
                 const double after = double(now.mAcmrAfterMilli - base.mAcmrAfterMilli) / 1000 / triangles;
                 log << ", ACMR " << before << " -> " << after << " over " << triangles << " triangles";
             }
-            if (const auto& cache = mMeshBuilder.cache())
+            if (cache)
             {
-                const auto disk = cache->stats();
                 log << "; disk cache " << disk.mEntries << " entries, " << disk.mBytes / 1048576.0
                     << " MiB, hits=" << disk.mHits << " misses=" << disk.mMisses << " corrupt=" << disk.mCorrupt
                     << " written=" << disk.mWrites << " (" << disk.mWriteBytes / 1048576.0
@@ -1015,44 +1588,73 @@ namespace MWRender
                 mesh.mWork = MeshWork::BuildStream;
             else
             {
-                auto traits = RenderAssets::classifyStaticMesh(geometry);
-                traits.mOptimize
-                    = traits.mOptimizable && traits.mAsset && Settings::shaders().mVulkanMeshOptimization;
-                auto key = RenderAssets::meshKey(geometry, uvUnit);
-                key.mWords.push_back(traits.bits());
-                auto& shared = mSharedMeshes[key.mWords];
-                if (shared.mKey.current() && shared.mStorage)
+                if (mOnFrameThread && !mesh.mClassified && RenderAssets::staticMeshNeedsScene(geometry))
                 {
-                    mesh.mStorage = shared.mStorage;
-                    mesh.mHandle = mesh.mStorage->mHandle;
-                    mesh.mVertices = mesh.mStorage->mVertices;
-                    mesh.mIndices = mesh.mStorage->mIndices;
-                    mesh.mRevision = mesh.mPreparedRevision;
-                    mesh.mTopologyRevision = mesh.mPreparedTopology;
-                    resident(mesh);
+                    // The classification walks the scene graph above the
+                    // drawable, which the simulation may be changing.
+                    mesh.mWork = MeshWork::Deferred;
+                    queueClassification(mesh);
+                    mDeferredMeshes.push_back(&mesh);
                     return mesh;
                 }
-                if (shared.mPendingFrame == mSerial && shared.mKey.current())
-                {
-                    mesh.mWork = MeshWork::Alias;
-                    mesh.mPreparedOwner = shared.mPendingOwner;
+                if (!planStaticMesh(mesh, geometry, uvUnit))
                     return mesh;
-                }
-                shared.mKey = std::move(key);
-                shared.mStorage.reset();
-                shared.mPendingFrame = mSerial;
-                shared.mPendingOwner = &mesh;
-                mesh.mCanonical = &shared;
-                mesh.mTraits = traits;
-                mesh.mBuilder = &mMeshBuilder;
-                mesh.mWork = MeshWork::Static;
             }
+            queueMeshWork(mesh, geometry, uvUnit);
+            return mesh;
+        }
+
+        // A mesh without GPU storage and without streamed vertices: share an
+        // identical mesh, or plan its conversion. False: nothing to convert.
+        bool planStaticMesh(GpuMesh& mesh, const osg::Geometry& geometry, unsigned uvUnit)
+        {
+            if (!mesh.mClassified)
+            {
+                mesh.mTraits = RenderAssets::classifyStaticMesh(geometry);
+                mesh.mClassified = true;
+            }
+            auto traits = mesh.mTraits;
+            traits.mOptimize = traits.mOptimizable && traits.mAsset && Settings::shaders().mVulkanMeshOptimization;
+            auto key = RenderAssets::meshKey(geometry, uvUnit);
+            key.mWords.push_back(traits.bits());
+            auto& shared = mSharedMeshes[key.mWords];
+            if (shared.mKey.current() && shared.mStorage)
+            {
+                mesh.mStorage = shared.mStorage;
+                mesh.mHandle = mesh.mStorage->mHandle;
+                mesh.mVertices = mesh.mStorage->mVertices;
+                mesh.mIndices = mesh.mStorage->mIndices;
+                mesh.mRevision = mesh.mPreparedRevision;
+                mesh.mTopologyRevision = mesh.mPreparedTopology;
+                mesh.mWork = MeshWork::None;
+                resident(mesh);
+                return false;
+            }
+            if (shared.mPendingFrame == mSerial && shared.mKey.current())
+            {
+                mesh.mWork = MeshWork::Alias;
+                mesh.mPreparedOwner = shared.mPendingOwner;
+                return false;
+            }
+            shared.mKey = std::move(key);
+            shared.mStorage.reset();
+            shared.mPendingFrame = mSerial;
+            shared.mPendingOwner = &mesh;
+            mesh.mCanonical = &shared;
+            mesh.mTraits = traits;
+            mesh.mBuilder = &mMeshBuilder;
+            mesh.mWork = MeshWork::Static;
+            return true;
+        }
+
+        void queueMeshWork(GpuMesh& mesh, const osg::Geometry& geometry, unsigned uvUnit)
+        {
             if (mesh.mWork == MeshWork::UpdateStream)
                 ++mPrepare.mMeshUpdates;
             else
             {
                 ++mPrepare.mMeshBuilds;
-                keepWindowResponsive(); // A fresh cell can build thousands.
+                pumpWhilePreparing(); // A fresh cell can build thousands.
             }
             mesh.mWorkSize = mesh.mWork == MeshWork::UpdateStream ? mesh.mStream->mVertices.size()
                                                                   : geometry.getVertexArray()->getNumElements();
@@ -1061,7 +1663,77 @@ namespace MWRender
                 Render::reserveFor(mMeshJobs, mMeshJobs.size() + 1);
                 mMeshJobs.push_back(&mesh);
             }
-            return mesh;
+        }
+
+        // ---- Scene-graph classification from the frame thread --------------
+        // Two facts about a drawable come from the scene graph above it, not
+        // from the frame's cull result: whether it is a static (terrain
+        // blending) and its place in its model file (mesh cache traits). Only
+        // the simulation thread may walk that graph. The frame thread queues
+        // the mesh records concerned and, once the frame's views are planned,
+        // has the owner classify them all at its next join.
+        void queueClassification(GpuMesh& mesh)
+        {
+            if (mesh.mClassifyQueued)
+                return;
+            mesh.mClassifyQueued = true;
+            mClassifyRequests.push_back(&mesh);
+        }
+
+        // Owner thread, while the frame thread waits.
+        void classifyOnOwner()
+        {
+            for (GpuMesh* mesh : mClassifyRequests)
+            {
+                osg::ref_ptr<const osg::Object> source;
+                if (!mesh->mSource.lock(source))
+                    continue;
+                const auto* drawable = dynamic_cast<const osg::Drawable*>(source.get());
+                if (!drawable)
+                    continue;
+                if (mesh->mStaticSurface < 0)
+                {
+                    mesh->mStaticSurface = computeStaticSurface(*drawable) ? 1 : 0;
+                    mClassifiedStatics = mClassifiedStatics || mesh->mStaticSurface != 0;
+                }
+                if (mesh->mWork == MeshWork::Deferred && !mesh->mClassified)
+                {
+                    mesh->mTraits = RenderAssets::classifyStaticMesh(*mesh->mPreparedSource);
+                    mesh->mClassified = true;
+                }
+            }
+        }
+
+        // Frame thread, after planning every view. True if a drawable turned
+        // out to be a static: views ordered by that must be planned again.
+        bool planDeferredMeshes()
+        {
+            if (mClassifyRequests.empty())
+                return false;
+            mClassifiedStatics = false;
+            mSubmit.serviceOnOwner([this] { classifyOnOwner(); });
+            for (GpuMesh* mesh : mClassifyRequests)
+                mesh->mClassifyQueued = false;
+            mClassifyRequests.clear();
+            for (GpuMesh* mesh : mDeferredMeshes)
+            {
+                if (mesh->mWork != MeshWork::Deferred)
+                    continue;
+                if (!mesh->mClassified)
+                {
+                    // The drawable went away meanwhile: nothing to draw.
+                    mesh->mWork = MeshWork::None;
+                    mesh->mWorkDone = true;
+                    mesh->mPreparationError
+                        = std::make_exception_ptr(std::invalid_argument("Vulkan mesh source disappeared"));
+                    continue;
+                }
+                const auto& geometry = *mesh->mPreparedSource;
+                if (planStaticMesh(*mesh, geometry, mesh->mPreparedUV))
+                    queueMeshWork(*mesh, geometry, mesh->mPreparedUV);
+            }
+            mDeferredMeshes.clear();
+            return mClassifiedStatics;
         }
 
         static void prepareMesh(GpuMesh& mesh) noexcept
@@ -1159,6 +1831,120 @@ namespace MWRender
             return mesh(planMesh(geometry, uvUnit));
         }
 
+        // Placements of a hardware-instanced geometry, uploaded once.
+        Render::InstanceHandle instances(GpuMesh& mesh, const osg::Geometry& geometry)
+        {
+            std::size_t revision = geometry.getNumPrimitiveSets() && geometry.getPrimitiveSet(0)
+                ? static_cast<std::size_t>(geometry.getPrimitiveSet(0)->getNumInstances())
+                : 0;
+            for (const unsigned index : { 6u, 7u })
+            {
+                const auto* array = geometry.getVertexAttribArray(index);
+                revision = revision * 31 + (reinterpret_cast<std::uintptr_t>(array) >> 4);
+                revision = revision * 31 + (array ? array->getModifiedCount() : 0);
+            }
+            auto& set = mesh.mInstances;
+            if (!set || set->mRevision != revision)
+            {
+                set = std::make_unique<GpuInstances>(backend(), mMeshResidency);
+                set->mRevision = revision;
+                try
+                {
+                    const auto placements = RenderAssets::OsgImporter::importInstances(geometry);
+                    set->mHandle = backend().createInstances(placements);
+                    set->mResidency.set(placements.size() * sizeof(Render::MeshInstance));
+                    ++mMeshChanges;
+                }
+                catch (const std::invalid_argument& error)
+                {
+                    if (mWarnings.insert(error.what()).second)
+                        Log(Debug::Warning) << "Vulkan geometry: " << error.what();
+                }
+            }
+            if (set->mHandle)
+                set->mResidency.touch();
+            return set->mHandle;
+        }
+
+        // See OPENMW_VULKAN_AUTO_SCREENSHOT. Called once per presented frame.
+        void autoScreenshot()
+        {
+            if (mAutoScreenshotNext >= mAutoScreenshotTimes.size())
+                return;
+            if (!mAutoScreenshotPending)
+            {
+                const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - mAutoScreenshotStart;
+                if (elapsed.count() >= mAutoScreenshotTimes[mAutoScreenshotNext])
+                {
+                    backend().requestCapture(true);
+                    mAutoScreenshotPending = true;
+                }
+                return;
+            }
+            const auto pixels = backend().takeCapture();
+            if (!pixels.mWidth)
+                return;
+            mAutoScreenshotPending = false;
+            const std::string path = mAutoScreenshotPrefix + std::to_string(mAutoScreenshotNext++) + ".ppm";
+            std::ofstream file(path, std::ios::binary);
+            file << "P6\n" << pixels.mWidth << ' ' << pixels.mHeight << "\n255\n";
+            std::vector<char> row(std::size_t{ pixels.mWidth } * 3);
+            for (std::uint32_t y = 0; y < pixels.mHeight; ++y)
+            {
+                const auto* source = pixels.mRgba.data() + std::size_t{ y } * pixels.mWidth * 4;
+                for (std::uint32_t x = 0; x < pixels.mWidth; ++x)
+                    std::memcpy(row.data() + std::size_t{ x } * 3, source + std::size_t{ x } * 4, 3);
+                file.write(row.data(), static_cast<std::streamsize>(row.size()));
+            }
+            Log(file ? Debug::Info : Debug::Warning) << "Vulkan auto screenshot: " << path;
+        }
+
+        // Inverse view matrix of the view being assembled, shared by its
+        // groundcover draws. Null when the view has no view matrix.
+        const osg::Matrixd* groundcoverWorldFromView()
+        {
+            if (mWorldFromViewStage != mCurrentStage || mWorldFromViewFrame != mSerial)
+            {
+                mWorldFromViewStage = mCurrentStage;
+                mWorldFromViewFrame = mSerial;
+                // (RenderStage's accessor is not const-qualified.)
+                const auto* view = mCurrentStage
+                    ? const_cast<osgUtil::RenderStage*>(mCurrentStage)->getInitialViewMatrix()
+                    : nullptr;
+                mWorldFromViewValid = view && mWorldFromView.invert(*view);
+            }
+            return mWorldFromViewValid ? &mWorldFromView : nullptr;
+        }
+
+        // Wind, trampling and fade distances of this frame's groundcover.
+        const std::shared_ptr<const Render::GroundcoverState>& groundcoverState(
+            const RenderAssets::OsgStateView& state)
+        {
+            if (mGroundcoverFrame != mSerial || !mGroundcoverState)
+            {
+                auto value = std::make_shared<Render::GroundcoverState>();
+                // SharedUniformStateUpdater's uniforms, as the OpenGL groundcover shader reads them.
+                if (const auto* uniform = state.getUniform("windSpeed"))
+                    uniform->get(value->mWindSpeed);
+                osg::Vec3f player;
+                if (const auto* uniform = state.getUniform("playerPos"); uniform && uniform->get(player))
+                    value->mPlayerPosition = { player.x(), player.y(), player.z() };
+                // Every harmonic has a whole angular frequency: wrapping keeps
+                // the animation exact and precise over long sessions.
+                value->mTime
+                    = static_cast<float>(std::fmod(mFrame.mSimulationTime, 2.0 * osg::PI));
+                // RenderingManager's groundcoverFadeStart/End shader defines.
+                const float distance = Settings::groundcover().mRenderingDistance;
+                value->mFadeStart = distance * 0.9f;
+                value->mFadeEnd = distance;
+                value->mStompMode = static_cast<std::uint8_t>(Settings::groundcover().mStompMode.get());
+                value->mStompIntensity = static_cast<std::uint8_t>(Settings::groundcover().mStompIntensity.get());
+                mGroundcoverState = std::move(value);
+                mGroundcoverFrame = mSerial;
+            }
+            return mGroundcoverState;
+        }
+
         void clearAssetPlans()
         {
             for (auto* mesh : mMeshPlans)
@@ -1178,6 +1964,10 @@ namespace MWRender
             }
             mMeshPlans.clear();
             mMeshJobs.clear();
+            for (auto* mesh : mClassifyRequests)
+                mesh->mClassifyQueued = false;
+            mClassifyRequests.clear();
+            mDeferredMeshes.clear();
             mImagePlans.clear();
             mImageJobs.clear();
             mPlannedImageBytes = 0;
@@ -1188,6 +1978,19 @@ namespace MWRender
             mPlannedComposites.clear();
         }
 
+        // One MyGUI batch of the frame being culled. MyGUI double-buffers its
+        // vertex arrays for a draw thread one frame behind, and the references
+        // keep everything alive until the frame has been prepared.
+        struct GuiBatch
+        {
+            osg::ref_ptr<const osg::Array> mVertices;
+            std::size_t mCount = 0;
+            osg::ref_ptr<osg::Texture2D> mTexture;
+            osg::ref_ptr<osg::StateSet> mState;
+        };
+
+        // MyGUI renders during the cull traversal (owner thread). Only record
+        // the batch: the frame before may still be in preparation.
         void drawGui(
             const osg::Array& source, std::size_t count, osg::Texture2D* sourceTexture, osg::StateSet* state) override
         {
@@ -1195,6 +1998,18 @@ namespace MWRender
                 return;
             if (count % 3 || count > source.getTotalDataSize() / sizeof(MyGUI::Vertex))
                 throw std::invalid_argument("Invalid native GUI vertex range");
+            // Images rewritten in place every frame (video): see mCullDynamic.
+            if (sourceTexture && sourceTexture->getDataVariance() == osg::Object::DYNAMIC)
+                mCullDynamic = true;
+            mGuiCulled.push_back({ &source, count, sourceTexture, state });
+        }
+
+        void emitGui(const GuiBatch& batch)
+        {
+            const osg::Array& source = *batch.mVertices;
+            const std::size_t count = batch.mCount;
+            osg::Texture2D* const sourceTexture = batch.mTexture.get();
+            osg::StateSet* const state = batch.mState.get();
             auto& slot = mGuiMeshes[&source];
             if (!slot || slot->mSource.get() != &source)
             {
@@ -1307,7 +2122,7 @@ namespace MWRender
             result = {};
             result.mMaximumDistance = maximum;
             result.mFadeStart = maximum * Settings::shadows().mShadowFadeStart;
-            if (const auto* uniform = state.getUniform("shadowFadeStart"))
+            if (const auto* uniform = state.getUniform(NativeUniform::ShadowFadeStart))
                 uniform->get(result.mFadeStart);
             result.mNormalOffset = Settings::shadows().mNormalOffsetDistance;
             // Cloud cover scatters sunlight: widen the penumbra and lower the
@@ -1315,8 +2130,10 @@ namespace MWRender
             result.mSoft = Settings::shadows().mSoftShadows || mWeatherShadowDiffusion > 0.05f;
             // PCSS by default; "hard" still softens under cloud or with the
             // classic soft-shadows switch, as before.
-            const std::string& filtering = Settings::shadows().mShadowFiltering.get();
+            const std::string& filtering = mShadowFiltering;
             result.mFilter = filtering == "pcss" ? 2u : filtering == "pcf" || result.mSoft ? 1u : 0u;
+            if (mFeatures.mShadowFilter >= 0)
+                result.mFilter = static_cast<std::uint32_t>(mFeatures.mShadowFilter);
             result.mPenumbra = 1 + 4 * mWeatherShadowDiffusion;
             result.mStrength = 1 - 0.65f * mWeatherShadowDiffusion;
             static constexpr std::array<std::array<std::string_view, 3>, 8> bindings{ {
@@ -1502,6 +2319,9 @@ namespace MWRender
             std::uint64_t mDrawFrame = 0;
             std::array<std::uint64_t, 2> mImagesPlannedFrame{};
             std::uint64_t mTexturesFrame = 0;
+            // All colour channels masked off (GL occlusion-query proxies).
+            bool mInvisible = false;
+            std::uint64_t mInvisibleFrame = 0;
             std::uint64_t mFrame = 0;
             std::uint64_t mLocalRevision = 0, mParentRevision = 0, mPathRevision = 0;
             struct PbrInputs
@@ -1521,6 +2341,24 @@ namespace MWRender
                 }
             } mPbr;
             std::uint64_t mPbrFrame = 0;
+            // What preparePbr derives for this state, per texture-coordinate
+            // layout of the drawing geometry (see pbrLayout). Most leaves of a
+            // material share one layout, so the maps resolve once per frame.
+            struct PbrResolved
+            {
+                std::uint64_t mFrame = 0;
+                std::uint16_t mLayout = 0;
+                bool mTerrainLayer = false;
+                bool mTerrainSpecularAlpha = false;
+                bool mNormalXY = false;
+                bool mParallax = false;
+                std::uint8_t mPbrAlternateUV = 0;
+                float mRoughness = -1;
+                float mMetalness = 0;
+                std::array<float, 6> mMaskUVTransform{};
+                std::array<Render::TextureHandle, 4> mPbrMaps{};
+            };
+            std::array<PbrResolved, 2> mPbrResolved{};
         };
 
         const MaterialTextures& materialTextures(State& cached)
@@ -1533,6 +2371,20 @@ namespace MWRender
             return cached.mTextures;
         }
 
+        bool invisible(State& cached)
+        {
+            if (cached.mInvisibleFrame != mSerial)
+            {
+                // A COLORMASK attribute is an osg::ColorMask by its type id.
+                const auto* mask = static_cast<const osg::ColorMask*>(
+                    cached.mState.getAttribute(osg::StateAttribute::COLORMASK));
+                cached.mInvisible = mask && !mask->getRedMask() && !mask->getGreenMask() && !mask->getBlueMask()
+                    && !mask->getAlphaMask();
+                cached.mInvisibleFrame = mSerial;
+            }
+            return cached.mInvisible;
+        }
+
         const State::PbrInputs& pbrInputs(State& cached)
         {
             if (cached.mPbrFrame != mSerial)
@@ -1543,8 +2395,8 @@ namespace MWRender
             return cached.mPbr;
         }
 
-        static State::PbrInputs resolvePbrInputs(
-            const RenderAssets::OsgStateView& resolved, std::optional<unsigned> diffuse)
+        State::PbrInputs resolvePbrInputs(
+            const RenderAssets::OsgStateView& resolved, std::optional<unsigned> diffuse) const
         {
             State::PbrInputs prepared;
             const auto read = [&](std::string_view semantic, std::size_t slot) {
@@ -1564,7 +2416,7 @@ namespace MWRender
             else if (const auto* image = prepared.mMaps[0]->getImage())
             {
                 // Terrain layers bind height maps under the ordinary semantic.
-                const std::string& pattern = Settings::shaders().mNormalHeightMapPattern.get();
+                const std::string& pattern = mNormalHeightMapPattern;
                 const std::string& name = image->getFileName();
                 const auto dot = name.rfind('.');
                 prepared.mParallax = !pattern.empty() && dot != std::string::npos && dot >= pattern.size()
@@ -1639,6 +2491,71 @@ namespace MWRender
             }
         }
 
+        // Everything preparePbr reads from the geometry: for each map on a
+        // unit other than the diffuse one, whether its texture coordinates
+        // are the diffuse set and whether they are set zero.
+        static std::uint16_t pbrLayout(
+            const osg::Geometry& geometry, const State::PbrInputs& inputs, unsigned uvUnit, bool terrainLayer)
+        {
+            if (terrainLayer)
+                return 0;
+            const auto* primary = geometry.getTexCoordArray(uvUnit);
+            const auto* secondary = geometry.getTexCoordArray(0);
+            std::uint16_t layout = secondary ? 1 : 0;
+            for (std::size_t i = 0; i < inputs.mUnits.size(); ++i)
+            {
+                const auto unit = inputs.mUnits[i];
+                if (!unit || *unit == uvUnit)
+                    continue;
+                const auto* coords = geometry.getTexCoordArray(*unit);
+                if (!coords)
+                    coords = secondary;
+                layout |= static_cast<std::uint16_t>(((coords == primary ? 1u : 0u) | (coords == secondary ? 2u : 0u))
+                    << (1 + 2 * i));
+            }
+            return layout;
+        }
+
+        // preparePbr through the state's per-frame memo. The caller's draw is
+        // lit, and still holds the state's prepared values in every field
+        // preparePbr reads (terrain layer aside, which is part of the key).
+        void resolvePbr(Render::Draw& draw, State& cached, const State::PbrInputs& inputs, unsigned uvUnit,
+            const osg::Geometry& geometry)
+        {
+            const auto layout = pbrLayout(geometry, inputs, uvUnit, draw.mTerrainLayer);
+            State::PbrResolved* slot = nullptr;
+            for (auto& entry : cached.mPbrResolved)
+            {
+                if (entry.mFrame == mSerial && entry.mLayout == layout && entry.mTerrainLayer == draw.mTerrainLayer)
+                {
+                    draw.mRoughness = entry.mRoughness;
+                    draw.mMetalness = entry.mMetalness;
+                    draw.mTerrainSpecularAlpha = entry.mTerrainSpecularAlpha;
+                    draw.mPbrAlternateUV = entry.mPbrAlternateUV;
+                    draw.mMaskUVTransform = entry.mMaskUVTransform;
+                    draw.mPbrMaps = entry.mPbrMaps;
+                    draw.mNormalXY = entry.mNormalXY;
+                    draw.mParallax = entry.mParallax;
+                    return;
+                }
+                if (!slot && entry.mFrame != mSerial)
+                    slot = &entry;
+            }
+            preparePbr(draw, inputs, cached.mState, uvUnit, geometry);
+            auto& entry = slot ? *slot : cached.mPbrResolved.back();
+            entry.mFrame = mSerial;
+            entry.mLayout = layout;
+            entry.mTerrainLayer = draw.mTerrainLayer;
+            entry.mRoughness = draw.mRoughness;
+            entry.mMetalness = draw.mMetalness;
+            entry.mTerrainSpecularAlpha = draw.mTerrainSpecularAlpha;
+            entry.mPbrAlternateUV = draw.mPbrAlternateUV;
+            entry.mMaskUVTransform = draw.mMaskUVTransform;
+            entry.mPbrMaps = draw.mPbrMaps;
+            entry.mNormalXY = draw.mNormalXY;
+            entry.mParallax = draw.mParallax;
+        }
+
         void prepareDraw(State& cached)
         {
             PrepareTimer timer{ mPrepare.mMaterials };
@@ -1664,7 +2581,9 @@ namespace MWRender
                 }
                 // "ssr" has no reflection camera (water.cpp), so mReflection stays
                 // false; "hybrid" traces first and falls back to the planar image.
-                draw.mScreenSpaceReflection = Settings::water().mReflectionMethod.get() != "planar";
+                draw.mScreenSpaceReflection = mFeatures.mScreenReflections >= 0
+                    ? mFeatures.mScreenReflections != 0
+                    : !mPlanarReflections;
             }
             const auto diffuseUnit = textures.mDiffuse;
             if (diffuseUnit)
@@ -1676,7 +2595,7 @@ namespace MWRender
                 draw.mUVTransform = RenderAssets::textureTransform(resolved, cached.mUVUnit);
                 if (water)
                 {
-                    const auto time = mViewer.getFrameStamp()->getSimulationTime();
+                    const auto time = mFrame.mSimulationTime;
                     osg::Vec3f position;
                     if (const auto* node = RenderAssets::nativeUniform(resolved, NativeUniform::NodePosition))
                         node->get(position);
@@ -1757,6 +2676,54 @@ namespace MWRender
             std::array<float, 4> mDepthProjection{};
             bool mInvertible = false;
         };
+        const Projection& projection(
+            const osgUtil::RenderLeaf& leaf, const RenderAssets::OsgStateView& state, const ProjectionKey& key)
+        {
+            auto [projection, newProjection] = mProjections.getOrCreate(key);
+            if (newProjection)
+            {
+                if (mShadowCasting)
+                {
+                    osg::Matrixd depth;
+                    depth(2, 2) = .5;
+                    depth(3, 2) = .5;
+                    projection.mMatrix = *leaf._projection * depth;
+                }
+                else
+                    projection.mMatrix = RenderAssets::clipProjection(
+                        state, *leaf._projection, SceneUtil::AutoDepth::isReversed(), true);
+                projection.mDepth = RenderAssets::depthCoefficients(projection.mMatrix, true);
+                // Clip-space translation by the jitter (row vectors: x += dx * w).
+                osg::Matrixd jitter;
+                if (mJitterActive)
+                {
+                    jitter(3, 0) = mJitterClip[0];
+                    jitter(3, 1) = mJitterClip[1];
+                }
+                projection.mJittered = projection.mMatrix * jitter;
+            }
+            return projection;
+        }
+
+        // A pure function of its arguments (run on worker threads too).
+        static void computeTransform(Transform& entry, const osg::Matrixd& modelView, const Projection& projection)
+        {
+            entry.mProjection = projection.mMatrix;
+            entry.mJitteredProjection = projection.mJittered;
+            entry.mDepthProjection = projection.mDepth;
+            entry.mClip = matrix(modelView * projection.mJittered);
+            entry.mView = matrix(modelView);
+            entry.mNormal = Render::IdentityMatrix;
+            osg::Matrixd inverse;
+            entry.mInvertible = inverse.invert(modelView);
+            if (entry.mInvertible)
+            {
+                osg::Matrixd normal;
+                normal.transpose(inverse);
+                entry.mNormal = matrix(normal);
+            }
+        }
+
         const Transform& transform(const osgUtil::RenderLeaf& leaf, const RenderAssets::OsgStateView& state)
         {
             const ProjectionKey projectionKey{ leaf._projection.get(),
@@ -1766,43 +2733,7 @@ namespace MWRender
             {
                 PrepareTimer timer{ mPrepare.mTransformWork };
                 ++mPrepare.mTransforms;
-                auto [projection, newProjection] = mProjections.getOrCreate(projectionKey);
-                if (newProjection)
-                {
-                    if (mShadowCasting)
-                    {
-                        osg::Matrixd depth;
-                        depth(2, 2) = .5;
-                        depth(3, 2) = .5;
-                        projection.mMatrix = *leaf._projection * depth;
-                    }
-                    else
-                        projection.mMatrix = RenderAssets::clipProjection(
-                            state, *leaf._projection, SceneUtil::AutoDepth::isReversed(), true);
-                    projection.mDepth = RenderAssets::depthCoefficients(projection.mMatrix, true);
-                    // Clip-space translation by the jitter (row vectors: x += dx * w).
-                    osg::Matrixd jitter;
-                    if (mJitterActive)
-                    {
-                        jitter(3, 0) = mJitterClip[0];
-                        jitter(3, 1) = mJitterClip[1];
-                    }
-                    projection.mJittered = projection.mMatrix * jitter;
-                }
-                entry.mProjection = projection.mMatrix;
-                entry.mJitteredProjection = projection.mJittered;
-                entry.mDepthProjection = projection.mDepth;
-                entry.mClip = matrix(*leaf._modelview * projection.mJittered);
-                entry.mView = matrix(*leaf._modelview);
-                entry.mNormal = Render::IdentityMatrix;
-                osg::Matrixd inverse;
-                entry.mInvertible = inverse.invert(*leaf._modelview);
-                if (entry.mInvertible)
-                {
-                    osg::Matrixd normal;
-                    normal.transpose(inverse);
-                    entry.mNormal = matrix(normal);
-                }
+                computeTransform(entry, *leaf._modelview, projection(leaf, state, projectionKey));
             }
             return entry;
         }
@@ -1826,15 +2757,44 @@ namespace MWRender
             return entry.mRevision;
         }
 
+        // Resolved state is keyed by the chain of state sets, not by the cull
+        // graph node: OSG rebuilds its state graph whenever a branch goes
+        // unused for a frame (the scene root alternates between two state
+        // sets by frame parity), which would rebind every state every frame.
+        // Cull graphs reaching the same chain share one record.
+        struct StatePath
+        {
+            const State* mParent;
+            const osg::StateSet* mLocal;
+            bool operator==(const StatePath&) const = default;
+        };
+        struct StatePathHash
+        {
+            std::size_t operator()(const StatePath& key) const
+            {
+                const auto parent = reinterpret_cast<std::uintptr_t>(key.mParent) >> 4;
+                const auto local = reinterpret_cast<std::uintptr_t>(key.mLocal) >> 4;
+                return static_cast<std::size_t>((parent * 0x9e3779b97f4a7c15ull) ^ (local + 0x9e3779b9u + (parent << 6)
+                    + (parent >> 2)));
+            }
+        };
+
         State& state(osgUtil::StateGraph* graph)
         {
             if (!graph)
                 return mDefaultState;
-            auto& entry = mStates[graph];
+            if (State* const* resolved = mGraphStates.find(graph))
+                return **resolved;
+            // Parents first: the recursion may grow the frame cache.
+            State& parent = state(graph->_parent);
+            const auto* local = graph->getStateSet();
+            // Node addresses are stable. A record outliving its parent or its
+            // state set cannot be mistaken for current: path revisions are
+            // never reused, and bindingRevision notices a replaced state set.
+            State& entry = mStates[StatePath{ &parent, local }];
+            mGraphStates.getOrCreate(graph).first = &entry;
             if (entry.mFrame != mSerial)
             {
-                const auto& parent = state(graph->_parent);
-                const auto* local = graph->getStateSet();
                 const auto revision = bindingRevision(local);
                 if (entry.mState.parent() != &parent.mState || entry.mLocalRevision != revision
                     || entry.mParentRevision != parent.mPathRevision)
@@ -1871,7 +2831,7 @@ namespace MWRender
             }
             record.mMesh->mSeen = mSerial;
             if (const auto* nif = dynamic_cast<const NifOsg::ParticleSystem*>(&source))
-                nif->markRendered(mViewer.getFrameStamp()->getFrameNumber());
+                nif->markRendered(mFrame.mFrameNumber);
             draw.mIndexCount = RenderAssets::importParticles(
                 source, *leaf._modelview, record.mVertices, record.mIndices, record.mOrder);
             mPrepare.mParticleWait += record.mOrder.mLockWaitMs;
@@ -2053,20 +3013,36 @@ namespace MWRender
             bool mSky, mProjection, mDistortion = false;
             // Static surface eligible for terrain blending in the main view.
             bool mTerrainBlend = false;
+            // mGeometry is a SceneUtil::RigGeometry::RenderGeometry.
+            bool mRig = false;
+            // Diagnostics (category timings): a static surface.
+            bool mStatic = false;
         };
 
         // Statics (rocks, flora, architecture, paged chunks) blend into terrain;
         // actors, loose items and effects do not. Masks sit on object roots.
-        bool isStaticSurface(const osg::Drawable& drawable)
+        // Remembered on the drawable's mesh record. Without one (rigs skinned
+        // on the GPU, rejected geometry) the surface is never a static.
+        bool isStaticSurface(GpuMesh* mesh, const osg::Drawable& drawable)
         {
-            auto [entry, inserted] = mStaticSurfaces.try_emplace(&drawable, false);
-            if (!inserted)
-                return entry->second;
-            if (mStaticSurfaces.size() > 65536)
+            if (!mesh)
+                return false;
+            if (mesh->mStaticSurface < 0)
             {
-                mStaticSurfaces.clear();
-                entry = mStaticSurfaces.emplace(&drawable, false).first;
+                if (mOnFrameThread)
+                {
+                    // Known from the next frame on, or from this one if the
+                    // view is planned again (see planDeferredMeshes).
+                    queueClassification(*mesh);
+                    return false;
+                }
+                mesh->mStaticSurface = computeStaticSurface(drawable) ? 1 : 0;
             }
+            return mesh->mStaticSurface != 0;
+        }
+
+        static bool computeStaticSurface(const osg::Drawable& drawable)
+        {
             constexpr unsigned excluded = Mask_Actor | Mask_Player | Mask_FirstPerson | Mask_Object | Mask_Effect
                 | Mask_Groundcover | Mask_ParticleSystem | Mask_Sky | Mask_Water | Mask_SimpleWater | Mask_Terrain;
             const osg::Node* node = &drawable;
@@ -2076,16 +3052,23 @@ namespace MWRender
                 if (mask != ~0u && (mask & excluded))
                     break;
                 if (mask != ~0u && (mask & Mask_Static))
-                {
-                    entry->second = true;
-                    break;
-                }
+                    return true;
                 node = node->getNumParents() ? node->getParent(0) : nullptr;
             }
-            return entry->second;
+            return false;
         }
 
-        void leaf(const LeafRequest& request, std::vector<Render::Draw>& draws)
+        enum class LeafResult
+        {
+            Emitted,
+            // Nothing drawable yet (mesh or composite still preparing) or an
+            // unsupported primitive: a later frame may emit it.
+            Pending,
+            // Deliberately not drawn in this view.
+            Dropped
+        };
+
+        LeafResult leaf(const LeafRequest& request, std::vector<Render::Draw>& draws)
         {
             const auto& leaf = *request.mLeaf;
             auto& cached = *request.mState;
@@ -2101,7 +3084,7 @@ namespace MWRender
                 {
                     const auto record = mComposites.find(terrain->getCompositeMap().get());
                     if (record == mComposites.end() || (!record->second.mReady && record->second.mQueued != mSerial))
-                        return;
+                        return LeafResult::Pending;
                 }
                 if (cached.mDrawFrame != mSerial || cached.mStreamedDraw != mStreamMaterialTextures)
                 {
@@ -2109,9 +3092,32 @@ namespace MWRender
                     prepareDraw(cached);
                     cached.mDrawFrame = mSerial;
                     cached.mStreamedDraw = mStreamMaterialTextures;
+                    for (auto& resolvedPbr : cached.mPbrResolved)
+                        resolvedPbr.mFrame = 0;
                 }
-                Render::Draw draw = cached.mDraw;
+                // Build the draw in its final place: one copy of the state's
+                // prepared draw instead of a copy and a move of ~700 bytes.
+                // Nothing else appends to `draws` during this call, so the
+                // reference stays valid; a leaf that emits nothing removes it.
+                struct Emit
+                {
+                    std::vector<Render::Draw>& mDraws;
+                    bool mKeep = false;
+                    ~Emit()
+                    {
+                        if (!mKeep)
+                            mDraws.pop_back();
+                    }
+                };
+                auto& draw = draws.emplace_back(cached.mDraw);
+                Emit emit{ draws };
                 draw.mTerrainLayer = terrain != nullptr;
+                if (mCategoryTimings)
+                    draw.mCategory = terrain ? Render::DrawCategory::Terrain
+                        : particleSystem     ? Render::DrawCategory::Particles
+                        : request.mRig       ? Render::DrawCategory::Actor
+                        : request.mStatic    ? Render::DrawCategory::Static
+                                             : Render::DrawCategory::Object;
                 const unsigned uvUnit = cached.mUVUnit;
                 const bool water = draw.mWater;
                 if (mClipPlane && (resolved.getMode(GL_CLIP_PLANE0) & osg::StateAttribute::ON))
@@ -2119,16 +3125,37 @@ namespace MWRender
                     draw.mClipPlane = *mClipPlane;
                     draw.mClip = true;
                 }
-                if (particleSystem)
+                const bool instanced = !particleSystem && RenderAssets::OsgImporter::instanceCount(*geometry) != 0;
+                if (instanced)
+                {
+                    // Groundcover casts no shadows, as in OpenGL, where it is
+                    // outside every shadow casting mask.
+                    if (mShadowCasting || mPointShadowCapture || sky)
+                        return LeafResult::Dropped;
+                    if (!backend().deviceInfo().mInstancing)
+                        throw std::invalid_argument("This Vulkan device cannot draw instanced groundcover");
+                    auto& planned
+                        = preparedMesh && preparedMesh->mSource.get() == geometry && preparedMesh->mPreparedUV == uvUnit
+                        ? *preparedMesh
+                        : planMesh(*geometry, uvUnit);
+                    draw.mMesh = mesh(planned);
+                    if (draw.mMesh)
+                        draw.mInstances = instances(planned, *geometry);
+                    if (!draw.mInstances)
+                        return LeafResult::Pending;
+                }
+                else if (particleSystem)
                     particles(*particleSystem, leaf, draw);
-                else if (const auto skinned = mSkinning->mesh(*geometry, uvUnit))
+                else if (const auto skinned = request.mRig
+                        ? mSkinning->mesh(static_cast<const SceneUtil::RigGeometry::RenderGeometry&>(*geometry), uvUnit)
+                        : Render::MeshHandle{})
                     draw.mMesh = skinned;
                 else if (preparedMesh && preparedMesh->mSource.get() == geometry && preparedMesh->mPreparedUV == uvUnit)
                     draw.mMesh = mesh(*preparedMesh);
                 else
                     draw.mMesh = mesh(*geometry, uvUnit);
                 if (!draw.mMesh)
-                    return;
+                    return LeafResult::Pending;
                 // OSG uses row vectors. Transposing its product is exactly the
                 // column-major matrix consumed by the native vertex pipeline.
                 const auto& transforms = transform(leaf, resolved);
@@ -2159,13 +3186,31 @@ namespace MWRender
                             = RenderAssets::nativeUniform(resolved, NativeUniform::SunDiffuse) || draw.mLights;
                     }
                 }
-                if (mPbrEnabled && !mShadowCasting && !particleSystem && geometry && draw.mLighting
+                if (instanced)
+                {
+                    draw.mGroundcover = groundcoverState(resolved);
+                    // Model to world, for wind and trampling by world position.
+                    // OSG uses row vectors: its columns are our rows.
+                    if (const auto* worldFromView = groundcoverWorldFromView())
+                    {
+                        const osg::Matrixd world = *leaf._modelview * *worldFromView;
+                        for (unsigned row = 0; row < 3; ++row)
+                            for (unsigned column = 0; column < 4; ++column)
+                                draw.mWorldFromModel[row * 4 + column] = static_cast<float>(world(column, row));
+                    }
+                    if (!Settings::groundcover().mPointLighting)
+                    {
+                        draw.mLights.reset();
+                        draw.mClusteredLights = false;
+                    }
+                }
+                if (mPbrActive && !mShadowCasting && !particleSystem && geometry && draw.mLighting
                     && (draw.mTerrainLayer || draw.mBlend == Render::BlendMode::Opaque
                         || draw.mBlend == Render::BlendMode::Alpha))
                 {
                     const auto& inputs = pbrInputs(cached);
                     if (inputs.hasInputs())
-                        preparePbr(draw, inputs, resolved, uvUnit, *geometry);
+                        resolvePbr(draw, cached, inputs, uvUnit, *geometry);
                     if (terrain && terrain->getCompositeMap())
                         if (const auto record = mComposites.find(terrain->getCompositeMap().get());
                             record != mComposites.end() && (record->second.mPbrReady
@@ -2179,12 +3224,15 @@ namespace MWRender
                                 }
                     // wareya's model shades every lit surface per pixel, with
                     // roughness/AO estimated from albedo when no maps exist.
-                    draw.mPbr = mWareyaPbr || draw.mTerrainSpecularAlpha || draw.mRoughness >= 0
+                    // Groundcover stays vertex-lit unless it has maps, as in
+                    // OpenGL (legacy grass is authored for vertex lighting):
+                    // per-pixel shading of dense grass costs several times more.
+                    draw.mPbr = (mWareyaPbr && !instanced) || draw.mTerrainSpecularAlpha || draw.mRoughness >= 0
                         || draw.mMetalness > 0
                         || std::any_of(draw.mPbrMaps.begin(), draw.mPbrMaps.end(),
                             [](auto map) { return static_cast<bool>(map); });
                 }
-                if (request.mTerrainBlend && mPbrEnabled && !mShadowCasting && !water && draw.mLighting
+                if (request.mTerrainBlend && mPbrActive && !mShadowCasting && !water && draw.mLighting
                     && draw.mBlend == Render::BlendMode::Opaque && draw.mDepthWrite)
                 {
                     draw.mTerrainBlend = true;
@@ -2212,7 +3260,7 @@ namespace MWRender
                     {
                         // Receiver geometry wholly beyond the fade range uses
                         // the unshadowed variant, without shadow varyings/work.
-                        const auto& bound = geometry->getBound();
+                        const auto& bound = culledBound(*geometry, request.mRig);
                         const auto& view = *leaf._modelview;
                         const auto center = osg::Vec3d(bound.center()) * view;
                         const double radius = bound.radius()
@@ -2229,7 +3277,7 @@ namespace MWRender
                     if (const auto* pass = RenderAssets::nativeUniform(resolved, NativeUniform::Pass))
                         pass->get(draw.mSkyPass);
                     if (draw.mSkyPass == 5)
-                        return; // An occlusion query proxy has no visible color.
+                        return LeafResult::Dropped; // An occlusion query proxy has no visible color.
                     if (const auto* opacity = RenderAssets::nativeUniform(resolved, NativeUniform::Opacity))
                         opacity->get(draw.mOpacity);
                     const auto skyVector = [&](NativeUniform name, std::array<float, 4>& output) {
@@ -2252,22 +3300,43 @@ namespace MWRender
                 }
                 if (mShadowCasting)
                 {
+                    // Which casters test alpha follows OpenGL (SceneUtil::ShadowsBin
+                    // and shadowcasting.frag), for sun cascades and point lights
+                    // alike. A material's own alpha function always applies. A
+                    // blended material also casts only where its alpha (diffuse
+                    // map times material or vertex alpha, times fades) exceeds
+                    // one half: masked foliage authored with blending, and
+                    // translucent or fading objects. The shadows bin marks its
+                    // blended casters with the alphaTestShadows uniform and
+                    // turns their blending off; point-light casters keep the
+                    // material's blend state. Solid casters test nothing.
+                    bool alphaTest = draw.mBlend != Render::BlendMode::Opaque;
+                    if (!alphaTest)
+                        if (const auto* uniform = resolved.getUniform(NativeUniform::AlphaTestShadows))
+                            uniform->get(alphaTest);
+                    // The shadows bin drops casters that can never pass.
+                    if (draw.mAlphaCompare == Render::AlphaCompare::Never)
+                        return LeafResult::Dropped;
+                    // Without per-vertex alpha, a blended material at or below
+                    // half opacity fails the test everywhere.
+                    if (alphaTest && !(draw.mUseVertexColor && draw.mVertexColorMode == 2)
+                        && draw.mDiffuse[3] * draw.mTint[3] <= 0.5f)
+                        return LeafResult::Dropped;
                     draw.mShadowCasting = true;
                     draw.mDepthBiasConstant = Settings::shadows().mPolygonOffsetUnits;
                     draw.mDepthBiasSlope = Settings::shadows().mPolygonOffsetFactor;
                     draw.mLighting = false;
+                    draw.mLights.reset();
                     draw.mShadows.reset();
                     draw.mSky = draw.mWater = draw.mDistortion = false;
                     draw.mDepthTest = draw.mDepthWrite = true;
                     draw.mDepthCompare = Render::AlphaCompare::LessEqual;
                     draw.mBlend = Render::BlendMode::Opaque;
                     draw.mFogEnd = 0;
-                    bool alphaTest = false;
-                    if (const auto* uniform = resolved.getUniform("alphaTestShadows"))
-                        uniform->get(alphaTest);
                     draw.mShadowAlphaTest = alphaTest;
                 }
-                draws.push_back(std::move(draw));
+                emit.mKeep = true;
+                return LeafResult::Emitted;
             }
             catch (const std::invalid_argument& error)
             {
@@ -2276,6 +3345,16 @@ namespace MWRender
                 if (mWarnings.insert(error.what()).second)
                     Log(Debug::Warning) << "Vulkan geometry: " << error.what();
             }
+            return LeafResult::Pending;
+        }
+
+        // The drawable's bound as its cull saw it. A rig's is rewritten by
+        // the simulation's update traversal; its render geometry holds the
+        // copy that belongs to the frame.
+        static const osg::BoundingSphere& culledBound(const osg::Geometry& geometry, bool rig)
+        {
+            return rig ? static_cast<const SceneUtil::RigGeometry::RenderGeometry&>(geometry).getCullBound()
+                       : geometry.getBound();
         }
 
         struct DrawPlan
@@ -2300,10 +3379,7 @@ namespace MWRender
                 return state(leaf._parent);
             }();
             const auto& resolved = cached.mState;
-            if (const auto* mask
-                = dynamic_cast<const osg::ColorMask*>(resolved.getAttribute(osg::StateAttribute::COLORMASK));
-                !mShadowCasting && mask && !mask->getRedMask() && !mask->getGreenMask() && !mask->getBlueMask()
-                && !mask->getAlphaMask())
+            if (!mShadowCasting && invisible(cached))
                 return; // GL occlusion-query proxies have no visible output.
             auto& imagesPlanned = cached.mImagesPlannedFrame[mStreamMaterialTextures];
             if (imagesPlanned != mSerial)
@@ -2319,14 +3395,18 @@ namespace MWRender
                 imagesPlanned = mSerial;
             }
             GpuMesh* mesh = nullptr;
-            const auto* terrain = dynamic_cast<const Terrain::TerrainDrawable*>(geometry);
+            const auto* terrain = exactCast<Terrain::TerrainDrawable>(geometry);
+            const auto* rig = exactCast<SceneUtil::RigGeometry::RenderGeometry>(geometry);
+            // Before any decision not to draw the leaf: a rig that is culled
+            // but never drawn must not go back to skinning on the CPU.
+            const bool gpuSkinned = rig && mSkinning->handles(*rig);
             if (mShadowCasting && !mPointShadowCapture && geometry && !terrain && mSmallCasterPixels > 0
                 && leaf._projection)
             {
                 // Sun cascades: skip casters covering only a texel or two of
                 // their map. The leaf holds the final (perspective-warped)
                 // projection, so the estimate matches what would rasterize.
-                const auto& bound = geometry->getBound();
+                const auto& bound = culledBound(*geometry, rig != nullptr);
                 if (bound.valid())
                 {
                     const auto& m = *leaf._modelview;
@@ -2347,7 +3427,7 @@ namespace MWRender
                     return;
                 // A light's own fixture (lantern, torch, candle) would enclose
                 // and fully shadow it. Skip small casters around the light.
-                const auto& bound = geometry->getBound();
+                const auto& bound = culledBound(*geometry, rig != nullptr);
                 if (bound.valid())
                 {
                     const auto& m = *leaf._modelview;
@@ -2371,7 +3451,7 @@ namespace MWRender
                     const auto uv = materialTextures(cached).mDiffuse.value_or(0);
                     PrepareTimer timer{ mPrepare.mGeometryPlan };
                     // GPU-skinned rigs need no CPU vertex stream.
-                    if (!mSkinning->handles(*geometry))
+                    if (!gpuSkinned)
                         mesh = &planMesh(*geometry, uv);
                 }
                 catch (const std::invalid_argument&)
@@ -2381,8 +3461,11 @@ namespace MWRender
             }
             Render::reserveFor(plan.mLeaves, plan.mLeaves.size() + 1);
             plan.mLeaves.push_back({ &leaf, geometry, terrain, particle, &cached, mesh, sky, mProjectionOutput != nullptr });
-            plan.mLeaves.back().mTerrainBlend
-                = mTerrainBlendCapture && geometry && !terrain && !particle && !sky && isStaticSurface(*geometry);
+            plan.mLeaves.back().mRig = rig != nullptr;
+            plan.mLeaves.back().mTerrainBlend = mTerrainBlendCapture && geometry && !terrain && !particle && !sky
+                && isStaticSurface(mesh, *geometry);
+            plan.mLeaves.back().mStatic = mCategoryTimings && !mShadowCasting && geometry && !terrain && !particle
+                && !sky && isStaticSurface(mesh, *geometry);
         }
 
         void bin(osgUtil::RenderBin& bin, DrawPlan& plan, bool parentSky = false)
@@ -2461,6 +3544,9 @@ namespace MWRender
             bool mPbrComposite = false;
             bool mStreamTextures = false;
             bool mWindow = false;
+            // The water reflection camera's view (diagnostics; the stage and
+            // its camera are not dereferenced after the frame's cull).
+            bool mReflection = false;
             Render::SceneEnvironment mEnvironment;
         };
 
@@ -2493,9 +3579,52 @@ namespace MWRender
             return view;
         }
 
+        // OPENMW_VULKAN_PARALLEL_ASSEMBLE: compute a view's transforms (clip
+        // and normal matrices, a matrix inverse each) on the worker threads
+        // before its leaves are assembled; transform() then finds them ready.
+        // Keys and projections are entered serially first, so no cache grows
+        // while the workers write their entries; every job owns its entry.
+        void precomputeTransforms(const DrawPlan& plan)
+        {
+            constexpr std::size_t Chunk = 128;
+            if (!mSwitches.mParallelAssemble || !mAssetWorkers.workerCount() || plan.mLeaves.size() < 4 * Chunk)
+                return;
+            PrepareTimer timer{ mPrepare.mTransformWork };
+            mTransformKeys.clear();
+            for (const auto& request : plan.mLeaves)
+            {
+                const auto& leaf = *request.mLeaf;
+                if (!leaf._modelview || !leaf._projection)
+                    continue;
+                const auto& state = request.mState->mState;
+                const ProjectionKey projectionKey{ leaf._projection.get(),
+                    state.getUniform(NativeUniform::ProjectionMatrix), mShadowCasting, mJitterActive };
+                const TransformKey key{ leaf._modelview.get(), projectionKey };
+                if (!mTransforms.getOrCreate(key).second)
+                    continue;
+                ++mPrepare.mTransforms;
+                projection(leaf, state, projectionKey);
+                mTransformKeys.push_back(key);
+            }
+            mTransformJobs.clear();
+            for (const auto& key : mTransformKeys)
+                mTransformJobs.push_back({ const_cast<Transform*>(mTransforms.find(key)), key.first,
+                    mProjections.find(key.second) });
+            mAssetWorkers.run(
+                (mTransformJobs.size() + Chunk - 1) / Chunk,
+                [](void* context, std::size_t chunk) {
+                    const auto& jobs = static_cast<Impl*>(context)->mTransformJobs;
+                    const auto end = std::min(jobs.size(), (chunk + 1) * Chunk);
+                    for (std::size_t i = chunk * Chunk; i < end; ++i)
+                        computeTransform(*jobs[i].mEntry, *jobs[i].mModelView, *jobs[i].mProjection);
+                },
+                this);
+        }
+
         void assemble(DrawPlan& plan, std::vector<Render::Draw>& draws, CapturedView& view)
         {
             PrepareTimer timer{ mPrepare.mAssembly };
+            precomputeTransforms(plan);
             Render::reserveFor(draws, plan.mLeaves.size());
             plan.mRanges.begin(plan.mLeaves.size(), draws.size());
             for (std::size_t i = 0; i < plan.mLeaves.size(); ++i)
@@ -2559,7 +3688,7 @@ namespace MWRender
                     },
                     this);
                 mPrepare.mImageConversions += mImageJobs.size();
-                keepWindowResponsive();
+                pumpWhilePreparing();
             }
             {
                 PrepareTimer timer{ mPrepare.mTextures };
@@ -2586,7 +3715,7 @@ namespace MWRender
                 mShadowCasting = !view.mReversedDepth;
                 mStreamMaterialTextures = view.mStreamTextures;
                 mJitterActive = view.mWindow && mUpscaleActive;
-                mClusteredView = view.mWindow && mClusteredLights.active();
+                mClusteredView = view.mWindow && mFrame.mClustered;
                 assemble(view.mScenePlan, view.mDraws, view);
                 assemble(view.mDistortionPlan, view.mDistortion, view);
                 mJitterActive = false;
@@ -2701,7 +3830,8 @@ namespace MWRender
                     view.mTarget = target(
                         *colorTarget, view.mViewport[0] + view.mViewport[2], view.mViewport[1] + view.mViewport[3]);
                 view.mStage = &stage;
-                view.mStreamTextures = window || (camera && camera->getName() == Constants::WaterReflectionCamera);
+                view.mReflection = camera && camera->getName() == Constants::WaterReflectionCamera;
+                view.mStreamTextures = window || view.mReflection;
                 mClipPlane.reset();
                 for (const auto& [attribute, transform] : stage.getPositionalStateContainer()->getAttrMatrixList())
                     if (const auto* clip = dynamic_cast<const osg::ClipPlane*>(attribute.get());
@@ -2723,20 +3853,32 @@ namespace MWRender
                 view.mDistortionPlan.clear();
                 view.mDistortion.clear();
                 view.mProjection.reset();
-                mProjectionOutput = shadow ? nullptr : &view.mProjection;
-                mDistortionOutput = shadow ? nullptr : &view.mDistortionPlan;
-                mShadowCasting = shadow;
-                mStreamMaterialTextures = view.mStreamTextures;
-                mTerrainBlendCapture = window && mTerrainBlendActive;
-                bin(stage, view.mScenePlan);
-                mTerrainBlendCapture = false;
-                mShadowCasting = false;
-                mStreamMaterialTextures = false;
-                mDistortionOutput = nullptr;
-                mProjectionOutput = nullptr;
+                // Its leaves are queued by planView.
             }
             for (const auto& [order, child] : stage.getPostRenderList())
                 captureStage(*child);
+        }
+
+        // Queue a captured view's leaves: resolve their state and plan their
+        // meshes and images. Reads only the frame's cull result. May run again
+        // for a view within one frame (see planDeferredMeshes).
+        void planView(CapturedView& view)
+        {
+            const bool shadow = !view.mReversedDepth;
+            view.mScenePlan.clear();
+            view.mDistortionPlan.clear();
+            mProjectionOutput = shadow ? nullptr : &view.mProjection;
+            mDistortionOutput = shadow ? nullptr : &view.mDistortionPlan;
+            mShadowCasting = shadow;
+            mStreamMaterialTextures = view.mStreamTextures;
+            mTerrainBlendCapture = view.mWindow && mTerrainBlendActive;
+            // (RenderBin's accessors are not const-qualified.)
+            bin(*const_cast<osgUtil::RenderStage*>(view.mStage), view.mScenePlan);
+            mTerrainBlendCapture = false;
+            mShadowCasting = false;
+            mStreamMaterialTextures = false;
+            mDistortionOutput = nullptr;
+            mProjectionOutput = nullptr;
         }
 
         // ---- Point-light shadows -------------------------------------------
@@ -2799,6 +3941,19 @@ namespace MWRender
             // A caster produced no draw yet (e.g. mesh still streaming): never
             // cache that row, or it would freeze without the missing shadow.
             bool mIncomplete = false;
+            // Refresh budgeting: when each face was last drawn, and for which
+            // light (a slot reassigned to another light holds a foreign tile).
+            std::array<std::uint64_t, 6> mLastRendered{};
+            std::array<const SceneUtil::LightSource*, 6> mTileSource{};
+            // Cull skipping: the light's state at its last caster cull, whether
+            // that cull saw deforming casters, and whether every face matched.
+            osg::Vec3d mCulledWorld;
+            double mCulledRadius = 0;
+            std::uint64_t mCulledGeneration = 0;
+            bool mDynamic = true;
+            bool mClean = false;
+            // This frame's caster cull ran: its leaves are to be planned.
+            bool mCulled = false;
         };
 
         static std::uint64_t mixSignature(std::uint64_t hash, std::uint64_t value)
@@ -2814,8 +3969,9 @@ namespace MWRender
         // that may deform without changing its transform (skinning, morphs,
         // particles) makes the faces that see it unique to this frame.
         std::array<std::uint64_t, 6> pointShadowSignature(
-            const PointShadowSlot& slot, unsigned index, unsigned faceSize) const
+            const PointShadowSlot& slot, unsigned index, unsigned faceSize, bool& anyDynamic) const
         {
+            anyDynamic = false;
             std::uint64_t base = mixSignature(reinterpret_cast<std::uintptr_t>(slot.mSource), faceSize);
             base = mixSignature(base, mPointAtlasGeneration);
             for (double value : { slot.mWorld.x(), slot.mWorld.y(), slot.mWorld.z(), slot.mRadius })
@@ -2841,10 +3997,10 @@ namespace MWRender
                 // and DYNAMIC data (morphs). Cull callbacks are not a signal:
                 // occlusion culling attaches them to ordinary static drawables.
                 const bool dynamic = request.mParticles || !request.mGeometry
-                    || drawable->getDataVariance() == osg::Object::DYNAMIC
-                    || dynamic_cast<const SceneUtil::RigGeometry::RenderGeometry*>(drawable) != nullptr;
+                    || drawable->getDataVariance() == osg::Object::DYNAMIC || request.mRig;
                 if (dynamic)
                     caster = mixSignature(caster, mSerial);
+                anyDynamic = anyDynamic || dynamic;
                 for (unsigned i = 0; i < 16; ++i)
                 {
                     const float element = static_cast<float>(modelView->ptr()[i]);
@@ -2856,7 +4012,7 @@ namespace MWRender
                 osg::BoundingSphere bound;
                 if (request.mGeometry)
                 {
-                    const auto& source = request.mGeometry->getBound();
+                    const auto& source = culledBound(*request.mGeometry, request.mRig);
                     const auto& m = *modelView;
                     const double scale = std::sqrt(m(0, 0) * m(0, 0) + m(0, 1) * m(0, 1) + m(0, 2) * m(0, 2));
                     bound.set(osg::Vec3d(source.center()) * m, source.radius() * scale);
@@ -2896,7 +4052,7 @@ namespace MWRender
             mPointShadowCount = 0;
             const auto& settings = Settings::shadows();
             auto* manager = lightManager();
-            if (!mPbrEnabled || !manager
+            if (!mPbrActive || !manager || mFeatures.mPointShadows == 0
                 || !(exterior ? settings.mPointLightShadowsExterior : settings.mPointLightShadowsInterior))
             {
                 for (auto& slot : mPointSlots)
@@ -2994,6 +4150,7 @@ namespace MWRender
                 if (free == end)
                     break; // Waits for an outgoing light to finish fading.
                 free->mSource = candidate.mSource;
+                free->mClean = false;
                 free->mWorld = candidate.mPosition;
                 free->mRadius = candidate.mRadius;
                 free->mStrength = elapsed > 0 ? 0.f : 1.f;
@@ -3035,11 +4192,15 @@ namespace MWRender
             slot.mGraph->clean();
             slot.mStage->reset();
             cv->setFrameStamp(mViewer.getFrameStamp());
+            // Like SceneView::cull: skeletons record the cull traversal number
+            // to decide whether SemiActive actors (NPCs) animate. Left at
+            // UNINITIALIZED_FRAME_NUMBER it overflows that check and freezes them.
+            cv->setTraversalNumber(mViewer.getFrameStamp()->getFrameNumber());
             cv->setTraversalMask(mask);
             cv->setCullMask(mask);
             cv->setCullingMode(osg::CullSettings::VIEW_FRUSTUM_CULLING);
             cv->setComputeNearFarMode(osg::CullSettings::DO_NOT_COMPUTE_NEAR_FAR);
-            cv->setRenderInfo(mSceneView->getRenderInfo());
+            cv->setRenderInfo(mSceneViews[mScene]->getRenderInfo());
             cv->setStateGraph(slot.mGraph.get());
             cv->setRenderStage(slot.mStage.get());
             slot.mStage->setViewport(slot.mViewport.get());
@@ -3083,12 +4244,21 @@ namespace MWRender
                 slot.mRenderedSignature = {};
                 slot.mFaceReuse = {};
                 slot.mReuse = false;
+                slot.mTileSource = {};
+                slot.mClean = false;
             }
         }
 
         // Long first-frame preparation (cold caches, a fresh cell) must keep the
         // window's message queue alive, or Windows and OpenMW's crash monitor
         // report the game as frozen after 5 s.
+        // (With threaded preparation the owner thread keeps pumping itself.)
+        void pumpWhilePreparing() const
+        {
+            if (!mOnFrameThread)
+                keepWindowResponsive();
+        }
+
         static void keepWindowResponsive()
         {
             static auto last = std::chrono::steady_clock::time_point{};
@@ -3110,19 +4280,54 @@ namespace MWRender
             return static_cast<unsigned>(std::clamp<int>(Settings::shadows().mPointLightShadowResolution, 128, 1024));
         }
 
-        // Planning phase: choose lights and cull/queue their casters with the
-        // main batch, so caster meshes and images prepare alongside the scene.
-        void planPointShadows(const osg::Vec3d& eye, bool exterior)
+        // Owner thread, after the main cull and with no frame in preparation:
+        // choose lights and cull their casters.
+        void cullPointShadows(const osg::Vec3d& eye, bool exterior)
         {
             selectPointLights(eye, exterior);
+            const auto faceSize = pointFaceSize();
+            // Settle the atlas before planning: a new atlas invalidates every
+            // tile, which cull skipping below must know about.
+            if (mPointShadowCount)
+                ensurePointAtlas(faceSize);
+            mPointShadowCaching = Settings::shadows().mPointLightShadowCaching;
+            for (unsigned i = 0; i < mPointShadowCount; ++i)
+            {
+                auto& slot = mPointSlots[i];
+                slot.mCulled = false;
+                if (!slot.mSource)
+                {
+                    slot.mPlan.clear();
+                    continue;
+                }
+                // A light that has not moved, whose casters are all rigid and
+                // whose faces all matched last time, almost never changes: its
+                // caster cull (a scene traversal per light) runs every eighth
+                // frame, staggered, to notice casters entering or moving.
+                if (mPointShadowCaching && slot.mClean && !slot.mDynamic && !slot.mIncomplete
+                    && slot.mWorld == slot.mCulledWorld && slot.mRadius == slot.mCulledRadius
+                    && slot.mCulledGeneration == mPointAtlasGeneration && (mSerial + i) % 8 != 0)
+                {
+                    slot.mFaceReuse.fill(true);
+                    slot.mReuse = true;
+                    continue;
+                }
+                slot.mPlan.clear();
+                cullPointCasters(slot, exterior, faceSize);
+                slot.mCulled = true;
+            }
+        }
+
+        // Planning phase: queue the culled casters with the main batch, so
+        // caster meshes and images prepare alongside the scene.
+        void planPointShadows()
+        {
             const auto faceSize = pointFaceSize();
             for (unsigned i = 0; i < mPointShadowCount; ++i)
             {
                 auto& slot = mPointSlots[i];
-                slot.mPlan.clear();
-                if (!slot.mSource)
+                if (!slot.mSource || !slot.mCulled)
                     continue;
-                cullPointCasters(slot, exterior, faceSize);
                 slot.mPlan.clear();
                 mShadowCasting = true;
                 mPointShadowCapture = true;
@@ -3132,15 +4337,55 @@ namespace MWRender
                 mPointShadowCapture = false;
                 mShadowCasting = false;
                 // Unchanged since its last render: keep the atlas row as is.
-                slot.mSignature = pointShadowSignature(slot, i, faceSize);
-                const bool caching = Settings::shadows().mPointLightShadowCaching;
+                slot.mSignature = pointShadowSignature(slot, i, faceSize, slot.mDynamic);
+                slot.mCulledWorld = slot.mWorld;
+                slot.mCulledRadius = slot.mRadius;
+                slot.mCulledGeneration = mPointAtlasGeneration;
                 slot.mReuse = true;
                 for (unsigned face = 0; face < 6; ++face)
                 {
-                    slot.mFaceReuse[face] = caching && slot.mRenderedSignature[face] != 0
+                    slot.mFaceReuse[face] = mPointShadowCaching && slot.mRenderedSignature[face] != 0
                         && slot.mSignature[face] == slot.mRenderedSignature[face];
                     slot.mReuse = slot.mReuse && slot.mFaceReuse[face];
                 }
+                slot.mClean = slot.mReuse;
+            }
+            if (mPointShadowCaching)
+                budgetPointShadowRefreshes();
+        }
+
+        // Faces that need a redraw only because something changed (nearby open
+        // flames move every frame, animated actors deform) still hold a valid,
+        // slightly older shadow. Redraw at most a budget of those per frame,
+        // oldest first, so every light refreshes in a round robin within a few
+        // frames instead of re-rendering up to 96 cube faces every frame.
+        // Faces holding nothing valid for their light are always drawn.
+        void budgetPointShadowRefreshes()
+        {
+            constexpr std::size_t RefreshBudget = 18; // Faces; three lights' worth.
+            mPointRefreshes.clear();
+            for (unsigned i = 0; i < mPointShadowCount; ++i)
+            {
+                const auto& slot = mPointSlots[i];
+                if (!slot.mSource)
+                    continue;
+                for (unsigned face = 0; face < 6; ++face)
+                    if (!slot.mFaceReuse[face] && slot.mTileSource[face] == slot.mSource
+                        && slot.mLastRendered[face] != 0)
+                        mPointRefreshes.push_back({ slot.mLastRendered[face], i * 6 + face });
+            }
+            if (mPointRefreshes.size() <= RefreshBudget)
+                return;
+            std::nth_element(mPointRefreshes.begin(), mPointRefreshes.begin() + RefreshBudget, mPointRefreshes.end());
+            for (auto it = mPointRefreshes.begin() + RefreshBudget; it != mPointRefreshes.end(); ++it)
+            {
+                auto& slot = mPointSlots[it->second / 6];
+                slot.mFaceReuse[it->second % 6] = true; // Deferred: keeps its previous tile.
+            }
+            for (unsigned i = 0; i < mPointShadowCount; ++i)
+            {
+                auto& slot = mPointSlots[i];
+                slot.mReuse = std::all_of(slot.mFaceReuse.begin(), slot.mFaceReuse.end(), [](bool reuse) { return reuse; });
             }
         }
 
@@ -3170,16 +4415,19 @@ namespace MWRender
                 for (const auto& request : slot.mPlan.mLeaves)
                 {
                     const auto before = slot.mDraws.size();
-                    leaf(request, slot.mDraws);
+                    const auto result = leaf(request, slot.mDraws);
                     if (slot.mDraws.size() == before)
                     {
-                        slot.mIncomplete = slot.mIncomplete || request.mGeometry != nullptr;
+                        // Casters that never cast (see leaf) do not hold the
+                        // row back from being cached.
+                        slot.mIncomplete
+                            = slot.mIncomplete || (result == LeafResult::Pending && request.mGeometry != nullptr);
                         continue;
                     }
                     osg::BoundingSphere bound;
                     if (request.mGeometry)
                     {
-                        const auto& source = request.mGeometry->getBound();
+                        const auto& source = culledBound(*request.mGeometry, request.mRig);
                         const auto& m = *request.mLeaf->_modelview;
                         const double scale
                             = std::sqrt(m(0, 0) * m(0, 0) + m(0, 1) * m(0, 1) + m(0, 2) * m(0, 2));
@@ -3187,35 +4435,47 @@ namespace MWRender
                     }
                     // One leaf may emit several draws: keep caster data per draw.
                     for (auto k = before; k < slot.mDraws.size(); ++k)
-                    {
-                        // Point casters lack the directional technique's alpha-test
-                        // uniform; cutout foliage must still cast cutout shadows.
-                        auto& caster = slot.mDraws[k];
-                        caster.mShadowAlphaTest
-                            = caster.mShadowAlphaTest || caster.mAlphaCompare != Render::AlphaCompare::Always;
                         slot.mCasters.emplace_back(request.mLeaf->_modelview.get(), bound);
-                    }
                 }
                 mShadowCasting = false;
-                const double far = std::max(slot.mRadius, PointShadowNear + 1);
                 for (unsigned face = 0; face < 6; ++face)
-                {
-                    auto& draws = slot.mFaces[face];
-                    draws.clear();
-                    if (slot.mFaceReuse[face])
-                        continue; // Cached face: keeps its atlas tile.
-                    const auto projection = pointFaceProjection(face, PointShadowNear, far);
-                    for (std::size_t j = 0; j < slot.mDraws.size(); ++j)
-                    {
-                        const auto& [modelView, bound] = slot.mCasters[j];
-                        if (bound.valid() && !pointFaceVisible(face, bound.center(), bound.radius()))
-                            continue;
-                        auto& draw = draws.emplace_back(slot.mDraws[j]);
-                        draw.mClipFromModel = matrix(*modelView * projection);
-                        draw.mDoubleSided = true;
-                        draw.mFlipWinding = false;
-                    }
-                }
+                    if (!slot.mFaceReuse[face]) // A cached face keeps its atlas tile.
+                        mPointFaceJobs.emplace_back(&slot, face);
+            }
+            // Each face list is a pure function of its slot's caster draws
+            // and owns its output: with OPENMW_VULKAN_PARALLEL_ASSEMBLE the
+            // worker threads build them side by side.
+            if (mSwitches.mParallelAssemble && mAssetWorkers.workerCount() && mPointFaceJobs.size() > 1)
+                mAssetWorkers.run(
+                    mPointFaceJobs.size(),
+                    [](void* context, std::size_t index) {
+                        const auto& [slot, face] = static_cast<Impl*>(context)->mPointFaceJobs[index];
+                        buildPointFace(*slot, face);
+                    },
+                    this);
+            else
+                for (const auto& [slot, face] : mPointFaceJobs)
+                    buildPointFace(*slot, face);
+            mPointFaceJobs.clear();
+        }
+
+        // One cube face's draws: the casters its pyramid can see, projected
+        // for that face. Reads the slot's caster draws; writes only mFaces[face].
+        static void buildPointFace(PointShadowSlot& slot, unsigned face)
+        {
+            auto& draws = slot.mFaces[face];
+            draws.clear();
+            const double far = std::max(slot.mRadius, PointShadowNear + 1);
+            const auto projection = pointFaceProjection(face, PointShadowNear, far);
+            for (std::size_t j = 0; j < slot.mDraws.size(); ++j)
+            {
+                const auto& [modelView, bound] = slot.mCasters[j];
+                if (bound.valid() && !pointFaceVisible(face, bound.center(), bound.radius()))
+                    continue;
+                auto& draw = draws.emplace_back(slot.mDraws[j]);
+                draw.mClipFromModel = matrix(*modelView * projection);
+                draw.mDoubleSided = true;
+                draw.mFlipWinding = false;
             }
         }
 
@@ -3311,6 +4571,8 @@ namespace MWRender
                         { face * mPointAtlasFace, i * mPointAtlasFace, mPointAtlasFace, mPointAtlasFace } });
                     mPasses.back().mLabel = "Point light shadows";
                     slot.mRenderedSignature[face] = slot.mIncomplete ? 0 : slot.mSignature[face];
+                    slot.mLastRendered[face] = mSerial;
+                    slot.mTileSource[face] = slot.mSource;
                     ++mPointShadowRowsRendered;
                 }
             }
@@ -3322,6 +4584,18 @@ namespace MWRender
             Clock::time_point mStart = Clock::now();
             Clock::time_point mPhase = mStart;
             std::array<double, 5> mMilliseconds{};
+            // Time since the previous frame left the renderer.
+            double mOutside = 0;
+            // Submitted on the submission thread: mMilliseconds[3] is that
+            // thread's time, mEnd when the owner thread left the renderer and
+            // mJoinWait how long it later waited for the submission.
+            bool mAsync = false;
+            Clock::time_point mEnd{};
+            double mJoinWait = 0;
+            // Prepared and submitted on the frame thread.
+            bool mPipelined = false;
+            double mExclusive = 0;
+            bool mHeld = false;
             void finish(unsigned index)
             {
                 const auto now = Clock::now();
@@ -3333,10 +4607,13 @@ namespace MWRender
         void reportSlowFrame(const FrameTiming& timing)
         {
             const auto now = FrameTiming::Clock::now();
-            const double total = std::chrono::duration<double, std::milli>(now - timing.mStart).count();
-            const double outside = mLastFrameEnd == FrameTiming::Clock::time_point{}
-                ? 0
-                : std::chrono::duration<double, std::milli>(timing.mStart - mLastFrameEnd).count();
+            // Owner-thread time. An asynchronously submitted frame is reported
+            // when the next one starts; the simulation in between is not its.
+            const double total = timing.mAsync
+                ? std::chrono::duration<double, std::milli>(timing.mEnd - timing.mStart).count() + timing.mJoinWait
+                    + (timing.mPipelined ? 0 : timing.mMilliseconds[4])
+                : std::chrono::duration<double, std::milli>(now - timing.mStart).count();
+            const double outside = timing.mOutside;
             const double sinceSubmit = mLastSubmit == FrameTiming::Clock::time_point{}
                 ? 0
                 : std::chrono::duration<double, std::milli>(now - mLastSubmit).count();
@@ -3352,8 +4629,7 @@ namespace MWRender
                     for (std::size_t index = 0; index < mViewCount; ++index)
                     {
                         const auto& view = mViews[index];
-                        const auto* camera = view.mStage->getCamera();
-                        if (camera && camera->getName() == Constants::WaterReflectionCamera)
+                        if (view.mReflection)
                             reflectionDraws += view.mDraws.size();
                         pbrDraws += std::count_if(
                             view.mDraws.begin(), view.mDraws.end(), [](const auto& draw) { return draw.mPbr; });
@@ -3361,7 +4637,10 @@ namespace MWRender
                 Log(Debug::Warning) << "Vulkan slow frame: renderer=" << total << "ms, outside=" << outside
                                     << "ms, ready=" << phases[0] << "ms, cull=" << phases[1]
                                     << "ms, prepare=" << phases[2] << "ms, submit=" << phases[3]
-                                    << "ms, retire=" << phases[4] << "ms, since submit=" << sinceSubmit
+                                    << (timing.mPipelined ? "ms (prepared and submitted on the frame thread; owner waited "
+                                           : timing.mAsync ? "ms (submission thread; owner waited " : "ms (")
+                                    << timing.mJoinWait << "ms), retire=" << phases[4]
+                                    << "ms, since submit=" << sinceSubmit
                                     << "ms, last submitted draws=" << mLastSubmittedDraws << ", views=" << mViewCount
                                     << ", PBR scene draws=" << pbrDraws << ", reflection draws=" << reflectionDraws
                                     << ", point shadow faces rendered/cached=" << mPointShadowRowsRendered << "/"
@@ -3391,12 +4670,16 @@ namespace MWRender
                                     << "ms transform=" << mPrepare.mTransformWork << "ms";
                 logMeshConversion(Debug::Warning, true);
                 const auto submission = backend().drawDiagnostics();
+                const auto [cullSkins, demandSkins] = SceneUtil::RigGeometry::takeSkinCounts();
                 Log(Debug::Warning) << "Vulkan draw submission: logical draws=" << submission.mLogicalDraws
                                     << ", draw calls=" << submission.mDrawCalls
                                     << " (indirect=" << submission.mIndirectCalls << " covering "
                                     << submission.mIndirectCommands << " commands), state binds="
-                                    << submission.mStateBinds << ", bindless=" << submission.mBindless
-                                    << ", indirect=" << submission.mIndirect;
+                                    << submission.mStateBinds << ", prepass draws=" << submission.mPrepassDraws
+                                    << ", bindless=" << submission.mBindless
+                                    << ", indirect=" << submission.mIndirect
+                                    << "; CPU skins since last report: cull=" << cullSkins
+                                    << " demand=" << demandSkins;
                 mPointShadowRowsRendered = mPointShadowRowsCached = 0;
                 const auto diagnostics = backend().effectDiagnostics();
                 if (diagnostics.mGpuAvailable)
@@ -3407,31 +4690,81 @@ namespace MWRender
                         gpu << region.mName << "=" << region.mMilliseconds << "ms ";
                 }
             }
-            mLastFrameEnd = FrameTiming::Clock::now();
+            // (An asynchronous frame left the renderer when it was kicked.)
+            if (!timing.mAsync)
+                mLastFrameEnd = FrameTiming::Clock::now();
         }
 
-        void render()
+        // ---- Frame flow --------------------------------------------------
+        // The owner (simulation) thread culls. Turning the cull result into
+        // draws ("prepare") and submitting them runs either on the owner
+        // thread too, with only submission on the frame thread, or, with
+        // OPENMW_VULKAN_THREADED_PREPARE, wholly on the frame thread while the
+        // owner simulates and culls the next frame.
+        //
+        // The threaded mode follows OSG's DrawThreadPerContext, which the
+        // scene graph is built for (double-buffered state sets, rig and morph
+        // geometry, GUI vertex buffers; particle systems lock):
+        //  - Two scene views alternate by frame parity. The frame thread reads
+        //    one frame's cull result (render stages, state graphs, leaves and
+        //    what they reference) while the owner culls into the other.
+        //  - The owner hands a frame over only once the frame before is
+        //    complete, so a cull result is never reused while still read, and
+        //    data written every second frame is not written under a reader.
+        //  - A frame with DYNAMIC objects (data rewritten in place every
+        //    frame, such as video) is completed before the owner goes on.
+        //  - Between that wait and the hand-over nothing else runs: the owner
+        //    may use the backend and every cache (beginFrame). Everything that
+        //    needs both the live scene and renderer state happens there:
+        //    point-light caster culls, the frame's light list, the camera and
+        //    settings snapshot. What the frame thread still needs from the
+        //    live scene graph it asks the owner for (classifyOnOwner).
+        // Members are therefore written either by the owner inside that
+        // exclusive section, or by whoever prepares the frame; mCull* and the
+        // scene views belong to the owner alone.
+
+        // Wait for a frame still on the frame thread and complete it. Required
+        // before any backend call and before changing anything a frame job
+        // uses; the exclusive section of render() starts with it.
+        void syncBackend() { finishSubmittedFrame(); }
+
+        void finishSubmittedFrame()
         {
-            if (mStopped)
+            if (!mSubmitPending)
                 return;
-            FrameTiming timing;
-            struct Report
+            mSubmitPending = false;
+            const bool pipelined = mPendingPipelined;
+            struct Release
             {
                 Impl& mOwner;
-                const FrameTiming& mTiming;
-                ~Report() { mOwner.reportSlowFrame(mTiming); }
-            } report{ *this, timing };
-            struct EndFrame
-            {
-                Impl& mOwner;
-                ~EndFrame()
+                bool mActive;
+                // Replaced textures stayed alive for the passes recorded.
+                ~Release()
                 {
-                    mOwner.clearAssetPlans();
-                    // CPU preparation is cleared before renderPasses, but draw
-                    // handles must remain valid until the backend retains them.
-                    mOwner.mReplacedTextures.clear();
+                    if (mActive)
+                        mOwner.mReplacedTextures.clear();
                 }
-            } endFrame{ *this };
+            } release{ *this, !pipelined };
+            auto& timing = mPendingTiming;
+            const auto waitStart = FrameTiming::Clock::now();
+            double milliseconds = 0;
+            // May rethrow the job's exception. A long first frame (cold caches)
+            // must not let the window appear frozen meanwhile.
+            const bool submitted = mSubmit.join(milliseconds, [] { keepWindowResponsive(); });
+            const auto joined = FrameTiming::Clock::now();
+            timing.mJoinWait = std::chrono::duration<double, std::milli>(joined - waitStart).count();
+            mLastOwner = { timing.mJoinWait, timing.mOutside, timing.mExclusive, timing.mHeld ? 1.0 : 0.0 };
+            if (!pipelined)
+            {
+                timing.mMilliseconds[3] = milliseconds;
+                timing.mPhase = joined;
+                finishFrame(timing, submitted);
+            }
+            reportSlowFrame(timing);
+        }
+
+        void resetFrame()
+        {
             mFrameSubmitted = false;
             mMeshChanges = 0;
             mImageChanges = 0;
@@ -3439,50 +4772,24 @@ namespace MWRender
             mViewCount = 0;
             mCompositeViewCount = 0;
             mPbrCompositeBudget = 4;
-            const bool ready = backend().ready();
-            timing.finish(0);
-            if (!ready)
-                return;
-            ++mSerial;
-            mSkinning->beginFrame(mSerial);
+        }
+
+        // Owner thread: cull the scene into one of the scene views. Touches
+        // nothing a frame in preparation uses.
+        void cullScene(unsigned scene)
+        {
+            mScene = scene;
+            auto* camera = mViewer.getCamera();
+            if (auto* manager = lightManager())
             {
-                // In-game settings apply on the next frame without a restart.
-                auto* post = dynamic_cast<PostProcessor*>(mViewer.getCamera()->getUserData());
-                mFrameExterior = post && post->isExterior();
-                mWareyaPbr = mPbrEnabled && Settings::shaders().mPbrLightingModel.get() == "wareya";
-                mTerrainBlendActive = mPbrEnabled && mFrameExterior && Settings::terrain().mTerrainBlending;
-                mTerrainBlendDistance = Settings::terrain().mTerrainBlendingDistance;
-                mSmallCasterPixels = Settings::shadows().mShadowSmallCasterPixels;
-                mShadowMapPixels = std::max(1, Settings::shadows().mShadowMapResolution.get());
-                mWeatherShadowDiffusion
-                    = mFrameExterior && Settings::shadows().mWeatherShadowDiffusion ? weatherShadowDiffusion() : 0.f;
-                beginUpscaleFrame();
-                publishOcclusionDepth();
-                if (auto* manager = lightManager())
-                {
-                    // Open flames move only near the main view (keeps distant
-                    // point-light shadows cacheable).
-                    osg::Vec3d eye, center, up;
-                    mViewer.getCamera()->getViewMatrixAsLookAt(eye, center, up);
-                    manager->setFlickerEye(osg::Vec3f(eye));
-                }
-                mFrameFeatures = (mFrameExterior ? 0u : Render::SceneFeature::Interior)
-                    | (mWareyaPbr ? Render::SceneFeature::WareyaPbr : 0u)
-                    | (mPbrEnabled && Settings::shaders().mPbrParallaxOcclusion
-                            ? Render::SceneFeature::ParallaxOcclusion
-                            : 0u);
+                // Open flames move only near the main view (keeps distant
+                // point-light shadows cacheable).
+                osg::Vec3d eye, center, up;
+                camera->getViewMatrixAsLookAt(eye, center, up);
+                manager->setFlickerEye(osg::Vec3f(eye));
             }
-            mProjections.beginFrame();
-            mTransforms.beginFrame();
-            mShadowSetsUsed = 0;
-            mMeshResidency.beginFrame();
-            mTextureResidency.beginFrame();
-            mSubmittedComposites.clear();
-            mCapturedStages.clear();
-            mEffectCanvas = nullptr;
-            mEffectState = {};
-            mPasses.clear();
-            mGuiDraws.clear();
+            mGuiCulled.clear();
+            mCullDynamic = false;
             auto* gui = MyGUIPlatform::RenderManager::getInstancePtr();
             struct ResetSink
             {
@@ -3495,38 +4802,155 @@ namespace MWRender
             } reset{ gui };
             if (gui)
                 gui->setDrawSink(this);
+            auto& view = *mSceneViews[scene];
+            view.setFrameStamp(mViewer.getFrameStamp());
+            view.setGlobalStateSet(camera->getStateSet());
+            view.inheritCullSettings(*camera);
+            view.setCullMask(camera->getCullMask());
+            view.getCullVisitor()->setDatabaseRequestHandler(mViewer.getDatabasePager());
+            view.getCullVisitor()->setImageRequestHandler(mViewer.getImagePager());
+            mClusteredLights.begin(lightManager(), *camera,
+                mFeatures.mClustered >= 0 ? mFeatures.mClustered != 0
+                                          : Settings::shaders().mVulkanClusteredLighting.get());
+            view.cull();
+            // SceneView::cull has already sorted the stage and its children.
+        }
+
+        // Owner thread, no frame in preparation (the exclusive section): start
+        // the frame culled into `scene` and capture what its preparation needs
+        // beyond the cull result.
+        void beginFrame(unsigned scene)
+        {
+            ++mSerial;
+            mSkinning->beginFrame(mSerial);
+            auto* camera = mViewer.getCamera();
+            {
+                // In-game settings apply on the next frame without a restart.
+                auto* post = dynamic_cast<PostProcessor*>(camera->getUserData());
+                mFrameExterior = post && post->isExterior();
+                if (mFeatureCycle.active())
+                {
+                    mFeatureCycle.frame(mLastSubmittedDraws, backend().effectDiagnostics(),
+                        backend().drawDiagnostics(), mLastPhases, mLastOwner);
+                    mFeatures = mFeatureCycle.current();
+                }
+                mPbrActive = mPbrEnabled && mFeatures.mPbr != 0;
+                mWareyaPbr = mPbrActive
+                    && (mFeatures.mWareya >= 0 ? mFeatures.mWareya != 0
+                                               : Settings::shaders().mPbrLightingModel.get() == "wareya");
+                mTerrainBlendActive = mPbrActive && mFrameExterior
+                    && (mFeatures.mTerrainBlend >= 0 ? mFeatures.mTerrainBlend != 0
+                                                     : Settings::terrain().mTerrainBlending.get());
+                mTerrainBlendDistance = Settings::terrain().mTerrainBlendingDistance;
+                mSmallCasterPixels = Settings::shadows().mShadowSmallCasterPixels;
+                mShadowMapPixels = std::max(1, Settings::shadows().mShadowMapResolution.get());
+                mWeatherShadowDiffusion
+                    = mFrameExterior && Settings::shadows().mWeatherShadowDiffusion ? weatherShadowDiffusion() : 0.f;
+                // Text settings are copied: the frame thread must not read a
+                // string the settings window may be replacing.
+                const auto copy = [](std::string& target, const std::string& source) {
+                    if (target != source)
+                        target = source;
+                };
+                copy(mShadowFiltering, Settings::shadows().mShadowFiltering.get());
+                copy(mNormalHeightMapPattern, Settings::shaders().mNormalHeightMapPattern.get());
+                mPlanarReflections = Settings::water().mReflectionMethod.get() == "planar";
+                const bool wantAo = Settings::shaders().mVulkanAmbientOcclusion.get() == "native";
+                const bool wantWetness = Settings::shaders().mVulkanRainWetness;
+                if (((wantAo && !startupAmbientOcclusion()) || (wantWetness && !startupRainWetness()))
+                    && !std::exchange(mRestartLogged, true))
+                    Log(Debug::Warning) << "Vulkan: native ambient occlusion and rain wetness take effect after a "
+                                           "restart (the surface shaders are compiled with them)";
+                mNativeAo = wantAo && startupAmbientOcclusion();
+                // Developer aid: OPENMW_VULKAN_FORCE_WETNESS=<0..1> wets the
+                // world whatever the weather (for screenshots).
+                static const char* const forcedWetness = std::getenv("OPENMW_VULKAN_FORCE_WETNESS");
+                mWetness = !mPbrActive || !mFrameExterior ? 0.f
+                    : forcedWetness && *forcedWetness ? std::clamp(std::strtof(forcedWetness, nullptr), 0.f, 1.f)
+                    : wantWetness && startupRainWetness() ? rainWetness()
+                                                          : 0.f;
+                mNativeAoRadius = Settings::shaders().mVulkanAmbientOcclusionRadius;
+                mNativeAoIntensity = Settings::shaders().mVulkanAmbientOcclusionIntensity;
+                beginUpscaleFrame();
+                mFrameFeatures = (mFrameExterior ? 0u : Render::SceneFeature::Interior)
+                    | (mWareyaPbr ? Render::SceneFeature::WareyaPbr : 0u)
+                    | (mPbrActive
+                                && (mFeatures.mParallax >= 0 ? mFeatures.mParallax != 0
+                                                             : Settings::shaders().mPbrParallaxOcclusion.get())
+                            ? Render::SceneFeature::ParallaxOcclusion
+                            : 0u)
+                    | mFeatures.mDebug;
+            }
+            mProjections.beginFrame();
+            mTransforms.beginFrame();
+            mGraphStates.beginFrame();
+            mShadowSetsUsed = 0;
+            mMeshResidency.beginFrame();
+            mTextureResidency.beginFrame();
+            mSubmittedComposites.clear();
+            mCapturedStages.clear();
+            mEffectCanvas = nullptr;
+            mEffectState = {};
+            mPasses.clear();
+            mGuiDraws.clear();
+            mGuiBatches.clear();
+            mGuiBatches.swap(mGuiCulled);
             if (mStats)
                 mStats->update(*mViewer.getViewerStats(), mMeshes.size(), mTextures.size(), mMeshResidency.bytes(),
                     mTextureResidency.bytes());
-            auto* camera = mViewer.getCamera();
-            mSceneView->setFrameStamp(mViewer.getFrameStamp());
-            mSceneView->setGlobalStateSet(camera->getStateSet());
-            mSceneView->inheritCullSettings(*camera);
-            mSceneView->setCullMask(camera->getCullMask());
-            mSceneView->getCullVisitor()->setDatabaseRequestHandler(mViewer.getDatabasePager());
-            mSceneView->getCullVisitor()->setImageRequestHandler(mViewer.getImagePager());
-            mClusteredLights.begin(lightManager(), *camera, Settings::shaders().mVulkanClusteredLighting);
-            mSceneView->cull();
-            auto* stage = mSceneView->getRenderStage();
-            // SceneView::cull has already sorted the stage and its children.
-            timing.finish(1);
-            // GUI uploads can occur during culling. Keep the nested asset
-            // counters below scoped to preparation, matching its parent time.
+            // The simulation moves the camera on while the frame is prepared.
+            const auto* stamp = mViewer.getFrameStamp();
+            mFrame.mView = camera->getViewMatrix();
+            mFrame.mProjection = camera->getProjectionMatrix();
+            osg::Vec3d center, up;
+            camera->getViewMatrixAsLookAt(mFrame.mEye, center, up);
+            mFrame.mFrameNumber = stamp->getFrameNumber();
+            mFrame.mReferenceTime = stamp->getReferenceTime();
+            mFrame.mSimulationTime = stamp->getSimulationTime();
+            auto& view = *mSceneViews[scene];
+            captureStage(*view.getRenderStage(), true);
+            cullPointShadows(mFrame.mEye, mFrameExterior);
+            // Clustered lights name their shadow slot, sparing each lit
+            // pixel a search of the slots for every light.
+            std::array<const SceneUtil::LightSource*, Render::PointShadowSet::MaxLights> shadowSources{};
+            const unsigned shadowSlots = mPointShadowCount && mPointAtlasDepth ? mPointShadowCount : 0;
+            for (unsigned i = 0; i < shadowSlots; ++i)
+                shadowSources[i] = mPointSlots[i].mSource;
+            mFrame.mClustered = mClusteredLights.active();
+            mFrame.mClusteredLights = mClusteredLights.build(
+                *camera, mFrame.mFrameNumber, std::span(shadowSources).first(shadowSlots));
+            // OSG's rule for objects whose data is rewritten in place every
+            // frame: the simulation waits until the frame has used them.
+            mFrameDynamic = mCullDynamic || view.getDynamicObjectCount() > 0;
+            mCullDynamic = false;
+        }
+
+        // Turn the frame's cull result into passes. Reads the frame's scene
+        // view (through the captured stages), mFrame and what beginFrame set.
+        void prepareFrame()
+        {
             mPrepare = {};
             {
                 PrepareTimer timer{ mPrepare.mScene };
                 {
                     PrepareTimer planning{ mPrepare.mPlan };
-                    captureStage(*stage, true);
-                    osg::Vec3d eye, center, up;
-                    camera->getViewMatrixAsLookAt(eye, center, up);
-                    planPointShadows(eye, mFrameExterior);
+                    for (std::size_t i = 0; i < mViewCount; ++i)
+                        planView(mViews[i]);
+                    planPointShadows();
+                    // Terrain blending orders the window view's statics by a
+                    // classification this pass may only just have obtained.
+                    if (planDeferredMeshes() && (mTerrainBlendActive || mCategoryTimings))
+                    {
+                        for (std::size_t i = 0; i < mViewCount; ++i)
+                            if (mViews[i].mWindow)
+                                planView(mViews[i]);
+                        planDeferredMeshes();
+                    }
                 }
                 prepareViews();
                 assemblePointShadows();
-                const auto pointShadows = pointShadowSet(camera->getViewMatrix());
-                const auto clusteredLights
-                    = mClusteredLights.build(*camera, mViewer.getFrameStamp()->getFrameNumber());
+                const auto pointShadows = pointShadowSet(mFrame.mView);
+                const auto& clusteredLights = mFrame.mClusteredLights;
                 Render::reserveFor(mPasses, mCompositeViewCount + mViewCount + 6 * mPointShadowCount);
                 for (std::size_t i = 0; i < mCompositeViewCount; ++i)
                 {
@@ -3549,6 +4973,11 @@ namespace MWRender
                     if (view.mProjection)
                         mPasses.back().mEnvironment.mDepthProjection
                             = RenderAssets::depthCoefficients(*view.mProjection, true);
+                    if (mWetness > 0 && (view.mWindow || view.mReflection))
+                    {
+                        mPasses.back().mWetness = mWetness;
+                        mPasses.back().mEnvironment.mFeatures[0] |= Render::SceneFeature::Wetness;
+                    }
                     if (view.mWindow)
                     {
                         if (auto upscale = finishUpscaleFrame(view))
@@ -3559,17 +4988,23 @@ namespace MWRender
                             mPasses.back().mUpscale = std::move(upscale);
                         }
                         mPasses.back().mTerrainSnapshot = mTerrainBlendActive;
+                        // The main view has by far the most opaque overdraw.
+                        mPasses.back().mDepthPrepass = true;
+                        mPasses.back().mCategoryTimings = mCategoryTimings;
                         mPasses.back().mClusteredLights = clusteredLights;
+                        if (auto occlusion = ambientOcclusionFrame(view))
+                        {
+                            mPasses.back().mAmbientOcclusion = std::move(occlusion);
+                            mPasses.back().mEnvironment.mFeatures[0] |= Render::SceneFeature::AmbientOcclusion;
+                        }
                         if (mGpuOcclusion && view.mProjection)
                         {
                             // Remember the unjittered view that produced this
                             // depth so cull tests project bounds identically.
                             auto& record = mOcclusionViews[mSerial % mOcclusionViews.size()];
                             record.mTag = mSerial;
-                            record.mViewProjection = camera->getViewMatrix() * *view.mProjection;
-                            osg::Vec3d eye, center, up;
-                            camera->getViewMatrixAsLookAt(eye, center, up);
-                            record.mEye = eye;
+                            record.mViewProjection = mFrame.mView * *view.mProjection;
+                            record.mEye = mFrame.mEye;
                             mPasses.back().mOcclusionTag = mSerial;
                         }
                         if (pointShadows)
@@ -3591,8 +5026,8 @@ namespace MWRender
                 // Sky-only views have no opaque leaf from which to capture a
                 // projection. Their fallback must use the same native depth
                 // convention as ordinary scene and effect passes.
-                osg::Matrixd projection = RenderAssets::clipProjection(
-                    RenderAssets::OsgState{}, camera->getProjectionMatrix(), false, true);
+                osg::Matrixd projection
+                    = RenderAssets::clipProjection(RenderAssets::OsgState{}, mFrame.mProjection, false, true);
                 for (std::size_t i = 0; i < mViewCount; ++i)
                     if (!mViews[i].mTarget)
                     {
@@ -3600,13 +5035,15 @@ namespace MWRender
                         projection = mViews[i].mProjection.value_or(projection);
                         break;
                     }
-                mEffects->append(
-                    mPasses, *mEffectCanvas, mEffectState, projection, camera->getViewMatrix(), distortion);
+                mEffects->append(mPasses, *mEffectCanvas, mEffectState, projection, mFrame.mView, distortion);
                 mPrepare.mShaderCompilations = mEffects->shaderCompilations();
             }
             // Interface colors and text remain outside the scene effects.
             {
                 PrepareTimer timer{ mPrepare.mOverlay };
+                for (const auto& batch : mGuiBatches)
+                    emitGui(batch);
+                mGuiBatches.clear();
                 if (!mGuiDraws.empty())
                 {
                     mPasses.push_back({ mGuiDraws, {}, {}, false });
@@ -3631,11 +5068,154 @@ namespace MWRender
                     mCompositeViews[i].mDraws.clear();
                 clearAssetPlans();
             }
+        }
+
+        // The frame thread's job with OPENMW_VULKAN_THREADED_PREPARE.
+        bool frameJob()
+        {
+            auto& timing = mPendingTiming;
+            struct Scope
+            {
+                Impl& mOwner;
+                explicit Scope(Impl& owner)
+                    : mOwner(owner)
+                {
+                    mOwner.mOnFrameThread = true;
+                }
+                ~Scope()
+                {
+                    mOwner.clearAssetPlans();
+                    mOwner.mReplacedTextures.clear();
+                    mOwner.mOnFrameThread = false;
+                }
+            } scope{ *this };
+            timing.mPhase = FrameTiming::Clock::now();
+            const bool ready = backend().ready();
+            timing.finish(0);
+            if (!ready)
+                return false;
+            publishOcclusionDepth();
+            prepareFrame();
             timing.finish(2);
             if (mStats)
                 mStats->prepared(timing.mMilliseconds[2], mPrepare);
             const bool submitted = backend().renderPasses(mPasses);
             timing.finish(3);
+            finishFrame(timing, submitted);
+            // What completed meanwhile serves the cull already under way.
+            publishOcclusionDepth();
+            return submitted;
+        }
+
+        void render()
+        {
+            if (mStopped)
+                return;
+            const auto entered = FrameTiming::Clock::now();
+            const double outside = mLastFrameEnd == FrameTiming::Clock::time_point{}
+                ? 0
+                : std::chrono::duration<double, std::milli>(entered - mLastFrameEnd).count();
+            // Frames rendered from inside a backend call (precompile progress)
+            // stay on this thread.
+            const bool pipelined = mSwitches.mThreadedPrepare && !mSynchronousSubmit;
+            const unsigned scene = pipelined ? mViewer.getFrameStamp()->getFrameNumber() % 2 : 0;
+            // The frame before may still be on the frame thread. If it is
+            // being prepared there from the other scene view, this frame's
+            // cull may run beside it; anything else waits for it first.
+            if (mSubmitPending && (!pipelined || !mPendingPipelined || mPendingScene == scene))
+                finishSubmittedFrame();
+            FrameTiming timing;
+            timing.mOutside = outside;
+            if (pipelined)
+            {
+                cullScene(scene);
+                timing.finish(1);
+                // The exclusive section: no frame is in preparation from here
+                // to the hand-over.
+                finishSubmittedFrame();
+                const auto exclusive = FrameTiming::Clock::now();
+                resetFrame();
+                beginFrame(scene);
+                timing.mAsync = true;
+                timing.mPipelined = true;
+                timing.mEnd = FrameTiming::Clock::now();
+                timing.mExclusive = std::chrono::duration<double, std::milli>(timing.mEnd - exclusive).count();
+                timing.mHeld = mFrameDynamic;
+                mPendingTiming = timing;
+                mLastFrameEnd = timing.mEnd;
+                mPendingPipelined = true;
+                mPendingScene = scene;
+                mSubmitPending = true;
+                mSubmit.kick([this] { return frameJob(); });
+                if (mFrameDynamic)
+                {
+                    if (!std::exchange(mDynamicLogged, true))
+                        Log(Debug::Info) << "Vulkan: frames holding DYNAMIC objects are completed before the "
+                                            "simulation continues";
+                    finishSubmittedFrame();
+                }
+                return;
+            }
+            struct Report
+            {
+                Impl& mOwner;
+                const FrameTiming& mTiming;
+                ~Report()
+                {
+                    // A frame handed to the frame thread reports when joined.
+                    if (!mOwner.mSubmitPending)
+                        mOwner.reportSlowFrame(mTiming);
+                }
+            } report{ *this, timing };
+            struct EndFrame
+            {
+                Impl& mOwner;
+                ~EndFrame()
+                {
+                    mOwner.clearAssetPlans();
+                    // CPU preparation is cleared before renderPasses, but draw
+                    // handles must remain valid until the backend retains them
+                    // (when the frame thread has finished, if it has the
+                    // frame).
+                    if (!mOwner.mSubmitPending)
+                        mOwner.mReplacedTextures.clear();
+                }
+            } endFrame{ *this };
+            resetFrame();
+            const bool ready = backend().ready();
+            timing.finish(0);
+            if (!ready)
+                return;
+            publishOcclusionDepth();
+            cullScene(scene);
+            timing.finish(1);
+            beginFrame(scene);
+            prepareFrame();
+            timing.finish(2);
+            if (mStats)
+                mStats->prepared(timing.mMilliseconds[2], mPrepare);
+            if (mSwitches.mAsyncSubmit && !mSynchronousSubmit)
+            {
+                // The rest of this frame runs in finishSubmittedFrame.
+                timing.mAsync = true;
+                timing.mEnd = FrameTiming::Clock::now();
+                mPendingTiming = timing;
+                mLastFrameEnd = timing.mEnd;
+                mPendingPipelined = false;
+                mSubmit.kick([this] { return backend().renderPasses(mPasses); });
+                mSubmitPending = true;
+                return;
+            }
+            const bool submitted = backend().renderPasses(mPasses);
+            timing.finish(3);
+            finishFrame(timing, submitted);
+        }
+
+        // After submission: publish what the frame completed and retire
+        // unused resources. Uses the frame's passes, counters and serial.
+        void finishFrame(FrameTiming& timing, bool submitted)
+        {
+            mLastPhases = timing.mMilliseconds;
             if (submitted)
             {
                 mFrameSubmitted = true;
@@ -3657,6 +5237,7 @@ namespace MWRender
                     }
                 }
             }
+            autoScreenshot();
             mSkinning->collect();
             const auto deadline = FrameTiming::Clock::now() + std::chrono::milliseconds(1);
             const auto stop = [&] { return FrameTiming::Clock::now() >= deadline; };
@@ -3781,10 +5362,63 @@ namespace MWRender
         osgViewer::Viewer& mViewer;
         SDL_Window* mWindow;
         const bool mPbrEnabled;
+        // mPbrEnabled unless the active FeatureSet switches PBR materials off.
+        bool mPbrActive = false;
+        // Developer aids: feature overrides and per-category GPU timings.
+        FeatureCycle mFeatureCycle;
+        FeatureSet mFeatures;
+        bool mCategoryTimings = false;
+        std::array<double, 5> mLastPhases{};
+        // Of the last frame joined: how long the owner waited for it, and the
+        // time it spent outside the renderer before it (simulation).
+        // Then the owner's time in the exclusive section, and whether the
+        // owner held on until the frame was complete (DYNAMIC objects).
+        std::array<double, 4> mLastOwner{};
+        // Before mModule: the backend's options depend on them.
+        const Switches mSwitches;
         // Module outlives every cache containing its resource handles.
         std::unique_ptr<Render::BackendModule> mModule;
+        // After mModule: joined before the backend is destroyed.
+        FrameThread mSubmit;
+        // A frame is on the submission thread, or its result not yet taken.
+        bool mSubmitPending = false;
+        // Nonzero while the backend calls back into rendering (precompile
+        // progress): such frames are submitted on the owner thread.
+        unsigned mSynchronousSubmit = 0;
         osg::ref_ptr<NativeRenderer> mRenderer;
-        osg::ref_ptr<osgUtil::SceneView> mSceneView;
+        std::array<osg::ref_ptr<osgUtil::SceneView>, 2> mSceneViews;
+        // Owner thread: the scene view of the frame being culled.
+        unsigned mScene = 0;
+        // The frame thread prepares the pending frame, from this scene view.
+        bool mPendingPipelined = false;
+        unsigned mPendingScene = 0;
+        // True while frameJob runs: the scene graph beyond the frame's cull
+        // result, the viewer and the window belong to another thread.
+        bool mOnFrameThread = false;
+        // The frame's camera and time, and what the owner built from the live
+        // scene for it (beginFrame).
+        struct FrameView
+        {
+            osg::Matrixd mView, mProjection;
+            osg::Vec3d mEye;
+            unsigned mFrameNumber = 0;
+            double mReferenceTime = 0, mSimulationTime = 0;
+            bool mClustered = false;
+            std::shared_ptr<const Render::ClusteredLightSet> mClusteredLights;
+        } mFrame;
+        // Owner thread, during cull: this frame's GUI batches, and whether it
+        // draws data that is rewritten in place every frame.
+        std::vector<GuiBatch> mGuiCulled;
+        bool mCullDynamic = false;
+        // The frame handed over.
+        std::vector<GuiBatch> mGuiBatches;
+        bool mFrameDynamic = false;
+        bool mDynamicLogged = false;
+        std::vector<GpuMesh*> mClassifyRequests, mDeferredMeshes;
+        bool mClassifiedStatics = false;
+        bool mPointShadowCaching = false;
+        std::string mShadowFiltering, mNormalHeightMapPattern;
+        bool mPlanarReflections = false;
         SceneUtil::ParallelWork mAssetWorkers;
         std::vector<GpuMesh*> mMeshPlans, mMeshJobs;
         std::vector<ImagePreparation> mImagePlans;
@@ -3811,6 +5445,17 @@ namespace MWRender
             mParticleMeshes;
         std::map<const osgParticle::ParticleSystem*, unsigned> mParticleOccurrences;
         const osgUtil::RenderStage* mCurrentStage = nullptr;
+        std::shared_ptr<const Render::GroundcoverState> mGroundcoverState;
+        std::uint64_t mGroundcoverFrame = 0;
+        const osgUtil::RenderStage* mWorldFromViewStage = nullptr;
+        std::uint64_t mWorldFromViewFrame = 0;
+        osg::Matrixd mWorldFromView;
+        bool mWorldFromViewValid = false;
+        std::vector<double> mAutoScreenshotTimes;
+        std::size_t mAutoScreenshotNext = 0;
+        bool mAutoScreenshotPending = false;
+        std::string mAutoScreenshotPrefix = "vulkan-auto-";
+        const std::chrono::steady_clock::time_point mAutoScreenshotStart = std::chrono::steady_clock::now();
         std::map<TextureKey, std::shared_ptr<GpuTexture>> mTextures;
         RenderAssets::ImageVariants<GpuTexture> mImageVariants;
         static constexpr std::size_t TextureUploadBytesPerFrame = 4 * 1024 * 1024;
@@ -3826,7 +5471,9 @@ namespace MWRender
         std::vector<std::pair<osg::ref_ptr<const osg::Image>, Render::SamplerState>> mUpgradeRequests;
         std::vector<std::shared_ptr<GpuTexture>> mReplacedTextures;
         std::unordered_map<const osg::Texture2D*, TextureBinding> mTextureBindings;
-        std::unordered_map<osgUtil::StateGraph*, State> mStates;
+        std::unordered_map<StatePath, State, StatePathHash> mStates;
+        // This frame's cull graph nodes, already resolved.
+        Render::FrameCache<const osgUtil::StateGraph*, State*> mGraphStates;
         struct BindingRecord
         {
             osg::observer_ptr<const osg::StateSet> mSource;
@@ -3838,6 +5485,15 @@ namespace MWRender
         std::uint64_t mBindingRevision = 0;
         Render::FrameCache<ProjectionKey, Projection, ProjectionHash> mProjections;
         Render::FrameCache<TransformKey, Transform, TransformHash> mTransforms;
+        // precomputeTransforms scratch.
+        struct TransformJob
+        {
+            Transform* mEntry;
+            const osg::Matrixd* mModelView;
+            const Projection* mProjection;
+        };
+        std::vector<TransformKey> mTransformKeys;
+        std::vector<TransformJob> mTransformJobs;
         struct LightRecord
         {
             osg::observer_ptr<const osg::Uniform> mSource;
@@ -3877,6 +5533,7 @@ namespace MWRender
         FrameTiming::Clock::time_point mLastSubmit{};
         FrameTiming::Clock::time_point mLastFrameEnd{};
         FrameTiming::Clock::time_point mNextSlowFrameReport{};
+        FrameTiming mPendingTiming;
         Render::CacheSweep<decltype(mMeshes)> mMeshSweep;
         Render::CacheSweep<decltype(mSharedMeshes)> mSharedMeshSweep;
         Render::CacheSweep<decltype(mGuiMeshes)> mGuiSweep;
@@ -3937,6 +5594,7 @@ namespace MWRender
                     request.mTargets.push_back(format);
             }
             request.mSkinning = Settings::shaders().mGpuSkinning;
+            request.mGroundcover = Settings::groundcover().mEnabled;
             request.mClusteredLights = Settings::shaders().mVulkanClusteredLighting;
             request.mOcclusion = SceneUtil::Enhanced::occlusionCulling();
             const auto& info = backend().deviceInfo();
@@ -3958,6 +5616,19 @@ namespace MWRender
                     request.mFrameGeneration = Settings::video().mFsrFrameGeneration && info.mFrameGeneration;
                 }
             }
+            syncBackend();
+            // The backend renders loading frames from inside precompile (the
+            // progress callback): they must not move to another thread.
+            struct Synchronous
+            {
+                unsigned& mDepth;
+                explicit Synchronous(unsigned& depth)
+                    : mDepth(depth)
+                {
+                    ++mDepth;
+                }
+                ~Synchronous() { --mDepth; }
+            } synchronous{ mSynchronousSubmit };
             return backend().precompile(request, progress);
         }
 
@@ -3995,11 +5666,9 @@ namespace MWRender
         {
             if (!mUpscaleActive || !window.mProjection)
                 return {};
-            auto* camera = mViewer.getCamera();
-            const osg::Matrixd viewProjection = camera->getViewMatrix() * *window.mProjection;
-            osg::Vec3d eye, center, up;
-            camera->getViewMatrixAsLookAt(eye, center, up);
-            const double time = mViewer.getFrameStamp()->getReferenceTime();
+            const osg::Matrixd viewProjection = mFrame.mView * *window.mProjection;
+            const osg::Vec3d eye = mFrame.mEye;
+            const double time = mFrame.mReferenceTime;
             auto frame = std::make_shared<Render::UpscaleFrame>();
             frame->mRenderWidth = mRenderWidth;
             frame->mRenderHeight = mRenderHeight;
@@ -4007,7 +5676,7 @@ namespace MWRender
             frame->mSharpness = Settings::video().mFsrSharpness;
             frame->mFrameGeneration = Settings::video().mFsrFrameGeneration && backend().deviceInfo().mFrameGeneration;
             double fovy = 60, aspect = 1, zNear = 1, zFar = 100000;
-            camera->getProjectionMatrixAsPerspective(fovy, aspect, zNear, zFar);
+            mFrame.mProjection.getPerspective(fovy, aspect, zNear, zFar);
             frame->mFovY = static_cast<float>(osg::DegreesToRadians(fovy));
             frame->mNear = static_cast<float>(std::max(zNear, 0.01));
             frame->mFar = static_cast<float>(std::max(zFar, zNear + 1));
@@ -4025,6 +5694,43 @@ namespace MWRender
             mUpscaleHistory = true;
             return frame;
         }
+
+        // [Shaders] vulkan ambient occlusion: this frame's view for the
+        // occlusion computed from its depth, and the way from it back to the
+        // view the stored occlusion came from.
+        std::shared_ptr<const Render::AmbientOcclusionFrame> ambientOcclusionFrame(const CapturedView& window)
+        {
+            if (!mNativeAo || !window.mProjection || !(mNativeAoIntensity > 0))
+            {
+                mAoHistory = false;
+                return {};
+            }
+            const osg::Matrixd viewProjection = mFrame.mView * *window.mProjection;
+            osg::Matrixd viewFromClip, worldFromView;
+            if (!viewFromClip.invert(*window.mProjection) || !worldFromView.invert(mFrame.mView))
+            {
+                mAoHistory = false;
+                return {};
+            }
+            auto frame = std::make_shared<Render::AmbientOcclusionFrame>();
+            frame->mRadius = mNativeAoRadius;
+            frame->mIntensity = mNativeAoIntensity;
+            frame->mViewFromClip = matrix(viewFromClip);
+            // Only the frame before holds this frame's history.
+            frame->mHistoryValid = mAoHistory && mAoSerial + 1 == mSerial;
+            if (frame->mHistoryValid)
+                frame->mHistoryClipFromView = matrix(worldFromView * mAoViewProjection);
+            mAoViewProjection = viewProjection;
+            mAoSerial = mSerial;
+            mAoHistory = true;
+            return frame;
+        }
+        bool mNativeAo = false;
+        bool mRestartLogged = false;
+        float mNativeAoRadius = 96, mNativeAoIntensity = 1;
+        bool mAoHistory = false;
+        std::uint64_t mAoSerial = 0;
+        osg::Matrixd mAoViewProjection;
 
         // GPU occlusion: hand the newest completed depth tiles to cull callbacks.
         void publishOcclusionDepth()
@@ -4126,6 +5832,20 @@ namespace MWRender
             return std::isfinite(result) ? std::clamp(result, 0.f, 1.f) : 0.f;
         }
         float mWeatherShadowDiffusion = 0;
+
+        // [Shaders] vulkan rain wetness: 0 dry .. 1 soaked, following the
+        // weather transition. Only called for exterior frames.
+        static float rainWetness()
+        {
+            MWBase::World* world = MWBase::Environment::get().getWorld();
+            // Script ids: 4 rain, 5 thunderstorm; every other weather is dry.
+            const auto value = [](int id) { return id == 4 ? 0.8f : id == 5 ? 1.f : 0.f; };
+            float result = value(world->getCurrentWeatherScriptId());
+            if (const int next = world->getNextWeatherScriptId(); next >= 0)
+                result += (value(next) - result) * std::clamp(1 - world->getWeatherTransition(), 0.f, 1.f);
+            return std::isfinite(result) ? std::clamp(result, 0.f, 1.f) : 0.f;
+        }
+        float mWetness = 0;
         double mSmallCasterPixels = 0;
         double mShadowMapPixels = 1024;
 
@@ -4136,7 +5856,6 @@ namespace MWRender
         bool mTerrainBlendCapture = false;
         float mTerrainBlendDistance = 40;
         std::uint32_t mFrameFeatures = 0;
-        std::unordered_map<const osg::Drawable*, bool> mStaticSurfaces;
 
         // Point-light shadows.
         struct PointCandidate
@@ -4150,6 +5869,10 @@ namespace MWRender
         std::array<PointShadowSlot, Render::PointShadowSet::MaxLights> mPointSlots;
         unsigned mPointShadowCount = 0;
         std::vector<PointCandidate> mPointCandidates;
+        // (last rendered serial, slot * 6 + face) of faces waiting for a refresh.
+        std::vector<std::pair<std::uint64_t, unsigned>> mPointRefreshes;
+        // (slot, face) lists to build this frame.
+        std::vector<std::pair<PointShadowSlot*, unsigned>> mPointFaceJobs;
         double mPointFadeTime = 0;
         std::unique_ptr<GpuTexture> mPointAtlas, mPointAtlasDepth;
         unsigned mPointAtlasFace = 0;
@@ -4202,6 +5925,15 @@ namespace MWRender
         if (mImpl->mStopped)
             return;
         mImpl->mStopped = true;
+        try
+        {
+            mImpl->syncBackend();
+        }
+        catch (const std::exception& error)
+        {
+            Log(Debug::Error) << "Vulkan: the last frame failed: " << error.what();
+        }
+        mImpl->mSubmit.shutdown();
         if (mImpl->mEffects)
             mImpl->mEffects->stop();
         if (mImpl->mStats)

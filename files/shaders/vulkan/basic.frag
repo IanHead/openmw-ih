@@ -15,6 +15,9 @@ const bool receivesShadows = materialShader == 7u || materialShader == 8u;
 const uint surfaceShader = materialShader == 7u ? 0u : materialShader == 8u ? 5u : materialShader;
 #endif
 layout(constant_id = 1) const bool writeNormals = true;
+// Lighting extras compiled into this pipeline (BackendOptions): 1 native
+// ambient occlusion, 2 rain wetness. Zero removes their code entirely.
+layout(constant_id = 3) const uint lightingExtras = 0u;
 
 #ifdef BINDLESS
 // One global array of every resident texture (descriptor indexing). Slots
@@ -117,7 +120,9 @@ vec2 vogelDisc(int index, int count, float rotation)
 // Sun shadows. flags.y: 0 = single bilinear lookup, 1 = fixed soft filter,
 // 2 = contact-hardening (PCSS) sized by the sun's angular diameter, so shadows
 // stay crisp where casters touch receivers and soften with distance.
-float filteredShadow(sampler2D map, vec3 position, uint index)
+// plane: change of the receiver's shadow depth per unit of shadow-map uv along
+// its own (tangent) plane; see receiverPlane().
+float filteredShadow(sampler2D map, vec3 position, uint index, vec2 plane)
 {
     uint mode = shadows.flags.y;
     if (mode == 0u)
@@ -144,16 +149,29 @@ float filteredShadow(sampler2D map, vec3 position, uint index)
     float spread = 0.0093 * weather;
     // Blocker search over the largest penumbra a 1024-unit gap could cast.
     float search = clamp(spread * 1024.0 * uvPerWorld, 2.0 * texel, 24.0 * texel);
+    // Only geometry on the light's side of the receiver's tangent plane can
+    // shadow it. Comparing every tap with the receiver's own depth instead
+    // counts the uphill half of any sloped, fully lit surface as blockers,
+    // which then pays for the whole filter below to arrive at "lit". The
+    // slack covers the texels of one gather.
+    float slack = 1.5 * texel * (abs(plane.x) + abs(plane.y));
     float blockerSum = 0.0, blockers = 0.0;
-    for (int i = 0; i < 8; ++i)
+    // The odd taps first: four gathers spread over the whole disc. Most lit
+    // pixels have no caster anywhere near and stop after them; every other
+    // pixel goes on to the even taps and the same eight-tap estimate as ever.
+    for (int phase = 0; phase < 2; ++phase)
     {
-        vec4 depths = textureGather(map, position.xy + vogelDisc(i, 8, rotation) * search, 0);
-        vec4 occluding = vec4(lessThan(depths, vec4(position.z)));
-        blockerSum += dot(depths, occluding);
-        blockers += dot(occluding, vec4(1.0));
+        for (int i = 1 - phase; i < 8; i += 2)
+        {
+            vec2 offset = vogelDisc(i, 8, rotation) * search;
+            vec4 depths = textureGather(map, position.xy + offset, 0);
+            vec4 occluding = vec4(lessThan(depths, vec4(position.z + dot(plane, offset) - slack)));
+            blockerSum += dot(depths, occluding);
+            blockers += dot(occluding, vec4(1.0));
+        }
+        if (blockers < 0.5)
+            return 1.0; // Nothing nearby casts: fully lit, no filtering needed.
     }
-    if (blockers < 0.5)
-        return 1.0; // Nothing nearby casts: fully lit, no filtering needed.
     float gap = max(position.z - blockerSum / blockers, 0.0) / depthPerWorld;
     // Penumbra: at least one texel (no stair steps at contact), at most 24.
     float radius = clamp(gap * spread * uvPerWorld, texel, 24.0 * texel);
@@ -165,28 +183,54 @@ float filteredShadow(sampler2D map, vec3 position, uint index)
     return result / 16.0;
 }
 
-float sampleCascade(uint index, vec3 position)
+// Slope of the receiver's tangent plane in a cascade: the change of shadow
+// depth per unit of shadow-map uv for movement within the plane. projected is
+// the receiver's homogeneous shadow coordinate and normal its unit view-space
+// surface normal. Zero when the plane is edge-on to the light.
+vec2 receiverPlane(uint index, vec4 projected, vec3 normal)
 {
-    if (index == 0u) return filteredShadow(shadowMap0, position, index);
-    else if (index == 1u) return filteredShadow(shadowMap1, position, index);
-    else if (index == 2u) return filteredShadow(shadowMap2, position, index);
-    else if (index == 3u) return filteredShadow(shadowMap3, position, index);
-    else if (index == 4u) return filteredShadow(shadowMap4, position, index);
-    else if (index == 5u) return filteredShadow(shadowMap5, position, index);
-    else if (index == 6u) return filteredShadow(shadowMap6, position, index);
-    else if (index == 7u) return filteredShadow(shadowMap7, position, index);
+    mat4 m = shadows.matrices[index];
+    vec3 shadowUV = projected.xyz / projected.w;
+    vec3 rowW = vec3(m[0][3], m[1][3], m[2][3]);
+    // View-space gradients of u, v and depth (quotient rule; w scales out).
+    vec3 a = cross(vec3(m[0][0], m[1][0], m[2][0]) - shadowUV.x * rowW, normal);
+    vec3 b = cross(vec3(m[0][1], m[1][1], m[2][1]) - shadowUV.y * rowW, normal);
+    vec3 c = cross(vec3(m[0][2], m[1][2], m[2][2]) - shadowUV.z * rowW, normal);
+    float aa = dot(a, a), ab = dot(a, b), bb = dot(b, b);
+    float determinant = aa * bb - ab * ab;
+    if (determinant <= 1e-6 * aa * bb)
+        return vec2(0.0);
+    vec2 slope = vec2(bb * dot(a, c) - ab * dot(b, c), aa * dot(b, c) - ab * dot(a, c)) / determinant;
+    // A quarter of the cascade's depth range across the map bounds the slope.
+    return clamp(slope, vec2(-64.0), vec2(64.0));
+}
+
+float sampleCascade(uint index, vec3 position, vec2 plane)
+{
+    if (index == 0u) return filteredShadow(shadowMap0, position, index, plane);
+    else if (index == 1u) return filteredShadow(shadowMap1, position, index, plane);
+    else if (index == 2u) return filteredShadow(shadowMap2, position, index, plane);
+    else if (index == 3u) return filteredShadow(shadowMap3, position, index, plane);
+    else if (index == 4u) return filteredShadow(shadowMap4, position, index, plane);
+    else if (index == 5u) return filteredShadow(shadowMap5, position, index, plane);
+    else if (index == 6u) return filteredShadow(shadowMap6, position, index, plane);
+    else if (index == 7u) return filteredShadow(shadowMap7, position, index, plane);
     return 1.0;
 }
 
 float sunVisibility()
 {
+    // Developer diagnostics (Render::SceneFeature::DebugNoSunShadows).
+    if ((fog.features.x & 0x40000000u) != 0u)
+        return 1.0;
     float distance = -viewPosition.z;
     float fade = shadows.parameters.x > 0.0
         ? clamp((distance - shadows.parameters.y) / max(shadows.parameters.x - shadows.parameters.y, 1e-5), 0.0, 1.0)
         : 0.0;
     if (fade >= 1.0)
         return 1.0;
-    vec4 position = vec4(viewPosition + (viewNormal * inversesqrt(max(dot(viewNormal, viewNormal), 1e-12))) * shadows.parameters.z, 1.0);
+    vec3 receiverNormal = viewNormal * inversesqrt(max(dot(viewNormal, viewNormal), 1e-12));
+    vec4 position = vec4(viewPosition + receiverNormal * shadows.parameters.z, 1.0);
     float result = 1.0;
     for (uint i = 0u; i < shadows.flags.x; ++i)
     {
@@ -197,7 +241,9 @@ float sunVisibility()
         vec3 uv = projected.xyz / projected.w;
         if (all(greaterThan(uv.xy, vec2(0.0))) && all(lessThan(uv.xy, vec2(1.0))))
         {
-            result = min(result, sampleCascade(i, uv));
+            // Only contact-hardening shadows search for blockers.
+            vec2 plane = shadows.flags.y == 2u ? receiverPlane(i, projected, receiverNormal) : vec2(0.0);
+            result = min(result, sampleCascade(i, uv, plane));
             bool validRegion = true;
             if ((shadows.flags.z & (1u << i)) != 0u)
             {
@@ -218,8 +264,15 @@ float sunVisibility()
 #include "pbr.glsl"
 #endif
 
+#ifndef NATIVE_PBR
+#include "ambientocclusion.glsl"
+#endif
+
 void main()
 {
+    // (Derivative taken before any discard.)
+    float occlusionSlope
+        = (lightingExtras & 1u) != 0u && (fog.features.x & 32u) != 0u ? fwidth(viewPosition.z) : 0.0;
 #ifdef NATIVE_PBR
     if (materialShader == 13u)
     {
@@ -244,19 +297,44 @@ void main()
         dy = dFdy(viewPosition);
     }
     pbrSurfaceUV = uv;
-    bool parallax = (fog.features.x & 6u) == 6u && (flags & PbrFlagParallax) != 0u && (flags & 32u) != 0u
+    // Terrain texture layers are blended by their blend map and cover a chunk
+    // whole: outside its own patch a layer has zero weight. Such fragments (and
+    // fully transparent texels of other blended surfaces, below) skip parallax,
+    // lighting and shadow filtering; the blend turns zeros into the same result.
+    bool masked = materialKind > 0.5 && materialKind < 1.5;
+    bool skipTransparent = (flags & PbrFlagSkipTransparent) != 0u;
+    float maskAlpha = masked ? texture(blendMap, maskUV).a : 1.0;
+    if (surfaceShader == 5u && skipTransparent && masked && color.a * maskAlpha <= 0.0)
+    {
+        outColor = vec4(0.0);
+        if (writeNormals)
+            outNormals = vec4(0.0);
+        return;
+    }
+    // Both PBR lighting models: only the ParallaxOcclusion scene feature gates it.
+    // Developer diagnostics (Render::SceneFeature::DebugUnlit): albedo only.
+    bool debugUnlit = (fog.features.x & 0x20000000u) != 0u;
+    bool parallax = (fog.features.x & 4u) != 0u && (flags & PbrFlagParallax) != 0u && (flags & 32u) != 0u
         && ((flags >> 19u) & 1u) == 0u;
     if (parallax)
         pbrSurfaceUV = wpbrParallaxOcclusion(pbrNormal, uv, viewPosition, pbrParallaxFrame);
     // Displaced lookups keep the undisplaced footprint, as wareya's POM_GRAD.
     vec4 sampled = parallax ? textureGrad(diffuseMap, pbrSurfaceUV, primary[0], primary[1]) : texture(diffuseMap, uv);
-    float maskAlpha = materialKind > 0.5 && materialKind < 1.5 ? texture(blendMap, maskUV).a : sampled.a;
+    if (!masked)
+        maskAlpha = sampled.a;
     if (surfaceShader != 5u && clipDistance < 0.0)
         discard;
     vec4 result = sampled * color;
     result.a = color.a * maskAlpha;
     vec3 surfaceNormal = pbrUnit(viewNormal);
-    surfaceNormal = gl_FrontFacing ? surfaceNormal : -surfaceNormal;
+    // Groundcover is lit from both sides, like OpenMW's vertex-lit grass: its
+    // authored normals often point up on both faces of a blade, so they turn
+    // toward the sun rather than toward the viewer.
+    if ((flags & PbrFlagFoliage) != 0u)
+        surfaceNormal = dot(surfaceNormal, instances[pbrInstance].sunPosition.xyz) < 0.0 ? -surfaceNormal
+                                                                                         : surfaceNormal;
+    else
+        surfaceNormal = gl_FrontFacing ? surfaceNormal : -surfaceNormal;
 #else
     bool reversedDepth = (uint(alphaPolicy.z) & 8u) != 0u;
     // Solid surfaces have no alpha test or clipping. Specializing away every
@@ -421,7 +499,18 @@ void main()
     if (!accepted)
         discard;
 #ifdef NATIVE_PBR
-    result.rgb = shadePbr(sampled, surfaceNormal, primary, secondary, dx, dy);
+    if (skipTransparent && result.a <= 0.0)
+    {
+        outColor = vec4(0.0);
+        if (writeNormals)
+            outNormals = vec4(0.0);
+        return;
+    }
+    if (!debugUnlit)
+    {
+        sceneAmbientOcclusion = screenAmbientOcclusion(viewPosition, occlusionSlope);
+        result.rgb = shadePbr(sampled, surfaceNormal, primary, secondary, dx, dy);
+    }
 #else
     if (surfaceShader == 6u)
     {
@@ -430,7 +519,17 @@ void main()
         outColor = vec4(gl_FragCoord.z);
         return;
     }
-    if (receivesShadows && shadows.flags.x > 0u)
+    // Vertex lighting arrives summed: occlude all of it but the sunlight
+    // (ambient, lamps and emission; the nearest to "ambient only" here).
+    if ((lightingExtras & 1u) != 0u && (surfaceShader == 0u || surfaceShader == 5u) && (fog.features.x & 32u) != 0u)
+    {
+        vec3 sunlight = receivesShadows ? sampled.rgb * sunDiffuseColor + sunSpecularColor : vec3(0.0);
+        result.rgb = max(result.rgb - sunlight, vec3(0.0)) * screenAmbientOcclusion(viewPosition, occlusionSlope)
+            + min(sunlight, result.rgb);
+    }
+    // Vertices facing away from the sun carry no sunlight to shadow.
+    if (receivesShadows && shadows.flags.x > 0u
+        && (any(notEqual(sunDiffuseColor, vec3(0.0))) || any(notEqual(sunSpecularColor, vec3(0.0)))))
         result.rgb = max(result.rgb - (sampled.rgb * sunDiffuseColor + sunSpecularColor) * (1.0 - sunVisibility()), vec3(0.0));
 #endif
     if (surfaceShader != 4u && fog.range.y > fog.range.x && fog.range.y > 0.0)

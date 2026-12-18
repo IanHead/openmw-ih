@@ -1823,11 +1823,32 @@ bool Optimizer::MergeGeometryVisitor::mergeGeometry(osg::Geometry& lhs, osg::Geo
     }
 
 
+    // Units that alias one array (ShaderVisitor points added normal/specular
+    // units at UV set 0) must stay aliased after merging: the Vulkan renderer
+    // compares UV sets by identity and drops maps (normal, parallax, specular)
+    // whose set differs, and cloning each unit separately would also duplicate
+    // the data. Held by reference so the comparison never sees a freed array.
+    std::vector<osg::ref_ptr<const osg::Array>> lhsOriginal(lhs.getNumTexCoordArrays());
+    for (unsigned int i = 0; i < lhsOriginal.size(); ++i)
+        lhsOriginal[i] = lhs.getTexCoordArray(i);
     unsigned int unit;
     for(unit=0;unit<lhs.getNumTexCoordArrays();++unit)
     {
         if (!lhs.getTexCoordArray(unit)) continue;
-        if (lhs.getTexCoordArray(unit)->referenceCount() > 1)
+        bool aliased = false;
+        for (unsigned int earlier = 0; earlier < unit && !aliased; ++earlier)
+            if (lhsOriginal[earlier] == lhsOriginal[unit]
+                && rhs.getTexCoordArray(earlier) == rhs.getTexCoordArray(unit))
+            {
+                lhs.setTexCoordArray(unit, lhs.getTexCoordArray(earlier));
+                aliased = true;
+            }
+        if (aliased)
+            continue;
+        // Discount the references lhsOriginal itself holds on this array.
+        const auto held = static_cast<int>(std::count(lhsOriginal.begin(), lhsOriginal.end(),
+            osg::ref_ptr<const osg::Array>(lhs.getTexCoordArray(unit))));
+        if (lhs.getTexCoordArray(unit)->referenceCount() > 1 + held)
             lhs.setTexCoordArray(unit, cloneArray(lhs.getTexCoordArray(unit), vbo, &lhs));
         osg::Array* const lhsArray = lhs.getTexCoordArray(unit);
         lhsArray->reserveArray(sizes.mTexCoord[unit]);

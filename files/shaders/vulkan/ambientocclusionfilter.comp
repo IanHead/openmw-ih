@@ -1,0 +1,38 @@
+#version 450
+// Native ambient occlusion, second pass: depth-aware 4x4 filter of the traced
+// occlusion (removes the per-texel rotation pattern without crossing edges).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D traced;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D outOcclusion;
+
+layout(push_constant) uniform Parameters
+{
+    mat4 viewFromClip;
+    vec4 clipFromTexel;
+    ivec4 region; // pass rectangle in depth texels: x, y, width, height
+    vec4 settings;
+}
+p;
+
+void main()
+{
+    ivec2 low = p.region.xy / 2;
+    ivec2 high = (p.region.xy + p.region.zw - 1) / 2;
+    ivec2 target = low + ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThan(target, high)))
+        return;
+    vec2 centre = texelFetch(traced, target, 0).rg;
+    float tolerance = 0.03 * centre.g + 0.5;
+    float sum = 0.0, total = 0.0;
+    for (int y = -2; y < 2; ++y)
+        for (int x = -2; x < 2; ++x)
+        {
+            vec2 tap = texelFetch(traced, clamp(target + ivec2(x, y), low, high), 0).rg;
+            float weight = max(0.0, 1.0 - abs(tap.g - centre.g) / tolerance);
+            sum += tap.r * weight;
+            total += weight;
+        }
+    imageStore(outOcclusion, target, vec4(total > 1e-4 ? sum / total : centre.r, centre.g, 0.0, 0.0));
+}

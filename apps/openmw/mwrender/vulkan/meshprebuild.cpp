@@ -50,6 +50,8 @@ namespace MWRender
         using Clock = std::chrono::steady_clock;
         constexpr std::string_view ManifestName = "prebuild.manifest";
         constexpr std::string_view ManifestMagic = "omw-vulkan-mesh-prebuild";
+        // 2: small meshes are cached too (pack file); older manifests omit them.
+        constexpr std::uint32_t ManifestVersion = 2;
 
         class GeometryCollector : public osg::NodeVisitor
         {
@@ -140,7 +142,7 @@ namespace MWRender
             std::string magic, digest;
             std::uint32_t version = 0;
             header >> magic >> version >> digest;
-            if (magic != ManifestMagic || version != RenderAssets::MeshCacheFormatVersion || digest != expected.name())
+            if (magic != ManifestMagic || version != ManifestVersion || digest != expected.name())
                 return result;
             while (std::getline(file, line))
             {
@@ -180,7 +182,7 @@ namespace MWRender
             temporary += ".tmp";
             {
                 std::ofstream file(temporary, std::ios::trunc);
-                file << ManifestMagic << ' ' << RenderAssets::MeshCacheFormatVersion << ' ' << digest.name() << '\n';
+                file << ManifestMagic << ' ' << ManifestVersion << ' ' << digest.name() << '\n';
                 for (const auto* entry : entries)
                 {
                     file << entry->first << '\t';
@@ -287,8 +289,6 @@ namespace MWRender
                         traits.mOptimize = optimize;
                         try
                         {
-                            // Meshes below MinCachedTriangles are not cached:
-                            // rebuilding them is faster than loading them.
                             if (const auto key = builder.prebuild(*geometry, traits.mUVUnit, traits))
                                 keys.push_back(*key);
                         }

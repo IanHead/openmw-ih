@@ -1191,30 +1191,58 @@ namespace
         if (wantPercentile)
             samples.reserve(out.total);
 
+        // Per tile, with u and v its centre in [0, 1]:
+        //   ray      = (corner - eye) + u * acrossX + v * acrossY
+        //   wPerUnit = ray . feedW
+        //   world    = eye + s * ray,  s = (tileDepth - feedEyeW) / wPerUnit
+        //   clip     = (world, 1) * currentViewProjection
+        // Everything but s is affine in u and v, so the projections are done
+        // once here; a tile then costs one division and a few multiply-adds
+        // (only clip x, y and w are needed).
+        struct Affine
+        {
+            double x, y, w;
+        };
+        const auto direction = [&](const osg::Vec3d& value) {
+            const osg::Vec4d clip = osg::Vec4d(value, 0.0) * currentViewProjection;
+            return Affine{ clip.x(), clip.y(), clip.w() };
+        };
+        const osg::Vec3d origin = corner - depth.mEye;
+        const osg::Vec4d eyeClip4 = osg::Vec4d(depth.mEye, 1.0) * currentViewProjection;
+        const Affine eyeClip{ eyeClip4.x(), eyeClip4.y(), eyeClip4.w() };
+        const Affine ray0 = direction(origin), rayX = direction(acrossX), rayY = direction(acrossY);
+        const double w0 = origin * feedW, wX = acrossX * feedW, wY = acrossY * feedW;
+
         const double invWidth = 1.0 / depth.mWidth;
         const double invHeight = 1.0 / depth.mHeight;
         for (unsigned int y = 0; y < depth.mHeight; ++y)
         {
             const float* row = depth.mFarthest.data() + static_cast<std::size_t>(y) * depth.mWidth;
             const double v = (y + 0.5) * invHeight;
+            const Affine rowRay{ ray0.x + v * rayY.x, ray0.y + v * rayY.y, ray0.w + v * rayY.w };
+            const double rowW = w0 + v * wY;
             for (unsigned int x = 0; x < depth.mWidth; ++x)
             {
                 const float tileDepth = row[x];
                 if (!std::isfinite(tileDepth) || tileDepth <= 0.f)
                     continue; // sky or nothing rendered
-                const osg::Vec3d ray = corner + acrossX * ((x + 0.5) * invWidth) + acrossY * v - depth.mEye;
-                const double wPerUnit = ray * feedW;
+                const double u = (x + 0.5) * invWidth;
+                const double wPerUnit = rowW + u * wX;
                 if (!(wPerUnit > 1e-9))
                     continue;
-                const osg::Vec3d world = depth.mEye + ray * ((tileDepth - feedEyeW) / wPerUnit);
-                const osg::Vec4d clip = osg::Vec4d(world, 1.0) * currentViewProjection;
-                // Drop what has left the current view; keep a little slack for jitter.
-                if (!(clip.w() > 0.0) || std::abs(clip.x()) > clip.w() * 1.05 || std::abs(clip.y()) > clip.w() * 1.05)
+                const double s = (tileDepth - feedEyeW) / wPerUnit;
+                const double clipW = eyeClip.w + s * (rowRay.w + u * rayX.w);
+                if (!(clipW > 0.0))
                     continue;
-                out.farthest = std::max(out.farthest, clip.w());
+                const double clipX = eyeClip.x + s * (rowRay.x + u * rayX.x);
+                const double clipY = eyeClip.y + s * (rowRay.y + u * rayX.y);
+                // Drop what has left the current view; keep a little slack for jitter.
+                if (std::abs(clipX) > clipW * 1.05 || std::abs(clipY) > clipW * 1.05)
+                    continue;
+                out.farthest = std::max(out.farthest, clipW);
                 ++out.used;
                 if (wantPercentile)
-                    samples.push_back(static_cast<float>(clip.w()));
+                    samples.push_back(static_cast<float>(clipW));
             }
         }
 
@@ -1248,6 +1276,7 @@ void MWShadowTechnique::fitShadowDistribution(osgUtil::CullVisitor& cv, ViewDepe
     {
         state.feed = depth;
         state.feedFrame = frame;
+        state.measured.valid = false;
     }
 
     const bool debug = debugShadowFit();
@@ -1259,7 +1288,35 @@ void MWShadowTechnique::fitShadowDistribution(osgUtil::CullVisitor& cv, ViewDepe
         status = "feed not updated";
     else
     {
-        measurement = measureFeed(*depth, frustum.modelViewMatrix * frustum.projectionMatrix, frustum.eye, debug);
+        // The same feed seen from the same view measures the same.
+        const osg::Matrixd viewProjection = frustum.modelViewMatrix * frustum.projectionMatrix;
+        auto& memo = state.measured;
+        if (memo.valid && memo.percentile == debug && memo.eye == frustum.eye
+            && memo.viewProjection == viewProjection)
+        {
+            measurement.reject = memo.reject;
+            measurement.farthest = memo.farthest;
+            measurement.nearPercentile = memo.nearPercentile;
+            measurement.eyeMove = memo.eyeMove;
+            measurement.rotationDeg = memo.rotationDeg;
+            measurement.used = memo.used;
+            measurement.total = memo.total;
+        }
+        else
+        {
+            measurement = measureFeed(*depth, viewProjection, frustum.eye, debug);
+            memo.valid = true;
+            memo.percentile = debug;
+            memo.eye = frustum.eye;
+            memo.viewProjection = viewProjection;
+            memo.reject = measurement.reject;
+            memo.farthest = measurement.farthest;
+            memo.nearPercentile = measurement.nearPercentile;
+            memo.eyeMove = measurement.eyeMove;
+            memo.rotationDeg = measurement.rotationDeg;
+            memo.used = measurement.used;
+            memo.total = measurement.total;
+        }
         status = measurement.reject;
         if (!status && measurement.used == 0)
             status = "no visible geometry";

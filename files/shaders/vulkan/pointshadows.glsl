@@ -3,15 +3,7 @@
 // the caster matrices built by the frame driver: +X, -X, +Y, -Y, +Z, -Z, each
 // with a (right, up, forward) basis where cross(right, up) == -forward.
 
-layout(std140, set = 2, binding = 12) uniform PointShadowState
-{
-    vec4 lights[16]; // main-view view-space position, radius (= far plane)
-    mat4 viewToWorld;
-    vec4 parameters; // count, face size (px), near plane, unused
-    vec4 atlas; // 1/width, 1/height, width, height
-    vec4 strength[4]; // per-light fade (0 = no shadow), four lights per vec4
-}
-pointShadows;
+#include "framestate.glsl"
 layout(set = 2, binding = 11) uniform sampler2D pointShadowAtlas;
 
 const vec3 PointFaceForward[6]
@@ -33,17 +25,11 @@ float pointShadowTap(ivec2 texel, ivec2 tileMin, ivec2 tileMax, float near, floa
     return reference <= pointShadowDistance(stored, near, far) ? 1.0 : 0.0;
 }
 
-float pointLightVisibility(vec3 lightPosition, float radius, vec3 normal)
+// Visibility of shadow slot i's light at this fragment.
+float pointShadowSlot(uint i, vec3 normal)
 {
-    if ((fog.features.x & 16u) == 0u)
-        return 1.0;
-    uint count = min(min(fog.features.y, uint(pointShadows.parameters.x)), 16u);
-    for (uint i = 0u; i < count; ++i)
     {
         vec4 light = pointShadows.lights[i];
-        vec3 match = lightPosition - light.xyz;
-        if (dot(match, match) > 4.0)
-            continue;
         float faceSize = pointShadows.parameters.y;
         float near = pointShadows.parameters.z;
         float far = max(light.w, near + 1.0);
@@ -85,5 +71,31 @@ float pointLightVisibility(vec3 lightPosition, float radius, vec3 normal)
         lit /= 12.0;
         return 1.0 - clamp(pointShadows.strength[i >> 2u][i & 3u], 0.0, 1.0) * (1.0 - lit);
     }
+}
+
+// Per-draw light lists: find the light's slot by its view-space position.
+float pointLightVisibility(vec3 lightPosition, float radius, vec3 normal)
+{
+    if ((fog.features.x & 16u) == 0u)
+        return 1.0;
+    uint count = min(min(fog.features.y, uint(pointShadows.parameters.x)), 16u);
+    for (uint i = 0u; i < count; ++i)
+    {
+        vec3 match = lightPosition - pointShadows.lights[i].xyz;
+        if (dot(match, match) <= 4.0)
+            return pointShadowSlot(i, normal);
+    }
     return 1.0;
+}
+
+// Clustered lights carry their slot in position.w (slot + 1; 0: unshadowed),
+// see Render::ClusteredLightSet: no search of the slots per light and pixel.
+float pointLightVisibilityIndexed(float slotCode, vec3 normal)
+{
+    if ((fog.features.x & 16u) == 0u || slotCode < 0.5)
+        return 1.0;
+    uint i = uint(slotCode + 0.5) - 1u;
+    if (i >= min(min(fog.features.y, uint(pointShadows.parameters.x)), 16u))
+        return 1.0;
+    return pointShadowSlot(i, normal);
 }

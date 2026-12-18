@@ -71,14 +71,19 @@ namespace RenderAssets
         }
     }
 
-    StaticMeshTraits classifyStaticMesh(const osg::Geometry& geometry)
+    bool staticMeshNeedsScene(const osg::Geometry& geometry)
     {
-        StaticMeshTraits traits;
         // Skinned and morphed render geometries and streamed vertex data
         // keep their source vertex correspondence. Terrain chunks are
         // regenerated procedurally on LOD changes; never reorder or cache them.
-        if (dynamic_cast<const SceneUtil::RigGeometry::RenderGeometry*>(&geometry)
-            || dynamic_cast<const Terrain::TerrainDrawable*>(&geometry) || dynamicVertices(geometry))
+        return !(dynamic_cast<const SceneUtil::RigGeometry::RenderGeometry*>(&geometry)
+            || dynamic_cast<const Terrain::TerrainDrawable*>(&geometry) || dynamicVertices(geometry));
+    }
+
+    StaticMeshTraits classifyStaticMesh(const osg::Geometry& geometry)
+    {
+        StaticMeshTraits traits;
+        if (!staticMeshNeedsScene(geometry))
             return traits;
         traits.mOptimizable = true;
 
@@ -128,9 +133,11 @@ namespace RenderAssets
         hasher.addValue(static_cast<std::uint32_t>(geometry.getNumPrimitiveSets()));
         for (const auto& primitive : geometry.getPrimitiveSetList())
         {
+            // The third word was the primitive's instance count, zero for every
+            // mesh cached so far. Instance placement is not part of the mesh:
+            // each groundcover chunk reuses the entry of its source model.
             const std::array<std::uint32_t, 4> header{ static_cast<std::uint32_t>(primitive->getType()),
-                primitive->getMode(), static_cast<std::uint32_t>(primitive->getNumInstances()),
-                primitive->getNumIndices() };
+                primitive->getMode(), 0u, primitive->getNumIndices() };
             hasher.addValue(header);
             if (const auto* elements = primitive->getDrawElements())
             {

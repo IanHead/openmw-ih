@@ -16,7 +16,9 @@ layout(push_constant) uniform Parameters
     vec4 depthProjection; // view distance from depth d: |(y - d*w) / (d*z - x)|
     ivec4 region; // scene x, y (texels), width, height
     ivec4 tiles; // tile width, tile height, tiles x, tiles y
-    ivec4 flags; // x: source rows run bottom-up, y: reversed depth, z: ignore nearer than
+    // x: source rows run bottom-up, y: reversed depth, w: float bits of the
+    // depth at the nearest view distance that may occlude.
+    ivec4 flags;
 }
 p;
 
@@ -25,32 +27,44 @@ void main()
     ivec2 tile = ivec2(gl_GlobalInvocationID.xy);
     if (tile.x >= p.tiles.z || tile.y >= p.tiles.w)
         return;
-    ivec2 limit = textureSize(sceneDepth, 0) - 1;
-    float result = 0.0;
-    for (int y = 0; y < p.tiles.y; ++y)
+    // View distance is monotonic in depth: reduce raw depth, four texels per
+    // gather, and convert the tile's farthest value once. Depth runs from 1
+    // (reversed) or 0 at the viewer to 0 or 1 at infinity; flipped is zero at
+    // infinity either way, so the farthest texel has the smallest value.
+    vec2 texel = 1.0 / vec2(textureSize(sceneDepth, 0));
+    bool reversed = p.flags.y != 0;
+    // Camera-attached geometry (first-person arms, weapons) moves with the
+    // view, so it must never occlude anything in a later frame: texels nearer
+    // than the limit count as empty.
+    float nearest = intBitsToFloat(p.flags.w);
+    nearest = reversed ? nearest : 1.0 - nearest;
+    // Rows and columns of this tile inside the scene region.
+    int rowBegin = tile.y * p.tiles.y;
+    int rowEnd = min(rowBegin + p.tiles.y, p.region.w);
+    int columnBegin = tile.x * p.tiles.x;
+    int columnEnd = min(columnBegin + p.tiles.x, p.region.z);
+    float flippedMinimum = 1.0;
+    for (int row = rowBegin; row < rowEnd; row += 2)
     {
-        // Screen row counted from the bottom of the scene region.
-        int row = tile.y * p.tiles.y + y;
-        if (row >= p.region.w)
-            break;
-        int sourceRow = p.flags.x != 0 ? p.region.y + row : p.region.y + p.region.w - 1 - row;
-        for (int x = 0; x < p.tiles.x; ++x)
+        // The last gather of an odd extent steps back one texel: it stays
+        // inside the tile and reads one row or column twice.
+        int r = min(row, max(rowEnd - 2, rowBegin));
+        // Source rows of screen rows r and r + 1 (either order).
+        int sourceRow = p.flags.x != 0 ? p.region.y + r : p.region.y + p.region.w - 2 - r;
+        for (int column = columnBegin; column < columnEnd; column += 2)
         {
-            int column = tile.x * p.tiles.x + x;
-            if (column >= p.region.z)
-                break;
-            float depth = texelFetch(sceneDepth, clamp(ivec2(p.region.x + column, sourceRow), ivec2(0), limit), 0).r;
-            bool empty = p.flags.y != 0 ? depth <= 0.0 : depth >= 1.0;
-            float denominator = depth * p.depthProjection.z - p.depthProjection.x;
-            float distance = empty || abs(denominator) < 1e-12
-                ? uintBitsToFloat(0x7f800000u)
-                : abs((p.depthProjection.y - depth * p.depthProjection.w) / denominator);
-            // Camera-attached geometry (first-person arms, weapons) moves with
-            // the view, so it must never occlude anything in a later frame.
-            if (distance < float(p.flags.z))
-                distance = uintBitsToFloat(0x7f800000u);
-            result = max(result, distance);
+            int c = min(column, max(columnEnd - 2, columnBegin));
+            // Gathers the 2x2 texels whose shared corner this is.
+            vec4 depths = textureGather(sceneDepth, vec2(p.region.x + c + 1, sourceRow + 1) * texel, 0);
+            vec4 flipped = reversed ? depths : 1.0 - depths;
+            // Empty (zero) and camera-attached texels: infinitely far.
+            flipped = mix(flipped, vec4(0.0), greaterThan(flipped, vec4(nearest)));
+            flippedMinimum = min(flippedMinimum, min(min(flipped.x, flipped.y), min(flipped.z, flipped.w)));
         }
     }
-    farthest[tile.y * p.tiles.z + tile.x] = result;
+    float depth = reversed ? flippedMinimum : 1.0 - flippedMinimum;
+    float denominator = depth * p.depthProjection.z - p.depthProjection.x;
+    farthest[tile.y * p.tiles.z + tile.x] = flippedMinimum <= 0.0 || abs(denominator) < 1e-12
+        ? uintBitsToFloat(0x7f800000u)
+        : abs((p.depthProjection.y - depth * p.depthProjection.w) / denominator);
 }

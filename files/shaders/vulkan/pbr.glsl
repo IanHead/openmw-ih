@@ -1,5 +1,6 @@
 #include "pbrenvironment.glsl"
 #include "srgb.glsl"
+#include "ambientocclusion.glsl"
 
 #ifdef BINDLESS
 // Maps are bindless slots; helpers take the slot and index the array
@@ -144,8 +145,15 @@ vec4 bakePbrTerrain()
 vec2 pbrSurfaceUV;
 // Tangent frame used for parallax; zero when parallax is inactive.
 mat3 pbrParallaxFrame = mat3(0.0);
+// Its inverse (view to tangent space), valid while wpbrParallaxFade > 0.
+mat3 pbrParallaxInverse = mat3(0.0);
 const uint PbrFlagParallax = 8388608u;
 const uint PbrFlagTerrainBlend = 16777216u;
+// Groundcover: lit from both sides, without the back-face normal flip.
+const uint PbrFlagFoliage = 33554432u;
+// The draw's blending weights colour and alpha by source alpha: a fragment
+// with zero alpha contributes exactly what an all-zero output does.
+const uint PbrFlagSkipTransparent = 67108864u;
 
 // Terrain-only colour and depth captured by the backend before blended statics.
 layout(set = 2, binding = 13) uniform sampler2D terrainSnapshotColor;
@@ -188,13 +196,21 @@ vec4 terrainBlend(vec4 result, bool reversedDepth, vec3 normal)
     // the fragment along the view ray: near true contact lines that gap shrinks
     // to zero, while a slab's top keeps a gap of thickness / sin(view angle).
     float rayGap = length(delta);
+    // Concentrated at the contact line (squared falloff) and never a full
+    // replacement: the object keeps at least a quarter of its own colour, so
+    // the seam softens without the base turning into terrain.
     float weight = 1.0 - smoothstep(0.0, range, max(height, 0.0));
+    weight *= weight;
     weight *= 1.0 - smoothstep(0.25 * range, range, rayGap);
     weight *= 1.0 - smoothstep(4.0 * range, 8.0 * range, horizontal);
-    weight *= slope;
+    weight *= slope * 0.75;
     // A little ordered noise breaks up the iso-height contour on flat ground.
     float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     weight = clamp(weight + (noise - 0.5) * 0.08 * weight * (1.0 - weight) * 4.0, 0.0, 1.0);
+    // Also where the snapshot holds no terrain: behind the occluder shell the
+    // stored depth lies beyond the blending range and the weight is zero.
+    if (weight <= 0.0)
+        return result;
     result.rgb = mix(result.rgb, texelFetch(terrainSnapshotColor, pixel, 0).rgb, weight);
     return result;
 }
@@ -217,7 +233,6 @@ vec3 shadeWareya(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec
     // Unconverted 8-bit albedo is gamma encoded; sRGB images were decoded by the sampler.
     bool gammaAlbedo = (flags & 2048u) != 0u;
     vec3 albedo = gammaAlbedo ? decodeSrgb(base.rgb) : base.rgb;
-    vec3 gammaColor = gammaAlbedo ? base.rgb : encodeSrgb(base.rgb);
     if ((flags & 32u) != 0u)
     {
         bool useSecondary = (alternate & 1u) != 0u;
@@ -258,18 +273,23 @@ vec3 shadeWareya(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec
         s.roughness = max(packed.g * packed.g, WPBR_ROUGHNESS_FLOOR);
         s.metallicity = packed.b;
     }
-    else if (data.uvRow0.w >= 0.0 || data.uvRow1.w > 0.0)
-    {
-        float estimatedAo;
-        wpbrEstimate(gammaColor, s.roughness, estimatedAo);
-        if (data.uvRow0.w >= 0.0)
-            s.roughness = max(data.uvRow0.w * data.uvRow0.w, WPBR_ROUGHNESS_FLOOR);
-        s.metallicity = clamp(data.uvRow1.w, 0.0, 1.0);
-    }
     else
     {
-        wpbrEstimate(gammaColor, s.roughness, s.ao);
-        specularTint = clamp(specularColor, vec3(0.0), vec3(1.0));
+        // Only albedo-only materials need the gamma-space colour (three pows).
+        vec3 gammaColor = gammaAlbedo ? base.rgb : encodeSrgb(base.rgb);
+        if (data.uvRow0.w >= 0.0 || data.uvRow1.w > 0.0)
+        {
+            float estimatedAo;
+            wpbrEstimate(gammaColor, s.roughness, estimatedAo);
+            if (data.uvRow0.w >= 0.0)
+                s.roughness = max(data.uvRow0.w * data.uvRow0.w, WPBR_ROUGHNESS_FLOOR);
+            s.metallicity = clamp(data.uvRow1.w, 0.0, 1.0);
+        }
+        else
+        {
+            wpbrEstimate(gammaColor, s.roughness, s.ao);
+            specularTint = clamp(specularColor, vec3(0.0), vec3(1.0));
+        }
     }
 
     s.albedo = albedo;
@@ -281,9 +301,18 @@ vec3 shadeWareya(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec
     s.f90 = vec3(1.0) + specularTint;
     s.f0 = mix(vec3(0.04) * s.f90, max(vec3(0.01), albedo), s.metallicity);
 
-    float shadowing = receivesShadows && shadows.flags.x > 0u ? sunVisibility() : 1.0;
-    if ((flags & PbrFlagParallax) != 0u && (flags & 32u) != 0u)
-        shadowing *= wpbrSelfShadow(pbrNormal, pbrSurfaceUV, pbrParallaxFrame, pbrUnit(data.sunPosition.xyz));
+    // Sun visibility (cascade filtering, parallax self-shadowing) is only read
+    // where the sun contributes: wpbrLight returns before using it on surfaces
+    // facing away from the sun, except for the subsurface term.
+    float shadowing = 1.0;
+    vec3 sunDirection = pbrUnit(data.sunPosition.xyz);
+    if (any(notEqual(data.sunDiffuse.rgb, vec3(0.0))) && (dot(normal, sunDirection) > 0.0 || s.sss != 0.0))
+    {
+        if (receivesShadows && shadows.flags.x > 0u)
+            shadowing = sunVisibility();
+        if (shadowing > 0.0 && (flags & PbrFlagParallax) != 0u && (flags & 32u) != 0u)
+            shadowing *= wpbrSelfShadow(pbrNormal, pbrSurfaceUV, sunDirection);
+    }
 
     vec3 result = wpbrShade(s, data, shadowing);
     // Emission is modulated by albedo, as in the original.
@@ -358,6 +387,17 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 d
         roughness = packed.g;
         metalness = packed.b;
     }
+    occlusion *= sceneAmbientOcclusion;
+    // Wet surfaces: water in the pores darkens the diffuse colour, and a thin
+    // film reflects like a smooth dielectric.
+    float wet = surfaceWetness(normal);
+    if (wet > 0.0)
+    {
+        baseColor *= mix(1.0, 0.62, wet);
+        albedo *= mix(1.0, 0.62, wet);
+        roughness = roughness < 0.0 ? mix(0.85, 0.3, wet) : mix(roughness, min(roughness, 0.3), wet);
+        dielectricWeight = max(dielectricWeight, vec3(wet));
+    }
     // Analytically filtered hemispherical environment. Its first directional
     // band fades with lobe width, with uniform ambient in unprobed interiors.
     vec3 up = fog.worldUp.xyz * fog.hemisphere.w;
@@ -388,9 +428,14 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 d
     vec3 result = occlusion * data.sunAmbient.rgb * indirect + sunSpecularColor * data.tint.rgb;
 
     vec3 direction = pbrUnit(data.sunPosition.xyz);
-    if (any(notEqual(data.sunDiffuse.rgb, vec3(0))) || any(notEqual(data.sunSpecular.rgb, vec3(0))))
+    // pbrDirect is zero on surfaces facing away from the sun: no shadow lookups there.
+    if ((any(notEqual(data.sunDiffuse.rgb, vec3(0))) || any(notEqual(data.sunSpecular.rgb, vec3(0))))
+        && dot(surface.normal, direction) > 0.0)
     {
         float visibility = receivesShadows && shadows.flags.x > 0u ? sunVisibility() : 1.0;
+        // Parallax self-shadowing (1.0 unless main() ran parallax for this fragment).
+        if (visibility > 0.0 && (flags & PbrFlagParallax) != 0u && (flags & 32u) != 0u)
+            visibility *= wpbrSelfShadow(pbrNormal, pbrSurfaceUV, direction);
         result += visibility * pbrDirect(surface, direction, data.sunDiffuse.rgb, data.sunSpecular.rgb);
     }
     bool classic = pointLightClassic(data.lighting);
@@ -413,7 +458,9 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 d
         }
         attenuation *= pointLightFarFade(data.lighting, viewPosition, falloff.w);
         result += attenuation * (occlusion * ambientAlbedo * lights[index].ambient.rgb
-            + pointLightVisibility(lights[index].position.xyz, falloff.w, surface.normal)
+            + ((data.lighting.z & ClusteredLightsFlag) != 0u
+                    ? pointLightVisibilityIndexed(lights[index].position.w, surface.normal)
+                    : pointLightVisibility(lights[index].position.xyz, falloff.w, surface.normal))
                 * pbrDirect(surface, delta / max(distance, 1e-6), lights[index].diffuse.rgb, lights[index].specular.rgb));
     }
     if ((flags & 256u) != 0u)

@@ -57,6 +57,12 @@ namespace MWRender::Vulkan
     namespace
     {
         constexpr std::size_t FramesInFlight = 2;
+        // Once a frame has been culled and prepared (often 10-30 ms of CPU work),
+        // block until it can be submitted instead of discarding it after a short
+        // poll: under FIFO/vsync the swapchain image routinely arrives a few ms
+        // later, and a discarded frame repeats all of that work. Still bounded,
+        // so a lost device or hung compositor cannot freeze the game forever.
+        constexpr std::uint64_t PreparedFrameWaitNs = 1'000'000'000;
         // Bindless texture array size: bounded by device limits and by this cap
         // (descriptor memory grows with capacity); smaller devices fall back.
         constexpr std::uint32_t MaxBindlessSlots = 1u << 17;
@@ -181,11 +187,22 @@ namespace MWRender::Vulkan
             Allocation mMemory;
             VkDeviceSize mSize = 0;
             std::uint64_t mLastUploadSubmission = 0;
+            // Buffers alive: every one must be gone before its device is
+            // destroyed (checked by ~VulkanBackend), or its destructor aborts
+            // in the Vulkan loader.
+            static inline std::atomic<int> sLive{ 0 };
             explicit Buffer(VkDevice device)
                 : mDevice(device)
             {
+                sLive.fetch_add(1, std::memory_order_relaxed);
             }
-            ~Buffer() { vkDestroyBuffer(mDevice, mBuffer, nullptr); }
+            Buffer(const Buffer&) = delete;
+            Buffer& operator=(const Buffer&) = delete;
+            ~Buffer()
+            {
+                vkDestroyBuffer(mDevice, mBuffer, nullptr);
+                sLive.fetch_sub(1, std::memory_order_relaxed);
+            }
         };
 
         struct GeometryBuffer
@@ -205,6 +222,15 @@ namespace MWRender::Vulkan
             std::optional<std::size_t> mVertexUpload;
             std::optional<std::size_t> mIndexUpload;
             std::uint64_t mLastSubmission = 0;
+        };
+
+        // Immutable per-instance placements (Render::MeshInstance array) of
+        // hardware-instanced draws, resident in the geometry pages.
+        struct InstanceSet
+        {
+            std::shared_ptr<GeometryBuffer> mBuffer;
+            std::uint32_t mCount = 0;
+            std::optional<std::size_t> mUpload;
         };
 
         struct DescriptorPage
@@ -315,12 +341,18 @@ namespace MWRender::Vulkan
             bool mWaterColorInitialized = false;
             std::optional<std::size_t> mUpload;
             std::uint64_t mLastSubmission = 0;
+            // As Buffer::sLive.
+            static inline std::atomic<int> sLive{ 0 };
             explicit Image(VkDevice device)
                 : mDevice(device)
             {
+                sLive.fetch_add(1, std::memory_order_relaxed);
             }
+            Image(const Image&) = delete;
+            Image& operator=(const Image&) = delete;
             ~Image()
             {
+                sLive.fetch_sub(1, std::memory_order_relaxed);
                 if (mBindless)
                     mBindless->release(mBindlessSlot);
                 if (mDescriptor)
@@ -392,6 +424,7 @@ namespace MWRender::Vulkan
             std::vector<VkBufferImageCopy> mImageCopies;
             bool mGenerateMipmaps = false;
             std::shared_ptr<GeometryBuffer> mPreserve{};
+            std::shared_ptr<InstanceSet> mInstances{};
         };
 
         struct Frame
@@ -408,9 +441,14 @@ namespace MWRender::Vulkan
             std::unique_ptr<Buffer> mInstances;
             std::size_t mInstanceCapacity = 0;
             // Host-visible VkDrawIndexedIndirectCommand array for merged draws,
-            // filled while recording; at most one command per logical draw.
+            // filled while recording; at most one command per logical draw,
+            // plus one per depth pre-pass member.
             std::unique_ptr<Buffer> mIndirect;
             std::size_t mIndirectCapacity = 0;
+            // Host-visible InstancedDrawRecord array, bound as a zero-stride
+            // instance-rate vertex stream by hardware-instanced draws.
+            std::unique_ptr<Buffer> mInstancedDraws;
+            std::size_t mInstancedDrawCapacity = 0;
             std::unique_ptr<Buffer> mLightUpload;
             std::unique_ptr<Buffer> mLights;
             std::size_t mLightCapacity = 0;
@@ -466,8 +504,38 @@ namespace MWRender::Vulkan
             unsigned mQueryCount = 0;
         };
 
+        // Timestamp queries per frame: two per timed pass, plus one per change
+        // of content kind inside a pass with category timings.
+        constexpr unsigned TimingQueries = 4096;
+        // Content kinds timed inside a pass (Render::Pass::mCategoryTimings).
+        enum class TimingCategory : std::uint8_t
+        {
+            Terrain,
+            Statics,
+            Objects,
+            Actors,
+            AlphaTested,
+            Groundcover,
+            Water,
+            Transparent,
+            Particles,
+            Sky,
+            Distortion,
+            Other,
+            DepthPrepass,
+            TerrainSnapshot,
+            WaterSnapshot,
+            TerrainOccluders,
+            Count
+        };
+        constexpr std::array<std::string_view, static_cast<std::size_t>(TimingCategory::Count)> TimingCategoryNames{
+            "terrain", "statics", "objects", "actors", "alpha-tested", "groundcover", "water", "transparent",
+            "particles", "sky", "distortion", "other", "depth pre-pass", "terrain snapshot", "water snapshot",
+            "terrain occluders"
+        };
+
         // 15-16: clustered lighting grid and index list (clusteredlighting.hpp).
-        constexpr unsigned DataBindingCount = 17;
+        constexpr unsigned DataBindingCount = 18;
         constexpr bool isDataStorageBinding(unsigned binding)
         {
             return binding < 2 || binding == 15 || binding == 16;
@@ -493,14 +561,83 @@ namespace MWRender::Vulkan
             PbrSurfaceShadowed,
             PbrSolidSurfaceShadowed,
             PbrBake,
+            // Depth pre-pass of solid opaque surfaces: the basic vertex
+            // module alone (position only), no fragment stage, no colour
+            // writes. Placed here so it is neither PBR nor instanced.
+            DepthOnly,
+            // Hardware-instanced (groundcover) surfaces. These use the
+            // instanced vertex modules and input layout with the fragment
+            // module and specialization constant of their base material.
+            InstancedSurface,
+            InstancedSurfaceShadowed,
+            PbrInstancedSurface,
+            PbrInstancedSurfaceShadowed,
+            // Terrain occluders: DepthOnly, with the surface pushed away from
+            // the viewer by the distance in the draw's push constants (see
+            // the terrain occluder shell in renderFrame). basic.vert tests
+            // this value.
+            DepthShell,
+            // Shadow casters that test neither alpha nor a clip plane: the
+            // Shadow material's vertex stage and raster state without its
+            // fragment stage, which would only sample a texture to discard
+            // nothing. Depth is all a shadow map keeps.
+            ShadowSolid,
             Count
         };
+        constexpr bool isInstanced(MaterialShader shader)
+        {
+            return shader >= MaterialShader::InstancedSurface && shader <= MaterialShader::PbrInstancedSurfaceShadowed;
+        }
         constexpr bool isPbr(MaterialShader shader)
         {
-            return shader >= MaterialShader::PbrSurface;
+            return (shader >= MaterialShader::PbrSurface && shader <= MaterialShader::PbrBake)
+                || shader == MaterialShader::PbrInstancedSurface
+                || shader == MaterialShader::PbrInstancedSurfaceShadowed;
+        }
+        // The material the shaders are specialized for.
+        constexpr MaterialShader baseMaterial(MaterialShader shader)
+        {
+            switch (shader)
+            {
+                case MaterialShader::InstancedSurface:
+                    return MaterialShader::Surface;
+                case MaterialShader::InstancedSurfaceShadowed:
+                    return MaterialShader::SurfaceShadowed;
+                case MaterialShader::PbrInstancedSurface:
+                    return MaterialShader::PbrSurface;
+                case MaterialShader::PbrInstancedSurfaceShadowed:
+                    return MaterialShader::PbrSurfaceShadowed;
+                case MaterialShader::ShadowSolid:
+                    return MaterialShader::Shadow;
+                default:
+                    return shader;
+            }
         }
         static_assert(static_cast<unsigned>(MaterialShader::PbrSurface) == 9
             && static_cast<unsigned>(MaterialShader::PbrBake) == 13);
+        // basic.vert tests this value.
+        static_assert(static_cast<unsigned>(MaterialShader::DepthOnly) == 14);
+        static_assert(static_cast<unsigned>(MaterialShader::DepthShell) == 19);
+        constexpr bool isSolidSurface(MaterialShader shader)
+        {
+            return shader == MaterialShader::SolidSurface || shader == MaterialShader::SolidSurfaceShadowed
+                || shader == MaterialShader::PbrSolidSurface || shader == MaterialShader::PbrSolidSurfaceShadowed;
+        }
+        // Depth pre-pass bias, in units of the depth format's resolution
+        // (constant) and of the primitive's depth slope: pre-pass depth must
+        // never be nearer than the depth the shading draw produces, also for
+        // strict depth comparisons.
+        constexpr float PrepassDepthBias = 4;
+        constexpr float PrepassDepthSlopeBias = 1;
+        // Smallest number of solid draws worth a pre-pass of their group.
+        constexpr std::size_t PrepassMinimumDraws = 8;
+
+        // Total order of finite floats as unsigned integers.
+        constexpr std::uint32_t sortableDepth(float value)
+        {
+            const auto bits = std::bit_cast<std::uint32_t>(value);
+            return bits & 0x80000000u ? ~bits : bits | 0x80000000u;
+        }
         constexpr std::size_t PipelinesPerTarget = RasterKeys * static_cast<std::size_t>(MaterialShader::Count);
 
         struct PreparedDraw
@@ -537,11 +674,51 @@ namespace MWRender::Vulkan
             std::array<std::uint32_t, 4> mPbrSlots{};
             // Shades point lights from the frame's cluster grid.
             bool mClusteredLights = false;
+            // Hardware instancing (zero count: an ordinary draw): placements
+            // bound at vertex binding 1, and this draw's record in the frame's
+            // instanced-draw stream, bound at binding 2.
+            VkBuffer mInstanceBuffer = VK_NULL_HANDLE;
+            VkDeviceSize mInstanceBinding = 0;
+            std::uint32_t mInstanceCount = 0;
+            std::uint32_t mInstancedRecord = 0;
+            // View distance of the model origin (sortableDepth), ordering
+            // reorderable opaque draws front to back.
+            std::uint32_t mSortDepth = 0;
+            // Member of its group's depth pre-pass, drawn with this pipeline.
+            bool mPrepass = false;
+            std::size_t mPrepassPipeline = 0;
+            // Its DepthShell pipeline, in passes with a terrain snapshot.
+            std::size_t mShellPipeline = 0;
+            // Diagnostics: content kind for per-category GPU timings.
+            TimingCategory mTimingCategory = TimingCategory::Other;
         };
         // Instance flag bits beyond the 24-bit float-exact range; PBR shaders
         // read them from the instance buffer, never from interpolated floats.
         constexpr std::uint32_t PbrFlagParallax = 8388608u;
         constexpr std::uint32_t PbrFlagTerrainBlend = 16777216u;
+        // Groundcover: lit from both sides, with no back-face normal flip.
+        constexpr std::uint32_t PbrFlagFoliage = 33554432u;
+        // Blended so that a fragment with zero alpha leaves the target as
+        // it is, or writes zeros whatever its colour: the shader then skips
+        // shading it (terrain texture layers outside their blend map).
+        constexpr std::uint32_t PbrFlagSkipTransparent = 67108864u;
+
+        // Per-draw data of a hardware-instanced draw; must match the
+        // INSTANCED inputs of basic.vert. An instanced draw cannot find its
+        // InstanceData through gl_InstanceIndex, which counts its placements.
+        struct InstancedDrawRecord
+        {
+            // x: InstanceData index; y: flags (1 groundcover animation and
+            // fade, 2 stomp, 4 height-sensitive stomp, bits 3-4 stomp
+            // intensity); z, w: fade start and end distances (float bits).
+            std::array<std::uint32_t, 4> mDraw;
+            std::array<std::array<float, 4>, 3> mWorldFromModel;
+            // xyz: the world X/Y axes in model space; w: time, wind speed.
+            std::array<float, 4> mModelX;
+            std::array<float, 4> mModelY;
+            std::array<float, 4> mPlayer;
+        };
+        static_assert(sizeof(InstancedDrawRecord) == 112);
 
         struct PbrDescriptor
         {
@@ -601,6 +778,10 @@ namespace MWRender::Vulkan
             bool mUpscaleDepth = false;
             std::uint64_t mOcclusionTag = 0;
             bool mClusteredLights = false;
+            // Solid opaque draws of this pass get a depth pre-pass.
+            bool mDepthPrepass = false;
+            // Time this pass's draws by content kind (diagnostics).
+            bool mCategoryTimings = false;
             struct Sample
             {
                 Image* mImage;
@@ -609,6 +790,7 @@ namespace MWRender::Vulkan
             std::span<const Sample> mSamples{};
             std::string_view mLabel{};
             Render::SceneEnvironment mEnvironment{};
+            std::shared_ptr<const Render::AmbientOcclusionFrame> mAmbientOcclusion;
         };
 
         struct InstanceData
@@ -725,14 +907,18 @@ namespace MWRender::Vulkan
                 if (SDL_GetWindowFlags(mOptions.mWindow) & SDL_WINDOW_MINIMIZED)
                     return false;
                 auto& frame = mFrames[mFrameIndex];
-                const auto result = vkWaitForFences(mDevice, 1, &frame.mFence, VK_TRUE, 2'000'000);
+                // With two frames in flight this only waits while the GPU is more
+                // than a frame behind. A short poll here made the engine run a
+                // whole extra simulation step without rendering, leaving the GPU
+                // idle for that step instead of overlapping the two.
+                const auto result = vkWaitForFences(mDevice, 1, &frame.mFence, VK_TRUE, PreparedFrameWaitNs);
                 if (result == VK_TIMEOUT)
                     return false;
                 check(result, "Check Vulkan frame completion");
                 if (frame.mAcquiredImage && mImageFences[*frame.mAcquiredImage])
                 {
                     const auto image
-                        = vkWaitForFences(mDevice, 1, &mImageFences[*frame.mAcquiredImage], VK_TRUE, 2'000'000);
+                        = vkWaitForFences(mDevice, 1, &mImageFences[*frame.mAcquiredImage], VK_TRUE, PreparedFrameWaitNs);
                     if (image == VK_TIMEOUT)
                         return false;
                     check(image, "Check acquired Vulkan image completion");
@@ -791,6 +977,8 @@ namespace MWRender::Vulkan
             }
             void releaseMesh(Render::MeshHandle mesh) override;
             void releaseTexture(Render::TextureHandle texture) override;
+            Render::InstanceHandle createInstances(std::span<const Render::MeshInstance> instances) override;
+            void releaseInstances(Render::InstanceHandle instances) override;
             bool render(std::span<const Render::Draw> draws, const std::array<float, 4>& clearColor) override;
             bool renderPasses(std::span<const Render::Pass> passes) override;
             // GPU skinning, implemented in skinning.inl.
@@ -818,7 +1006,7 @@ namespace MWRender::Vulkan
             VkRenderPass createRenderPass(VkFormat format, bool offscreen, bool clear, bool normals = false,
                 bool depth = true, bool overwrite = false, bool preserveDepth = false, bool storeDepth = false,
                 bool discardDepth = false);
-            void copyWorldDepth(VkCommandBuffer commands, Image& target);
+            void copyWorldDepth(VkCommandBuffer commands, Image& target, const VkRect2D* region = nullptr);
             void generateTargetMips(VkCommandBuffer commands, const Image& target);
             void sampleImage(Frame& frame, Image& image, VkPipelineStageFlags stages);
             unsigned beginTiming(Frame& frame, std::string_view label);
@@ -828,12 +1016,17 @@ namespace MWRender::Vulkan
             // Opaque depth (and, unless colorFormat is undefined, colour) seen by water draws.
             std::shared_ptr<Image> createWaterSnapshot(std::uint32_t width, std::uint32_t height, VkFormat colorFormat);
             void writeWaterSet(VkDescriptorSet set, const Image& depth, const Image& color);
-            void copyDepth(VkCommandBuffer commands, const Image& source, Image& destination, bool& initialized);
+            // Snapshot copies. A region (the pass rectangle) limits the copy
+            // once the destination holds a complete image: readers address
+            // snapshots by framebuffer pixel, inside that rectangle.
+            void copyDepth(VkCommandBuffer commands, const Image& source, Image& destination, bool& initialized,
+                const VkRect2D* region = nullptr);
             void createPipeline(std::size_t index);
             // Shader modules must exist; thread-safe otherwise (reads only
             // state fixed after initialization).
             VkResult compileMaterialPipeline(std::size_t index, VkRenderPass pass, VkPipeline& result) const noexcept;
             void ensureMaterialModules(bool pbr);
+            void ensureInstancedModule(bool pbr);
             VkRenderPass materialPass(std::size_t index) const;
             std::vector<std::size_t> precompileList(const Render::PrecompileRequest& request) const;
             bool takePrecompiled(std::size_t index);
@@ -876,7 +1069,8 @@ namespace MWRender::Vulkan
             void prepareTerrainSnapshot(Frame& frame);
             void initializeSnapshots(Frame& frame);
             void copyColor(VkCommandBuffer commands, VkImage source, VkImageLayout layout,
-                VkPipelineStageFlags sourceStages, Image& destination, bool& initialized);
+                VkPipelineStageFlags sourceStages, Image& destination, bool& initialized,
+                const VkRect2D* region = nullptr);
             void transition(VkCommandBuffer commands, VkImage image, VkImageAspectFlags aspect, VkImageLayout from,
                 VkImageLayout to, VkAccessFlags srcAccess, VkAccessFlags dstAccess, VkPipelineStageFlags srcStages,
                 VkPipelineStageFlags dstStages);
@@ -897,6 +1091,10 @@ namespace MWRender::Vulkan
                 VkExtent2D mRender{}, mDisplay{};
                 std::shared_ptr<Image> mInput, mDepth, mMotion, mOutput, mWithInterface, mInterpolated;
                 std::uint64_t mFrameId = 0;
+                // Submission that last ran frame interpolation. Interpolation keeps
+                // the previous frame internally; after a frame presented without
+                // it, that history is stale and would show an older frame.
+                std::uint64_t mLastInterpolated = 0;
                 bool mHasHistory = false;
                 VkDescriptorSetLayout mPrepareLayout = VK_NULL_HANDLE;
                 VkPipelineLayout mPreparePipelineLayout = VK_NULL_HANDLE;
@@ -926,6 +1124,32 @@ namespace MWRender::Vulkan
                 VkSampler mSampler = VK_NULL_HANDLE;
                 bool mFailed = false;
             } mOcclusion;
+            // Native ambient occlusion (Render::AmbientOcclusionFrame): traced at
+            // half resolution from a finished scene depth, filtered, and kept
+            // for the next frame's surface shaders (data binding 17).
+            struct AmbientOcclusionState
+            {
+                VkDescriptorSetLayout mLayout = VK_NULL_HANDLE;
+                VkPipelineLayout mPipelineLayout = VK_NULL_HANDLE;
+                VkPipeline mTrace = VK_NULL_HANDLE, mFilter = VK_NULL_HANDLE;
+                VkDescriptorPool mPool = VK_NULL_HANDLE;
+                // Per frame in flight: trace, filter.
+                std::array<VkDescriptorSet, 2 * FramesInFlight> mSets{};
+                VkSampler mNearest = VK_NULL_HANDLE;
+                // R: occlusion, G: view depth.
+                std::shared_ptr<Image> mRaw, mResult;
+                // False: never written (undefined layout).
+                bool mRawWritten = false, mResultWritten = false;
+                // mResult holds the occlusion of the frame before.
+                bool mResultValid = false;
+                // That frame's clip xy to mResult's texture coordinates.
+                std::array<float, 4> mMap{};
+                bool mFailed = false;
+            } mAo;
+            bool ensureAmbientOcclusion(std::uint32_t width, std::uint32_t height);
+            void destroyAmbientOcclusion() noexcept;
+            void recordAmbientOcclusion(Frame& frame, const Image& depth, bool windowDepth, bool depthReadable,
+                const PreparedPass& scene, const VkViewport& viewport);
             Render::OcclusionDepth mOcclusionResult;
             bool mOcclusionReady = false;
             bool ensureOcclusionPipeline();
@@ -962,6 +1186,7 @@ namespace MWRender::Vulkan
             void allocateDescriptor(Image& image, bool bindless = true);
             void sortOpaqueRuns(std::span<std::uint32_t> order, bool depthAttachment);
             bool groupCompatible(const PreparedDraw& first, const PreparedDraw& next) const;
+            void groupPrepasses(std::span<const std::uint32_t> order);
             Render::TextureHandle createTexture(const Render::TextureData&, const Render::SamplerState&, bool deferred);
             std::pair<std::shared_ptr<DescriptorPage>, VkDescriptorSet> allocateMaterialSet(
                 VkDescriptorSetLayout layout, std::uint32_t bindings,
@@ -1024,8 +1249,15 @@ namespace MWRender::Vulkan
             bool mDiagnostics = false, mGpuAvailable = false;
             unsigned mTimestampBits = 0;
             std::vector<Render::GpuTiming> mGpuTimings;
+            struct TimingQuery
+            {
+                std::uint64_t value, available;
+            };
+            std::vector<TimingQuery> mTimingResults;
             std::array<VkShaderModule, 2> mShaderModules{};
             std::array<VkShaderModule, 2> mPbrShaderModules{};
+            // Vertex modules of hardware-instanced surfaces: basic, PBR.
+            std::array<VkShaderModule, 2> mInstancedShaderModules{};
             std::vector<std::unique_ptr<Sampler>> mSamplers;
             std::vector<std::shared_ptr<DescriptorPage>> mDescriptorPools;
             std::vector<std::shared_ptr<DescriptorPage>> mPbrPools;
@@ -1061,6 +1293,7 @@ namespace MWRender::Vulkan
             std::vector<VkSemaphore> mPresented;
             std::vector<VkFence> mImageFences;
             Render::ResourcePool<Mesh, Render::MeshTag> mMeshes;
+            Render::ResourcePool<InstanceSet, Render::InstanceTag> mInstanceSets;
             Render::ResourcePool<Image, Render::TextureTag> mTextures;
             Render::TextureHandle mWhiteTexture;
             Render::MeshHandle mFullscreenMesh;
@@ -1081,6 +1314,8 @@ namespace MWRender::Vulkan
             std::vector<VkDescriptorBufferInfo> mEffectBuffers;
             std::vector<VkDescriptorImageInfo> mEffectImages;
             bool mResize = true;
+            bool mWantFrameGenerationImages = false;
+            bool mSwapchainForFrameGeneration = false;
             bool mSurfaceRefresh = false;
             VkColorSpaceKHR mColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
             VkSurfaceTransformFlagBitsKHR mSurfaceTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
@@ -1101,7 +1336,38 @@ namespace MWRender::Vulkan
             bool mMultiDrawIndirect = false;
             std::uint32_t mMaxDrawIndirectCount = 1;
             std::vector<std::uint32_t> mDrawOrder;
-            std::vector<std::pair<std::array<std::uint64_t, 21>, std::uint32_t>> mSortKeys;
+            // Opaque sort (sortOpaqueRuns): 16-byte records instead of wide
+            // state keys. mKey: (group rank << 32) | view depth.
+            struct SortRecord
+            {
+                std::uint64_t mKey;
+                std::uint32_t mIndex;
+                std::uint32_t mGroup;
+            };
+            static_assert(sizeof(SortRecord) == 16);
+            struct SortGroup
+            {
+                std::uint32_t mRepresentative;
+                std::uint32_t mNearest;
+            };
+            // Positions in mDrawOrder of a run of reorderable opaque draws.
+            struct OpaqueRun
+            {
+                std::uint32_t mBegin, mEnd;
+                bool mTerrainBlend;
+            };
+            std::vector<SortRecord> mSortRecords;
+            std::vector<SortGroup> mSortGroups;
+            std::vector<std::uint32_t> mSortTable, mSortRank;
+            std::vector<OpaqueRun> mOpaqueRuns;
+            // Depth pre-pass (OPENMW_VULKAN_DEPTH_PREPASS): position ranges of
+            // mDrawOrder whose solid members are drawn depth-only first.
+            bool mDepthPrepassEnabled = true;
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> mPrepassGroups;
+            std::vector<std::uint32_t> mPrepassOrder;
+            // The thread that created the backend. Rendering may run on a
+            // submission thread, which must not pump window events.
+            std::thread::id mOwnerThread = std::this_thread::get_id();
             std::vector<VkDrawIndexedIndirectCommand> mGroupCommands;
             Render::DrawDiagnostics mDrawStats, mLastDrawStats;
         };
@@ -1130,6 +1396,7 @@ namespace MWRender::Vulkan
                 destroyUpscaler();
 #endif
                 destroyOcclusionPipeline();
+                destroyAmbientOcclusion();
                 mClusterPipeline.reset();
                 savePipelineCache();
                 // All submissions are complete and these pools/blocks are
@@ -1148,22 +1415,6 @@ namespace MWRender::Vulkan
                     mBindless->mShuttingDown = true;
                 for (auto& frame : mFrames)
                 {
-                    frame.mResources.clear();
-                    frame.mUploads.clear();
-                    frame.mIndirect.reset();
-                    frame.mInstances.reset();
-                    frame.mInstanceUpload.reset();
-                    frame.mLightUpload.reset();
-                    frame.mLights.reset();
-                    frame.mClusterGrid.reset();
-                    frame.mClusterIndices.reset();
-                    frame.mWaterDepth.reset();
-                    frame.mTerrainColor.reset();
-                    frame.mTerrainDepth.reset();
-                    frame.mPointShadowAtlas.reset();
-                    frame.mOcclusionBuffer.reset();
-                    frame.mEffectDescriptors.clear();
-                    frame.mUniformPages.clear();
                     for (auto pool : frame.mPersistentEffectPools)
                         vkDestroyDescriptorPool(mDevice, pool, nullptr);
                     for (auto pool : frame.mEffectPools)
@@ -1173,13 +1424,22 @@ namespace MWRender::Vulkan
                     vkDestroySemaphore(mDevice, frame.mAcquired2, nullptr);
                     vkDestroyFence(mDevice, frame.mFence, nullptr);
                     vkDestroyCommandPool(mDevice, frame.mPool, nullptr);
+                    // Everything else a frame owns, whatever is added to it
+                    // later: a buffer or image left to the member destructors
+                    // would be destroyed after the device (the hardware-
+                    // instancing record buffer was, on every exit that had
+                    // drawn groundcover).
+                    frame = Frame{};
                 }
                 mPendingUploads.clear();
                 mDeferredTexture.reset();
                 mStagingPages.clear();
                 mPreparedPasses.clear();
                 mReadback.reset();
+                // Draws and instance sets hold geometry slices too.
+                mPrepared.clear();
                 mMeshes = {};
+                mInstanceSets = {};
                 mGeometryPages.clear();
                 destroySkinning();
                 mTextures = {};
@@ -1208,6 +1468,8 @@ namespace MWRender::Vulkan
                     vkDestroyShaderModule(mDevice, shader, nullptr);
                 for (const auto shader : mPbrShaderModules)
                     vkDestroyShaderModule(mDevice, shader, nullptr);
+                for (const auto shader : mInstancedShaderModules)
+                    vkDestroyShaderModule(mDevice, shader, nullptr);
                 vkDestroyPipelineCache(mDevice, mPipelineCache, nullptr);
                 vkDestroyPipelineLayout(mDevice, mPipelineLayout, nullptr);
                 vkDestroyPipelineLayout(mDevice, mPbrPipelineLayout, nullptr);
@@ -1226,6 +1488,13 @@ namespace MWRender::Vulkan
                     mBindless->mSet = VK_NULL_HANDLE;
                 }
                 mAllocator.reset();
+                if (const int buffers = Buffer::sLive.load(std::memory_order_relaxed),
+                    images = Image::sLive.load(std::memory_order_relaxed);
+                    buffers || images)
+                    std::fprintf(stderr,
+                        "Vulkan shutdown: %d buffer(s) and %d image(s) still alive at device destruction; their "
+                        "owners must be released in ~VulkanBackend\n",
+                        buffers, images);
                 vkDestroyDevice(mDevice, nullptr);
             }
             if (mSurface)
@@ -1565,6 +1834,10 @@ namespace MWRender::Vulkan
             mInfo.mBindless = mBindless != nullptr;
             mInfo.mBindlessCapacity = bindlessCapacity;
             mInfo.mIndirectDraws = mGroupDraws && mMultiDrawIndirect;
+            mDepthPrepassEnabled = mOptions.mDepthPrepass;
+            // Instanced surfaces use every guaranteed vertex input location.
+            mInfo.mInstancing = mProperties.limits.maxVertexInputAttributes >= 16
+                && mProperties.limits.maxVertexInputBindings >= 3;
             if (mDynamicRaster)
             {
                 mSetCullMode
@@ -1722,7 +1995,8 @@ namespace MWRender::Vulkan
             }
             auto layout = vkInfo<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
             // 0-1 instance/light buffers, 2 cascade UBO, 3-10 cascade maps,
-            // 11 point-shadow atlas, 12 point-shadow UBO, 13-14 terrain snapshot.
+            // 11 point-shadow atlas, 12 point-shadow UBO, 13-14 terrain snapshot,
+            // 15-16 light clusters, 17 ambient occlusion history.
             std::array<VkDescriptorSetLayoutBinding, DataBindingCount> dataBindings{};
             for (unsigned i = 0; i < dataBindings.size(); ++i)
             {
@@ -1741,7 +2015,7 @@ namespace MWRender::Vulkan
             check(vkCreateDescriptorSetLayout(mDevice, &descriptor, nullptr, &mDataLayout), "Create frame data layout");
             const std::array dataSizes{ VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * FramesInFlight },
                 VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 * FramesInFlight },
-                VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 11 * FramesInFlight } };
+                VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 12 * FramesInFlight } };
             auto pool = vkInfo<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
             pool.maxSets = FramesInFlight;
             pool.poolSizeCount = dataSizes.size();
@@ -1853,6 +2127,11 @@ namespace MWRender::Vulkan
         // 5 s and OpenMW's crash monitor then reports a freeze.
         void VulkanBackend::keepResponsive() noexcept
         {
+            // Window events belong to the thread that owns the window; a
+            // frame recorded on the caller's submission thread leaves them to
+            // it (that thread keeps running the game loop meanwhile).
+            if (std::this_thread::get_id() != mOwnerThread)
+                return;
             const auto now = std::chrono::steady_clock::now();
             if (now - mLastPump < std::chrono::milliseconds(200))
                 return;
@@ -2708,7 +2987,7 @@ namespace MWRender::Vulkan
 
         unsigned VulkanBackend::beginTiming(Frame& frame, std::string_view label)
         {
-            if (!mDiagnostics || !frame.mQueries || frame.mQueryCount + 2 > 512)
+            if (!mDiagnostics || !frame.mQueries || frame.mQueryCount + 2 > TimingQueries)
                 return std::numeric_limits<unsigned>::max();
             const auto index = static_cast<unsigned>(frame.mRegions.size());
             frame.mRegions.push_back({ std::string(label), frame.mQueryCount, frame.mQueryCount + 1 });
@@ -2733,11 +3012,9 @@ namespace MWRender::Vulkan
             }
             if (!frame.mQueryCount)
                 return;
-            struct Query
-            {
-                std::uint64_t value, available;
-            };
-            std::array<Query, 512> results{};
+            using Query = TimingQuery;
+            auto& results = mTimingResults;
+            results.resize(TimingQueries);
             const auto status = vkGetQueryPoolResults(mDevice, frame.mQueries, 0, frame.mQueryCount,
                 frame.mQueryCount * sizeof(Query), results.data(), sizeof(Query),
                 VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
@@ -2868,13 +3145,34 @@ namespace MWRender::Vulkan
             }
         }
 
-        void VulkanBackend::copyWorldDepth(VkCommandBuffer commands, Image& target)
+        void VulkanBackend::copyWorldDepth(VkCommandBuffer commands, Image& target, const VkRect2D* region)
         {
-            copyDepth(commands, *target.mDepth, *target.mWorldDepth, target.mWorldDepthInitialized);
+            copyDepth(commands, *target.mDepth, *target.mWorldDepth, target.mWorldDepthInitialized, region);
         }
 
-        void VulkanBackend::copyDepth(
-            VkCommandBuffer commands, const Image& source, Image& destination, bool& initialized)
+        namespace
+        {
+            // Limit a whole-image copy to a rectangle. The first copy into an
+            // image stays complete, so no texel is ever left undefined.
+            void restrictCopy(VkImageCopy& copy, const VkRect2D* region, bool initialized)
+            {
+                if (!region || !initialized || region->offset.x < 0 || region->offset.y < 0)
+                    return;
+                const auto x = static_cast<std::uint32_t>(region->offset.x);
+                const auto y = static_cast<std::uint32_t>(region->offset.y);
+                if (x >= copy.extent.width || y >= copy.extent.height)
+                    return;
+                const auto width = std::min(region->extent.width, copy.extent.width - x);
+                const auto height = std::min(region->extent.height, copy.extent.height - y);
+                if (!width || !height)
+                    return;
+                copy.srcOffset = copy.dstOffset = { region->offset.x, region->offset.y, 0 };
+                copy.extent = { width, height, 1 };
+            }
+        }
+
+        void VulkanBackend::copyDepth(VkCommandBuffer commands, const Image& source, Image& destination,
+            bool& initialized, const VkRect2D* region)
         {
             std::array<VkImageMemoryBarrier, 2> barriers{};
             for (auto& barrier : barriers)
@@ -2901,7 +3199,9 @@ namespace MWRender::Vulkan
                 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, barriers.data());
             VkImageCopy copy{};
             copy.srcSubresource = copy.dstSubresource = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1 };
-            copy.extent = { source.mWidth, source.mHeight, 1 };
+            copy.extent = { std::min(source.mWidth, destination.mWidth), std::min(source.mHeight, destination.mHeight),
+                1 };
+            restrictCopy(copy, region, initialized);
             vkCmdCopyImage(commands, source.mImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination.mImage,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
             barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -2925,7 +3225,7 @@ namespace MWRender::Vulkan
         }
 
         void VulkanBackend::copyColor(VkCommandBuffer commands, VkImage source, VkImageLayout layout,
-            VkPipelineStageFlags sourceStages, Image& destination, bool& initialized)
+            VkPipelineStageFlags sourceStages, Image& destination, bool& initialized, const VkRect2D* region)
         {
             std::array<VkImageMemoryBarrier, 2> barriers{};
             for (auto& barrier : barriers)
@@ -2950,6 +3250,7 @@ namespace MWRender::Vulkan
             VkImageCopy copy{};
             copy.srcSubresource = copy.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
             copy.extent = { destination.mWidth, destination.mHeight, 1 };
+            restrictCopy(copy, region, initialized);
             vkCmdCopyImage(commands, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination.mImage,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
             barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -2986,10 +3287,41 @@ namespace MWRender::Vulkan
                 std::array<float, 4> mAtlas{};
                 // std140 vec4 strength[MaxLights / 4]: tightly packed floats.
                 std::array<float, Render::PointShadowSet::MaxLights> mStrength{};
+                // Ambient occlusion history: view space to its clip space, clip
+                // xy to its texture coordinates (scale, offset), and strength
+                // (x; zero without usable history).
+                std::array<float, 16> mAoFromView = Render::IdentityTransform;
+                std::array<float, 4> mAoMap{};
+                std::array<float, 4> mAoParameters{};
             } data;
             static_assert(Render::PointShadowSet::MaxLights % 4 == 0);
             static_assert(sizeof(PointShadowData) == 16 * Render::PointShadowSet::MaxLights + 64 + 16 + 16
-                    + 4 * Render::PointShadowSet::MaxLights);
+                    + 4 * Render::PointShadowSet::MaxLights + 64 + 16 + 16);
+            bool occlusionWanted = false;
+            for (const auto& pass : passes)
+                if (pass.mAmbientOcclusion && !pass.mEffect && mOptions.mAmbientOcclusion)
+                {
+                    occlusionWanted = true;
+                    const auto& occlusion = *pass.mAmbientOcclusion;
+                    if (occlusion.mHistoryValid && mAo.mResultValid)
+                    {
+                        data.mAoFromView = occlusion.mHistoryClipFromView;
+                        data.mAoMap = mAo.mMap;
+                        data.mAoParameters = { occlusion.mIntensity, 0, 0, 0 };
+                    }
+                    else
+                        mAo.mResultValid = false; // Never mix in an older frame.
+                    break;
+                }
+            if (!occlusionWanted)
+                mAo.mResultValid = false;
+            // y: surface wetness (Render::Pass::mWetness).
+            for (const auto& pass : passes)
+                if (!pass.mEffect && pass.mWetness > 0)
+                {
+                    data.mAoParameters[1] = std::clamp(pass.mWetness, 0.f, 1.f);
+                    break;
+                }
             frame.mPointShadowAtlas.reset();
             if (set && set->mCount && set->mAtlas && set->mAtlasSize[0] > 0 && set->mAtlasSize[1] > 0)
             {
@@ -3566,7 +3898,8 @@ namespace MWRender::Vulkan
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, transfer, compute);
 
-            const bool reset = upscale.mReset || u.mFrameId == 0;
+            const bool reset = upscale.mReset || u.mFrameId == 0 || u.mLastInterpolated + 1 != mSubmission;
+            u.mLastInterpolated = mSubmission;
             FfxOpticalflowDispatchDescription flow{};
             flow.commandList = ffxGetCommandListVK(commands);
             flow.color = ffxImage(*u.mOutput, UpscaleColorFormat, ColorUsage, L"OpenMW HUD-less",
@@ -3731,6 +4064,245 @@ namespace MWRender::Vulkan
             o.mLayout = VK_NULL_HANDLE;
         }
 
+        bool VulkanBackend::ensureAmbientOcclusion(std::uint32_t width, std::uint32_t height)
+        {
+            auto& a = mAo;
+            if (a.mFailed)
+                return false;
+            try
+            {
+                if (!a.mTrace)
+                {
+                    std::array<VkDescriptorSetLayoutBinding, 2> bindings{};
+                    for (std::uint32_t i = 0; i < bindings.size(); ++i)
+                    {
+                        bindings[i].binding = i;
+                        bindings[i].descriptorType
+                            = i == 0 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                        bindings[i].descriptorCount = 1;
+                        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+                    }
+                    auto layoutInfo
+                        = vkInfo<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
+                    layoutInfo.bindingCount = bindings.size();
+                    layoutInfo.pBindings = bindings.data();
+                    check(vkCreateDescriptorSetLayout(mDevice, &layoutInfo, nullptr, &a.mLayout),
+                        "Create ambient occlusion layout");
+                    const VkPushConstantRange push{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 112 };
+                    auto pipelineLayout
+                        = vkInfo<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
+                    pipelineLayout.setLayoutCount = 1;
+                    pipelineLayout.pSetLayouts = &a.mLayout;
+                    pipelineLayout.pushConstantRangeCount = 1;
+                    pipelineLayout.pPushConstantRanges = &push;
+                    check(vkCreatePipelineLayout(mDevice, &pipelineLayout, nullptr, &a.mPipelineLayout),
+                        "Create ambient occlusion pipeline layout");
+                    const auto create = [&](const char* file, VkPipeline& pipeline) {
+                        const auto words = readShader(mOptions.mShaderPath / file);
+                        auto moduleInfo = vkInfo<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
+                        moduleInfo.codeSize = words.size() * sizeof(std::uint32_t);
+                        moduleInfo.pCode = words.data();
+                        VkShaderModule module = VK_NULL_HANDLE;
+                        check(vkCreateShaderModule(mDevice, &moduleInfo, nullptr, &module),
+                            "Create ambient occlusion shader");
+                        auto compute
+                            = vkInfo<VkComputePipelineCreateInfo>(VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO);
+                        compute.stage = vkInfo<VkPipelineShaderStageCreateInfo>(
+                            VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
+                        compute.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+                        compute.stage.module = module;
+                        compute.stage.pName = "main";
+                        compute.layout = a.mPipelineLayout;
+                        const auto created
+                            = vkCreateComputePipelines(mDevice, mPipelineCache, 1, &compute, nullptr, &pipeline);
+                        vkDestroyShaderModule(mDevice, module, nullptr);
+                        check(created, "Create ambient occlusion pipeline");
+                    };
+                    create("ambientocclusion.comp.spv", a.mTrace);
+                    create("ambientocclusionfilter.comp.spv", a.mFilter);
+                    const std::array sizes{
+                        VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * FramesInFlight },
+                        VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * FramesInFlight },
+                    };
+                    auto pool = vkInfo<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
+                    pool.maxSets = 2 * FramesInFlight;
+                    pool.poolSizeCount = sizes.size();
+                    pool.pPoolSizes = sizes.data();
+                    check(vkCreateDescriptorPool(mDevice, &pool, nullptr, &a.mPool),
+                        "Create ambient occlusion descriptor pool");
+                    std::array<VkDescriptorSetLayout, 2 * FramesInFlight> layouts;
+                    layouts.fill(a.mLayout);
+                    auto allocate
+                        = vkInfo<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
+                    allocate.descriptorPool = a.mPool;
+                    allocate.descriptorSetCount = layouts.size();
+                    allocate.pSetLayouts = layouts.data();
+                    check(vkAllocateDescriptorSets(mDevice, &allocate, a.mSets.data()),
+                        "Allocate ambient occlusion sets");
+                    Render::SamplerState nearest;
+                    nearest.mWrapS = nearest.mWrapT = Render::TextureWrap::Clamp;
+                    nearest.mMinFilter = nearest.mMagFilter = Render::TextureFilter::Nearest;
+                    nearest.mUseMipmaps = false;
+                    a.mNearest = sampler(nearest);
+                }
+                if (!a.mResult || a.mResult->mWidth != width || a.mResult->mHeight != height)
+                {
+                    // RGBA16F: a storage format every implementation supports.
+                    const auto create = [&] {
+                        auto image = createImage(width, height, VK_FORMAT_R16G16B16A16_SFLOAT,
+                            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+                        image->mSampler = a.mNearest;
+                        return image;
+                    };
+                    a.mRaw = create();
+                    a.mResult = create();
+                    a.mRawWritten = a.mResultWritten = a.mResultValid = false;
+                }
+                return true;
+            }
+            catch (const std::exception& error)
+            {
+                std::fprintf(stderr, "Vulkan native ambient occlusion disabled: %s\n", error.what());
+                destroyAmbientOcclusion();
+                a.mFailed = true;
+                return false;
+            }
+        }
+
+        void VulkanBackend::destroyAmbientOcclusion() noexcept
+        {
+            auto& a = mAo;
+            vkDestroyPipeline(mDevice, a.mTrace, nullptr);
+            vkDestroyPipeline(mDevice, a.mFilter, nullptr);
+            vkDestroyPipelineLayout(mDevice, a.mPipelineLayout, nullptr);
+            vkDestroyDescriptorPool(mDevice, a.mPool, nullptr);
+            vkDestroyDescriptorSetLayout(mDevice, a.mLayout, nullptr);
+            a.mTrace = a.mFilter = VK_NULL_HANDLE;
+            a.mPipelineLayout = VK_NULL_HANDLE;
+            a.mPool = VK_NULL_HANDLE;
+            a.mLayout = VK_NULL_HANDLE;
+            a.mRaw.reset();
+            a.mResult.reset();
+            a.mResultValid = false;
+        }
+
+        void VulkanBackend::recordAmbientOcclusion(Frame& frame, const Image& depth, bool windowDepth,
+            bool depthReadable, const PreparedPass& scene, const VkViewport& viewport)
+        {
+            // The pass rectangle in depth texels (rows as stored).
+            const float top = viewport.height < 0 ? viewport.y + viewport.height : viewport.y;
+            const auto x = static_cast<std::int32_t>(std::max(viewport.x, 0.f));
+            const auto y = static_cast<std::int32_t>(std::max(top, 0.f));
+            const auto width = static_cast<std::int32_t>(
+                std::min(viewport.width, static_cast<float>(depth.mWidth) - static_cast<float>(x)));
+            const auto height = static_cast<std::int32_t>(
+                std::min(std::abs(viewport.height), static_cast<float>(depth.mHeight) - static_cast<float>(y)));
+            if (width < 16 || height < 16)
+                return;
+            const std::uint32_t halfWidth = (depth.mWidth + 1) / 2, halfHeight = (depth.mHeight + 1) / 2;
+            if (!ensureAmbientOcclusion(halfWidth, halfHeight))
+                return;
+            auto& a = mAo;
+            const auto commands = frame.mCommands;
+            const auto timing = beginTiming(frame, "Ambient occlusion");
+            constexpr VkPipelineStageFlags compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+            transition(commands, depth.mImage, VK_IMAGE_ASPECT_DEPTH_BIT,
+                windowDepth && !depthReadable ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                                              : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+                    | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | compute,
+                compute);
+            const auto writable = [&](const Image& image, bool written) {
+                transition(commands, image.mImage, VK_IMAGE_ASPECT_COLOR_BIT,
+                    written ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_GENERAL, written ? VK_ACCESS_SHADER_READ_BIT : 0, VK_ACCESS_SHADER_WRITE_BIT,
+                    written ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | compute : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    compute);
+            };
+            const auto readable = [&](const Image& image) {
+                transition(commands, image.mImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                    compute, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | compute);
+            };
+            const auto bind = [&](VkDescriptorSet set, VkImageView source, const Image& target) {
+                const VkDescriptorImageInfo input{ a.mNearest, source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                const VkDescriptorImageInfo output{ VK_NULL_HANDLE, target.mView, VK_IMAGE_LAYOUT_GENERAL };
+                std::array<VkWriteDescriptorSet, 2> writes{};
+                for (std::uint32_t i = 0; i < writes.size(); ++i)
+                {
+                    writes[i] = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+                    writes[i].dstSet = set;
+                    writes[i].dstBinding = i;
+                    writes[i].descriptorCount = 1;
+                }
+                writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                writes[0].pImageInfo = &input;
+                writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                writes[1].pImageInfo = &output;
+                vkUpdateDescriptorSets(mDevice, writes.size(), writes.data(), 0, nullptr);
+                vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, a.mPipelineLayout, 0, 1, &set, 0,
+                    nullptr);
+            };
+            const auto& occlusion = *scene.mAmbientOcclusion;
+            struct Parameters
+            {
+                std::array<float, 16> mViewFromClip;
+                // Depth texel centre to clip xy: scale, offset.
+                std::array<float, 4> mClipFromTexel;
+                // The pass rectangle in depth texels: x, y, width, height.
+                std::array<std::int32_t, 4> mRegion;
+                // World radius, depth texels per world unit at unit distance,
+                // the depth of empty sky, unused.
+                std::array<float, 4> mSettings;
+            } parameters{ occlusion.mViewFromClip,
+                { 2 / viewport.width, 2 / viewport.height, -2 * viewport.x / viewport.width - 1,
+                    -2 * viewport.y / viewport.height - 1 },
+                { x, y, width, height },
+                { occlusion.mRadius,
+                    0.5f * std::abs(viewport.height) / std::max(std::abs(occlusion.mViewFromClip[5]), 1e-6f),
+                    scene.mReversedDepth ? 0.f : 1.f, 0 } };
+            static_assert(sizeof(Parameters) == 112);
+            // Half-resolution texels covering the rectangle.
+            const std::uint32_t groupsX = (static_cast<std::uint32_t>(x + width + 1) / 2 - x / 2 + 7) / 8;
+            const std::uint32_t groupsY = (static_cast<std::uint32_t>(y + height + 1) / 2 - y / 2 + 7) / 8;
+            writable(*a.mRaw, a.mRawWritten);
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, a.mTrace);
+            bind(a.mSets[2 * mFrameIndex], depth.mView, *a.mRaw);
+            vkCmdPushConstants(
+                commands, a.mPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(parameters), &parameters);
+            vkCmdDispatch(commands, groupsX, groupsY, 1);
+            readable(*a.mRaw);
+            a.mRawWritten = true;
+            writable(*a.mResult, a.mResultWritten);
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, a.mFilter);
+            bind(a.mSets[2 * mFrameIndex + 1], a.mRaw->mView, *a.mResult);
+            vkCmdPushConstants(
+                commands, a.mPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(parameters), &parameters);
+            vkCmdDispatch(commands, groupsX, groupsY, 1);
+            readable(*a.mResult);
+            a.mResultWritten = true;
+            a.mResultValid = true;
+            // Clip xy to the texture coordinates of the half-resolution image.
+            const float fullWidth = 2.f * static_cast<float>(halfWidth), fullHeight = 2.f * static_cast<float>(halfHeight);
+            a.mMap = { 0.5f * viewport.width / fullWidth, 0.5f * viewport.height / fullHeight,
+                (viewport.x + 0.5f * viewport.width) / fullWidth, (viewport.y + 0.5f * viewport.height) / fullHeight };
+            for (const auto& image : { a.mRaw, a.mResult })
+                if (image->mLastSubmission != mSubmission)
+                {
+                    frame.mResources.push_back(image);
+                    image->mLastSubmission = mSubmission;
+                }
+            // Later window passes load this depth as an attachment; restore it.
+            if (windowDepth && !depthReadable)
+                transition(commands, depth.mImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    compute, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
+            endTiming(frame, timing);
+        }
+
         void VulkanBackend::harvestOcclusion(Frame& frame)
         {
             // Called once the frame's fence has signalled: the tiles are final.
@@ -3792,6 +4364,15 @@ namespace MWRender::Vulkan
             writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             writes[1].pBufferInfo = &buffer;
             vkUpdateDescriptorSets(mDevice, writes.size(), writes.data(), 0, nullptr);
+            // Depth of the nearest view distance that may occlude (48 units;
+            // nearer texels are camera-attached geometry). Clip z and w are
+            // affine in view z (see RenderAssets::depthCoefficients).
+            const auto& projection = scene.mEnvironment.mDepthProjection;
+            constexpr float nearestViewZ = -48;
+            const float clipW = projection[2] * nearestViewZ + projection[3];
+            const float nearestDepth = std::abs(clipW) > 1e-12f
+                ? std::clamp((projection[0] * nearestViewZ + projection[1]) / clipW, 0.f, 1.f)
+                : (scene.mReversedDepth ? 1.f : 0.f);
             struct Parameters
             {
                 std::array<float, 4> mDepthProjection;
@@ -3805,7 +4386,7 @@ namespace MWRender::Vulkan
                     static_cast<std::int32_t>(width), static_cast<std::int32_t>(height) },
                 { static_cast<std::int32_t>(tileSize), static_cast<std::int32_t>(tileSize),
                     static_cast<std::int32_t>(tilesX), static_cast<std::int32_t>(tilesY) },
-                { windowDepth ? 0 : 1, scene.mReversedDepth ? 1 : 0, 48, 0 } };
+                { windowDepth ? 0 : 1, scene.mReversedDepth ? 1 : 0, 0, std::bit_cast<std::int32_t>(nearestDepth) } };
             static_assert(sizeof(Parameters) == 64);
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, o.mPipeline);
             vkCmdBindDescriptorSets(
@@ -4164,6 +4745,8 @@ namespace MWRender::Vulkan
                     write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
                     write.pBufferInfo = &frame.mPointShadowBuffer;
                 }
+                else if (i == 17)
+                    write.pImageInfo = bindImage(i, mAo.mResultValid ? mAo.mResult : nullptr);
                 else
                     write.pImageInfo = bindImage(i, i == 13 ? frame.mTerrainColor : frame.mTerrainDepth);
             }
@@ -4292,6 +4875,34 @@ namespace MWRender::Vulkan
             mMeshes.erase(handle);
             cancelUpload(resource->mVertexUpload);
             cancelUpload(resource->mIndexUpload);
+        }
+
+        Render::InstanceHandle VulkanBackend::createInstances(std::span<const Render::MeshInstance> instances)
+        {
+            if (!mInfo.mInstancing)
+                throw std::runtime_error("This Vulkan device does not support hardware instancing");
+            if (instances.empty() || instances.size() > std::numeric_limits<std::uint32_t>::max())
+                throw std::invalid_argument("Vulkan instance set requires a nonempty 32-bit instance count");
+            auto set = std::make_shared<InstanceSet>();
+            set->mCount = static_cast<std::uint32_t>(instances.size());
+            set->mBuffer = allocateGeometry(instances.size_bytes(), 16);
+            auto staging = stage(std::as_bytes(instances));
+            Render::reserveFor(mPendingUploads, mPendingUploads.size() + 1);
+            const auto handle = mInstanceSets.insert(set);
+            set->mUpload = mPendingUploads.size();
+            Upload upload{};
+            upload.mStaging = std::move(staging);
+            upload.mSize = instances.size_bytes();
+            upload.mInstances = set;
+            mPendingUploads.push_back(std::move(upload));
+            return handle;
+        }
+
+        void VulkanBackend::releaseInstances(Render::InstanceHandle handle)
+        {
+            const auto resource = mInstanceSets.get(handle);
+            mInstanceSets.erase(handle);
+            cancelUpload(resource->mUpload);
         }
 
         void VulkanBackend::releaseTexture(Render::TextureHandle texture)
@@ -4463,7 +5074,11 @@ namespace MWRender::Vulkan
             else if (mOptions.mPresentMode == Render::PresentMode::Adaptive
                 && supports(VK_PRESENT_MODE_FIFO_RELAXED_KHR))
                 mode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
-            std::uint32_t imageCount = capabilities.minImageCount + 1;
+            // Frame generation presents two images per frame: one more image
+            // keeps its second acquire from failing (which drops the generated
+            // frame and restarts interpolation history).
+            mSwapchainForFrameGeneration = mWantFrameGenerationImages;
+            std::uint32_t imageCount = capabilities.minImageCount + (mSwapchainForFrameGeneration ? 2 : 1);
             if (capabilities.maxImageCount)
                 imageCount = std::min(imageCount, capabilities.maxImageCount);
             VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -4668,6 +5283,7 @@ namespace MWRender::Vulkan
             if (target && static_cast<Render::TargetFormat>(target - 1) == Render::TargetFormat::ShadowMap)
             {
                 warm(MaterialShader::Shadow, Render::BlendMode::Opaque);
+                warm(MaterialShader::ShadowSolid, Render::BlendMode::Opaque);
                 return;
             }
             if (target && !Render::targetHasDepth(static_cast<Render::TargetFormat>(target - 1)))
@@ -4687,6 +5303,12 @@ namespace MWRender::Vulkan
                 warm(MaterialShader::SolidSurface, blend);
             }
             warm(MaterialShader::Water, Render::BlendMode::Alpha);
+            if (mDepthPrepassEnabled && mGroupDraws && mOptions.mSortOpaqueDraws)
+            {
+                warm(MaterialShader::DepthOnly, Render::BlendMode::Opaque);
+                if (mOptions.mPbr && mOptions.mTerrainOccluders)
+                    warm(MaterialShader::DepthShell, Render::BlendMode::Opaque);
+            }
             for (const auto blend : { Render::BlendMode::Opaque, Render::BlendMode::Alpha })
             {
                 warm(MaterialShader::SurfaceShadowed, blend);
@@ -4731,6 +5353,20 @@ namespace MWRender::Vulkan
             }
         }
 
+        void VulkanBackend::ensureInstancedModule(bool pbr)
+        {
+            auto& module = mInstancedShaderModules[pbr ? 1 : 0];
+            if (module)
+                return;
+            const char* name = mBindless ? (pbr ? "pbr_bindless_instanced.vert.spv" : "basic_bindless_instanced.vert.spv")
+                                         : (pbr ? "pbr_instanced.vert.spv" : "basic_instanced.vert.spv");
+            const auto words = readShader(mOptions.mShaderPath / name);
+            auto info = vkInfo<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
+            info.codeSize = words.size() * sizeof(std::uint32_t);
+            info.pCode = words.data();
+            check(vkCreateShaderModule(mDevice, &info, nullptr, &module), "Create Vulkan shader module");
+        }
+
         VkRenderPass VulkanBackend::materialPass(std::size_t pipelineIndex) const
         {
             return pipelineIndex >= PipelinesPerTarget ? mTargetPasses[pipelineIndex / PipelinesPerTarget - 1].mClear
@@ -4744,6 +5380,8 @@ namespace MWRender::Vulkan
                 return;
             const auto material = static_cast<MaterialShader>((pipelineIndex % PipelinesPerTarget) / RasterKeys);
             ensureMaterialModules(isPbr(material));
+            if (isInstanced(material))
+                ensureInstancedModule(isPbr(material));
             keepResponsive();
             VkPipeline pipeline = VK_NULL_HANDLE;
             check(compileMaterialPipeline(pipelineIndex, materialPass(pipelineIndex), pipeline),
@@ -4756,21 +5394,26 @@ namespace MWRender::Vulkan
             std::size_t pipelineIndex, VkRenderPass renderPass, VkPipeline& result) const noexcept
         {
             const auto rasterKey = pipelineIndex % RasterKeys;
-            const auto material = static_cast<std::uint32_t>((pipelineIndex % PipelinesPerTarget) / RasterKeys);
+            const auto variant = static_cast<MaterialShader>((pipelineIndex % PipelinesPerTarget) / RasterKeys);
+            const bool instanced = isInstanced(variant);
+            const auto material = static_cast<std::uint32_t>(baseMaterial(variant));
             const auto targetGroup = pipelineIndex / PipelinesPerTarget;
-            const std::array<std::uint32_t, 3> constants{ material,
+            // 3: lighting extras compiled in (1 ambient occlusion, 2 wetness).
+            const std::array<std::uint32_t, 4> constants{ material,
                 targetGroup && hasNormals(static_cast<Render::TargetFormat>(targetGroup - 1)) ? VK_TRUE : VK_FALSE,
-                mFeatures.depthClamp };
-            const std::array<VkSpecializationMapEntry, 3> entries{ {
+                mFeatures.depthClamp, (mOptions.mAmbientOcclusion ? 1u : 0u) | (mOptions.mRainWetness ? 2u : 0u) };
+            const std::array<VkSpecializationMapEntry, 4> entries{ {
                 { 0, 0, sizeof(std::uint32_t) },
                 { 1, sizeof(std::uint32_t), sizeof(std::uint32_t) },
                 { 2, 2 * sizeof(std::uint32_t), sizeof(std::uint32_t) },
+                { 3, 3 * sizeof(std::uint32_t), sizeof(std::uint32_t) },
             } };
             const VkSpecializationInfo specialization{ static_cast<std::uint32_t>(entries.size()), entries.data(),
                 sizeof(constants), constants.data() };
-            const bool pbr = isPbr(static_cast<MaterialShader>(material));
+            const bool pbr = isPbr(variant);
             const auto& modules = pbr ? mPbrShaderModules : mShaderModules;
-            if (!modules[0] || !modules[1] || !renderPass)
+            const auto vertexModule = instanced ? mInstancedShaderModules[pbr ? 1 : 0] : modules[0];
+            if (!vertexModule || !modules[1] || !renderPass)
                 return VK_ERROR_INITIALIZATION_FAILED;
             std::array<VkPipelineShaderStageCreateInfo, 2> shaders{};
             for (std::size_t i = 0; i < modules.size(); ++i)
@@ -4778,24 +5421,42 @@ namespace MWRender::Vulkan
                 shaders[i]
                     = vkInfo<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
                 shaders[i].stage = i == 0 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
-                shaders[i].module = modules[i];
+                shaders[i].module = i == 0 ? vertexModule : modules[i];
                 shaders[i].pName = "main";
                 shaders[i].pSpecializationInfo = &specialization;
             }
-            const VkVertexInputBindingDescription binding{ 0, sizeof(Render::Vertex), VK_VERTEX_INPUT_RATE_VERTEX };
-            const std::array<VkVertexInputAttributeDescription, 6> attributes{ {
+            // Instanced surfaces add per-instance placements (binding 1) and
+            // the draw's own record (binding 2): an instance-rate stream with
+            // zero stride yields the same record for every instance.
+            const std::array<VkVertexInputBindingDescription, 3> bindings{ {
+                { 0, sizeof(Render::Vertex), VK_VERTEX_INPUT_RATE_VERTEX },
+                { 1, sizeof(Render::MeshInstance), VK_VERTEX_INPUT_RATE_INSTANCE },
+                { 2, 0, VK_VERTEX_INPUT_RATE_INSTANCE },
+            } };
+            constexpr std::uint32_t row = 4 * sizeof(float);
+            const std::array<VkVertexInputAttributeDescription, 16> attributes{ {
                 { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Render::Vertex, mPosition) },
                 { 1, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Render::Vertex, mUV) },
                 { 2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(Render::Vertex, mColor) },
                 { 3, 0, VK_FORMAT_R32_SFLOAT, offsetof(Render::Vertex, mAlpha) },
                 { 4, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Render::Vertex, mMaskUV) },
                 { 5, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Render::Vertex, mNormal) },
+                { 6, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0 },
+                { 7, 1, VK_FORMAT_R32G32B32A32_SFLOAT, row },
+                { 8, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 2 * row },
+                { 9, 2, VK_FORMAT_R32G32B32A32_UINT, offsetof(InstancedDrawRecord, mDraw) },
+                { 10, 2, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstancedDrawRecord, mWorldFromModel) },
+                { 11, 2, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstancedDrawRecord, mWorldFromModel) + row },
+                { 12, 2, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstancedDrawRecord, mWorldFromModel) + 2 * row },
+                { 13, 2, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstancedDrawRecord, mModelX) },
+                { 14, 2, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstancedDrawRecord, mModelY) },
+                { 15, 2, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(InstancedDrawRecord, mPlayer) },
             } };
             auto vertex = vkInfo<VkPipelineVertexInputStateCreateInfo>(
                 VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
-            vertex.vertexBindingDescriptionCount = 1;
-            vertex.pVertexBindingDescriptions = &binding;
-            vertex.vertexAttributeDescriptionCount = static_cast<std::uint32_t>(attributes.size());
+            vertex.vertexBindingDescriptionCount = instanced ? 3 : 1;
+            vertex.pVertexBindingDescriptions = bindings.data();
+            vertex.vertexAttributeDescriptionCount = instanced ? 16 : 6;
             vertex.pVertexAttributeDescriptions = attributes.data();
             auto assembly = vkInfo<VkPipelineInputAssemblyStateCreateInfo>(
                 VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO);
@@ -4810,7 +5471,10 @@ namespace MWRender::Vulkan
             raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
             raster.lineWidth = 1;
             raster.depthClampEnable = material == static_cast<unsigned>(MaterialShader::Shadow) && mFeatures.depthClamp;
-            raster.depthBiasEnable = material == static_cast<unsigned>(MaterialShader::Shadow);
+            // Depth pre-pass: the vertex stage alone, no colour writes, and a
+            // bias (set while recording) away from the viewer.
+            const bool depthOnly = variant == MaterialShader::DepthOnly || variant == MaterialShader::DepthShell;
+            raster.depthBiasEnable = material == static_cast<unsigned>(MaterialShader::Shadow) || depthOnly;
             auto samples = vkInfo<VkPipelineMultisampleStateCreateInfo>(
                 VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
             samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
@@ -4839,7 +5503,9 @@ namespace MWRender::Vulkan
             dynamic.dynamicStateCount = mDynamicRaster ? static_cast<std::uint32_t>(dynamicStates.size()) : 3;
             dynamic.pDynamicStates = dynamicStates.data();
             auto pipeline = vkInfo<VkGraphicsPipelineCreateInfo>(VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO);
-            pipeline.stageCount = static_cast<std::uint32_t>(shaders.size());
+            pipeline.stageCount = depthOnly || variant == MaterialShader::ShadowSolid
+                ? 1
+                : static_cast<std::uint32_t>(shaders.size());
             pipeline.pStages = shaders.data();
             pipeline.pVertexInputState = &vertex;
             pipeline.pInputAssemblyState = &assembly;
@@ -4870,7 +5536,7 @@ namespace MWRender::Vulkan
                 VK_COMPARE_OP_LESS_OR_EQUAL, VK_COMPARE_OP_EQUAL, VK_COMPARE_OP_NOT_EQUAL,
                 VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_GREATER };
             depth.depthCompareOp = comparisons[rasterKey / CompareStride];
-            if (material == static_cast<unsigned>(MaterialShader::Shadow))
+            if (material == static_cast<unsigned>(MaterialShader::Shadow) || depthOnly)
                 blend.colorWriteMask = 0;
             blend.blendEnable = mode != 0;
             blend.srcColorBlendFactor = mode == static_cast<std::size_t>(Render::BlendMode::PremultipliedAlpha)
@@ -4922,7 +5588,8 @@ namespace MWRender::Vulkan
                 for (const std::size_t cull : { 0, 2 })
                     for (const std::size_t depth : { 0, 1, 2 })
                     {
-                        const bool wanted = shader == MaterialShader::Shadow ? depth == 2
+                        const bool wanted
+                            = shader == MaterialShader::Shadow || shader == MaterialShader::ShadowSolid ? depth == 2
                             : shader == MaterialShader::Overlay              ? depth == 0
                             : shader == MaterialShader::Sky                  ? depth != 2
                             : opaque                                         ? depth == 2
@@ -4961,6 +5628,7 @@ namespace MWRender::Vulkan
                 {
                     // Every shadow-view draw is an opaque caster.
                     add(target, MaterialShader::Shadow, BlendMode::Opaque);
+                    add(target, MaterialShader::ShadowSolid, BlendMode::Opaque);
                     continue;
                 }
                 if (target && !Render::targetHasDepth(format))
@@ -4977,11 +5645,29 @@ namespace MWRender::Vulkan
                     for (const auto blend : allBlends)
                         add(target, shader, blend);
                 add(target, MaterialShader::Water, BlendMode::Alpha);
+                // The scene's depth pre-pass, in whichever of these targets hosts it.
+                if (mDynamicRaster && mDepthPrepassEnabled && mGroupDraws && mOptions.mSortOpaqueDraws)
+                {
+                    add(target, MaterialShader::DepthOnly, BlendMode::Opaque);
+                    if (mOptions.mPbr && mOptions.mTerrainOccluders)
+                        add(target, MaterialShader::DepthShell, BlendMode::Opaque);
+                }
                 if (mOptions.mPbr)
                     for (const auto shader : { MaterialShader::PbrSurface, MaterialShader::PbrSolidSurface,
                              MaterialShader::PbrSurfaceShadowed, MaterialShader::PbrSolidSurfaceShadowed })
                         for (const auto blend : pbrBlends)
                             add(target, shader, blend);
+                // Groundcover: opaque, alpha-tested instanced surfaces.
+                if (request.mGroundcover && mInfo.mInstancing)
+                {
+                    add(target, MaterialShader::InstancedSurface, BlendMode::Opaque);
+                    add(target, MaterialShader::InstancedSurfaceShadowed, BlendMode::Opaque);
+                    if (mOptions.mPbr)
+                    {
+                        add(target, MaterialShader::PbrInstancedSurface, BlendMode::Opaque);
+                        add(target, MaterialShader::PbrInstancedSurfaceShadowed, BlendMode::Opaque);
+                    }
+                }
                 // Overlay (interface) draws are window-only.
                 if (!target)
                     for (const auto blend : allBlends)
@@ -5079,6 +5765,12 @@ namespace MWRender::Vulkan
             ensureMaterialModules(false);
             if (mOptions.mPbr)
                 ensureMaterialModules(true);
+            if (request.mGroundcover && mInfo.mInstancing)
+            {
+                ensureInstancedModule(false);
+                if (mOptions.mPbr)
+                    ensureInstancedModule(true);
+            }
 
             auto jobs = std::make_shared<PrecompileJobs>();
             const auto list = precompileList(request);
@@ -5266,7 +5958,10 @@ namespace MWRender::Vulkan
             // Everything bound or pushed once per group must match. A depth
             // clear, the first water draw (depth snapshot, set 3 change) and the
             // first terrain-blended draw (terrain snapshot) start a new group.
-            return next.mPipeline == first.mPipeline && next.mRasterKey == first.mRasterKey
+            // A hardware-instanced draw is always a command of its own: its
+            // instance count and vertex streams belong to that draw alone.
+            return !first.mInstanceCount && !next.mInstanceCount && next.mPipeline == first.mPipeline
+                && next.mRasterKey == first.mRasterKey
                 && next.mDepthBias == first.mDepthBias && next.mFog == first.mFog
                 && next.mDataDescriptor == first.mDataDescriptor && next.mPbrDescriptor == first.mPbrDescriptor
                 && next.mTerrainBlend == first.mTerrainBlend && next.mWater == first.mWater
@@ -5287,6 +5982,7 @@ namespace MWRender::Vulkan
 
         void VulkanBackend::sortOpaqueRuns(std::span<std::uint32_t> order, bool depthAttachment)
         {
+            mOpaqueRuns.clear();
             // Without depth testing, draw order decides visibility.
             if (!depthAttachment)
                 return;
@@ -5306,6 +6002,10 @@ namespace MWRender::Vulkan
                     && material != MaterialShader::Sky && material != MaterialShader::Distortion
                     && material != MaterialShader::Overlay && material != MaterialShader::PbrBake;
             };
+            const auto mix = [](std::uint64_t hash, std::uint64_t value) {
+                hash ^= value + 0x9e3779b97f4a7c15ull + (hash << 6) + (hash >> 2);
+                return hash;
+            };
             for (std::size_t begin = 0; begin < order.size();)
             {
                 const auto& head = mPrepared[order[begin]];
@@ -5320,34 +6020,116 @@ namespace MWRender::Vulkan
                 while (end < order.size() && reorderable(mPrepared[order[end]])
                     && mPrepared[order[end]].mTerrainBlend == head.mTerrainBlend)
                     ++end;
+                mOpaqueRuns.push_back(
+                    { static_cast<std::uint32_t>(begin), static_cast<std::uint32_t>(end), head.mTerrainBlend });
                 if (end - begin > 2)
                 {
-                    // Sort by the group key; the original position breaks ties,
-                    // keeping each group's draws (and instance runs) in order.
-                    mSortKeys.clear();
+                    // Draws that groupCompatible would merge form a group. It
+                    // is an equivalence on a run (no member clears depth), so
+                    // dense group numbers replace wide state keys: the sort
+                    // can never disagree with merging. Instanced draws merge
+                    // with nothing; each is a group of its own.
+                    const std::size_t count = end - begin;
+                    mSortRecords.clear();
+                    mSortGroups.clear();
+                    mSortTable.assign(std::bit_ceil(count * 2), 0u);
+                    const std::size_t mask = mSortTable.size() - 1;
+                    std::uint32_t last = ~std::uint32_t{ 0 };
                     for (std::size_t i = begin; i < end; ++i)
                     {
-                        const auto& draw = mPrepared[order[i]];
-                        std::array<std::uint64_t, 21> key{ draw.mPipeline, draw.mRasterKey,
-                            handleBits(draw.mDataDescriptor), handleBits(draw.mPbrDescriptor),
-                            handleBits(draw.mVertexBuffer), draw.mVertexBinding, handleBits(draw.mIndexBuffer),
-                            draw.mIndexBinding, static_cast<std::uint64_t>(draw.mIndexType),
-                            std::bit_cast<std::uint32_t>(draw.mDepthBias[0]),
-                            std::bit_cast<std::uint32_t>(draw.mDepthBias[1]) };
-                        for (std::size_t fog = 0; fog < draw.mFog.size(); ++fog)
-                            key[11 + fog] = std::bit_cast<std::uint32_t>(draw.mFog[fog]);
-                        if (!mBindless)
+                        const auto index = order[i];
+                        const auto& draw = mPrepared[index];
+                        std::uint32_t group = last;
+                        if (draw.mInstanceCount)
                         {
-                            key[19] = handleBits(draw.mTexture);
-                            key[20] = handleBits(draw.mMask);
+                            group = static_cast<std::uint32_t>(mSortGroups.size());
+                            mSortGroups.push_back({ index, draw.mSortDepth });
                         }
-                        mSortKeys.emplace_back(key, order[i]);
+                        // Consecutive draws usually share a group.
+                        else if (last == ~std::uint32_t{ 0 }
+                            || !groupCompatible(mPrepared[mSortGroups[last].mRepresentative], draw))
+                        {
+                            std::uint64_t hash = mix(draw.mPipeline, draw.mRasterKey);
+                            hash = mix(hash, handleBits(draw.mDataDescriptor));
+                            hash = mix(hash, handleBits(draw.mPbrDescriptor));
+                            hash = mix(hash, handleBits(draw.mVertexBuffer));
+                            hash = mix(hash, handleBits(draw.mIndexBuffer));
+                            if (!mBindless)
+                                hash = mix(hash, handleBits(draw.mTexture));
+                            hash ^= hash >> 29;
+                            hash *= 0xbf58476d1ce4e5b9ull;
+                            hash ^= hash >> 32;
+                            std::size_t slot = hash & mask;
+                            for (;; slot = (slot + 1) & mask)
+                            {
+                                if (!mSortTable[slot])
+                                {
+                                    group = static_cast<std::uint32_t>(mSortGroups.size());
+                                    mSortGroups.push_back({ index, draw.mSortDepth });
+                                    mSortTable[slot] = group + 1;
+                                    break;
+                                }
+                                const auto candidate = mSortTable[slot] - 1;
+                                if (groupCompatible(mPrepared[mSortGroups[candidate].mRepresentative], draw))
+                                {
+                                    group = candidate;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!draw.mInstanceCount)
+                            last = group;
+                        auto& entry = mSortGroups[group];
+                        entry.mNearest = std::min(entry.mNearest, draw.mSortDepth);
+                        mSortRecords.push_back({ draw.mSortDepth, index, group });
                     }
-                    std::sort(mSortKeys.begin(), mSortKeys.end());
+                    // Groups nearest first, and each group's draws front to
+                    // back: hidden fragments then fail the depth test instead
+                    // of being shaded. First appearance breaks ties.
+                    mSortRank.resize(mSortGroups.size());
+                    std::iota(mSortRank.begin(), mSortRank.end(), 0u);
+                    std::sort(mSortRank.begin(), mSortRank.end(), [&](std::uint32_t left, std::uint32_t right) {
+                        const auto& a = mSortGroups[left];
+                        const auto& b = mSortGroups[right];
+                        return a.mNearest != b.mNearest ? a.mNearest < b.mNearest
+                                                        : a.mRepresentative < b.mRepresentative;
+                    });
+                    // mNearest is done with: reuse it as the group's rank.
+                    for (std::uint32_t rank = 0; rank < mSortRank.size(); ++rank)
+                        mSortGroups[mSortRank[rank]].mNearest = rank;
+                    for (auto& record : mSortRecords)
+                        record.mKey |= std::uint64_t{ mSortGroups[record.mGroup].mNearest } << 32;
+                    std::sort(mSortRecords.begin(), mSortRecords.end(),
+                        [](const SortRecord& left, const SortRecord& right) {
+                            return left.mKey != right.mKey ? left.mKey < right.mKey : left.mIndex < right.mIndex;
+                        });
                     for (std::size_t i = begin; i < end; ++i)
-                        order[i] = mSortKeys[i - begin].second;
+                        order[i] = mSortRecords[i - begin].mIndex;
                 }
                 begin = end;
+            }
+        }
+
+        // Depth pre-pass groups of the pass whose order was just sorted: each
+        // covers adjacent reorderable runs and is drawn depth-only before its
+        // first member is shaded. A run that starts terrain blending starts a
+        // new group: the terrain snapshot taken before its first draw must not
+        // contain depth of the statics that blend into it.
+        void VulkanBackend::groupPrepasses(std::span<const std::uint32_t> order)
+        {
+            mPrepassGroups.clear();
+            for (std::size_t run = 0; run < mOpaqueRuns.size();)
+            {
+                const auto begin = mOpaqueRuns[run].mBegin;
+                auto end = mOpaqueRuns[run].mEnd;
+                ++run;
+                while (run < mOpaqueRuns.size() && mOpaqueRuns[run].mBegin == end && !mOpaqueRuns[run].mTerrainBlend)
+                    end = mOpaqueRuns[run++].mEnd;
+                std::size_t members = 0;
+                for (auto position = begin; position < end && members < PrepassMinimumDraws; ++position)
+                    members += mPrepared[order[position]].mPrepass;
+                if (members >= PrepassMinimumDraws)
+                    mPrepassGroups.emplace_back(begin, end);
             }
         }
 
@@ -5415,6 +6197,16 @@ namespace MWRender::Vulkan
                         frame.mResources.push_back(upload.mMesh);
                         upload.mMesh->mLastSubmission = mSubmission;
                     }
+                    copiedBuffers = true;
+                }
+                else if (upload.mInstances)
+                {
+                    upload.mInstances->mUpload.reset();
+                    const auto& destination = upload.mInstances->mBuffer->mRange;
+                    retainGeometry(frame, upload.mInstances->mBuffer);
+                    const VkBufferCopy copy{ upload.mStaging.mOffset, destination.offset(), upload.mSize };
+                    vkCmdCopyBuffer(
+                        frame.mCommands, upload.mStaging.mPage->mBuffer, destination.page().mBuffer, 1, &copy);
                     copiedBuffers = true;
                 }
                 else
@@ -5589,8 +6381,41 @@ namespace MWRender::Vulkan
             }
         }
 
+        namespace
+        {
+            // Lit PBR draws convert up to seven colours each from sRGB (three
+            // powf per colour); most are frame-wide (sun) or shared by many
+            // draws. A small direct-mapped memo of exact inputs gives
+            // bit-identical results without repeating the powf calls.
+            struct SrgbMemo
+            {
+                struct Entry
+                {
+                    std::array<float, 4> mInput{};
+                    std::array<float, 4> mOutput{};
+                    bool mValid = false;
+                };
+                std::array<Entry, 64> mEntries{};
+                std::array<float, 4> operator()(const std::array<float, 4>& color)
+                {
+                    std::array<std::uint32_t, 4> bits;
+                    std::memcpy(bits.data(), color.data(), sizeof(bits));
+                    std::uint32_t hash = bits[0] * 0x9e3779b1u ^ bits[1] * 0x85ebca77u ^ bits[2] * 0xc2b2ae3du;
+                    auto& entry = mEntries[(hash ^ (hash >> 15)) & 63];
+                    if (!entry.mValid || std::memcmp(entry.mInput.data(), color.data(), sizeof(bits)) != 0)
+                    {
+                        entry.mInput = color;
+                        entry.mOutput = Render::linearRgbFromSrgb(color);
+                        entry.mValid = true;
+                    }
+                    return entry.mOutput;
+                }
+            };
+        }
+
         bool VulkanBackend::renderFrame(std::span<const Render::Pass> passes)
         {
+            SrgbMemo srgbMemo;
             mFrameDraws.clear();
             mShadowDescriptors.beginFrame();
             mFramePbrDescriptors.beginFrame();
@@ -5616,7 +6441,12 @@ namespace MWRender::Vulkan
                 mPreparedPasses.back().mOverwrite = pass.mOverwrite;
                 mPreparedPasses.back().mReversedDepth = pass.mReversedDepth;
                 mPreparedPasses.back().mTerrainSnapshot = pass.mTerrainSnapshot && !pass.mEffect;
+                // The pre-pass draws through the dynamic raster state of one
+                // pipeline, and follows the opaque sort's runs.
+                mPreparedPasses.back().mDepthPrepass = pass.mDepthPrepass && !pass.mEffect && mDepthPrepassEnabled
+                    && mDynamicRaster && mGroupDraws && mOptions.mSortOpaqueDraws && (!target || target->mDepth);
                 mPreparedPasses.back().mOcclusionTag = pass.mEffect ? 0 : pass.mOcclusionTag;
+                mPreparedPasses.back().mCategoryTimings = pass.mCategoryTimings && !pass.mEffect && mDiagnostics;
                 if (pass.mOverwrite && (!pass.mEffect || pass.mEffectBlend.mEnabled || (target && target->mDepth)))
                     throw std::invalid_argument("Only color-only fullscreen effects can overwrite a target");
                 Render::reserveFor(mFrameDraws, mFrameDraws.size() + pass.mDraws.size());
@@ -5676,7 +6506,7 @@ namespace MWRender::Vulkan
                 if (!createSwapchain())
                     return false;
 
-            const auto reusable = vkWaitForFences(mDevice, 1, &frame.mFence, VK_TRUE, 2'000'000);
+            const auto reusable = vkWaitForFences(mDevice, 1, &frame.mFence, VK_TRUE, PreparedFrameWaitNs);
             if (reusable == VK_TIMEOUT)
                 return false;
             check(reusable, "Wait for reusable frame");
@@ -5719,7 +6549,7 @@ namespace MWRender::Vulkan
             {
                 auto queries = vkInfo<VkQueryPoolCreateInfo>(VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO);
                 queries.queryType = VK_QUERY_TYPE_TIMESTAMP;
-                queries.queryCount = 512;
+                queries.queryCount = TimingQueries;
                 check(vkCreateQueryPool(mDevice, &queries, nullptr, &frame.mQueries), "Create GPU timing queries");
             }
             for (auto& fence : mImageFences)
@@ -5749,7 +6579,7 @@ namespace MWRender::Vulkan
                 }
             }
             Render::reserveFor(mPrepared, draws.size());
-            Render::reserveFor(frame.mResources, draws.size() * 5 + mPendingUploads.size() * 3 + passes.size() * 4);
+            Render::reserveFor(frame.mResources, draws.size() * 6 + mPendingUploads.size() * 3 + passes.size() * 4);
             ++mSubmission;
             if (mBindless)
                 mBindless->mSubmission = mSubmission;
@@ -5764,6 +6594,8 @@ namespace MWRender::Vulkan
                 auto& pass = mPreparedPasses[i];
                 pass.mLabel = passes[i].mLabel;
                 pass.mEnvironment = passes[i].mEnvironment;
+                pass.mAmbientOcclusion
+                    = passes[i].mEffect || !mOptions.mAmbientOcclusion ? nullptr : passes[i].mAmbientOcclusion;
                 auto& samples = mPassSamples[i];
                 samples.clear();
                 if (pass.mTarget)
@@ -5835,6 +6667,10 @@ namespace MWRender::Vulkan
             }
             std::size_t drawPass = 0;
             std::size_t drawNumber = 0;
+            // Hardware-instanced draws, each with one InstancedDrawRecord.
+            std::uint32_t instancedDraws = 0;
+            // Draws repeated in a depth pre-pass (one extra command each).
+            std::size_t prepassDraws = 0;
             for (const auto* source : draws)
             {
                 const auto& draw = *source;
@@ -5858,8 +6694,12 @@ namespace MWRender::Vulkan
                     + (draw.mFlipWinding ? 1 : 0)
                     + (draw.mDepthTest ? draw.mDepthWrite ? DepthStride * 2 : DepthStride : 0)
                     + CompareStride * static_cast<std::size_t>(comparison);
-                auto material = draw.mShadowCasting ? MaterialShader::Shadow
-                    : draw.mDistortion              ? MaterialShader::Distortion
+                auto material = draw.mShadowCasting
+                    ? (!mOptions.mSolidShadowCasters || draw.mShadowAlphaTest || draw.mClip
+                                || draw.mAlphaCompare != Render::AlphaCompare::Always
+                            ? MaterialShader::Shadow
+                            : MaterialShader::ShadowSolid)
+                    : draw.mDistortion ? MaterialShader::Distortion
                     : draw.mSky                     ? MaterialShader::Sky
                     : draw.mWater                   ? MaterialShader::Water
                     : !offscreen && !draw.mLighting && !draw.mDepthTest && !draw.mDepthWrite && !draw.mClip
@@ -5882,6 +6722,20 @@ namespace MWRender::Vulkan
                     material = MaterialShader::SurfaceShadowed;
                 else if (draw.mShadows && material == MaterialShader::SolidSurface)
                     material = MaterialShader::SolidSurfaceShadowed;
+                const std::shared_ptr<InstanceSet>* instanceSet = nullptr;
+                if (draw.mInstances)
+                {
+                    instanceSet
+                        = &mInstanceSets.get(draw.mInstances, "Invalid or expired Vulkan draw instance handle");
+                    if (!mInfo.mInstancing || draw.mShadowCasting || draw.mSky || draw.mWater || draw.mDistortion
+                        || draw.mPbrBake != Render::Draw::PbrBake::None || material == MaterialShader::Overlay)
+                        throw std::invalid_argument("Hardware-instanced Vulkan draws must be ordinary surfaces");
+                    material = isPbr(material)
+                        ? (draw.mShadows ? MaterialShader::PbrInstancedSurfaceShadowed
+                                         : MaterialShader::PbrInstancedSurface)
+                        : (draw.mShadows ? MaterialShader::InstancedSurfaceShadowed
+                                         : MaterialShader::InstancedSurface);
+                }
                 const std::size_t pipeline
                     = (offscreen ? PipelinesPerTarget * (static_cast<std::size_t>(destination->mTargetFormat) + 1) : 0)
                     + RasterKeys * static_cast<std::size_t>(material)
@@ -5921,6 +6775,52 @@ namespace MWRender::Vulkan
                     draw.mWater });
                 mPrepared.back().mReversedDepth = reversedDepth;
                 mPrepared.back().mDepthBias = { draw.mDepthBiasConstant, draw.mDepthBiasSlope };
+                if (mPreparedPasses[drawPass].mCategoryTimings)
+                    mPrepared.back().mTimingCategory = material == MaterialShader::Water ? TimingCategory::Water
+                        : material == MaterialShader::Sky                               ? TimingCategory::Sky
+                        : material == MaterialShader::Distortion                        ? TimingCategory::Distortion
+                        : draw.mInstances                                               ? TimingCategory::Groundcover
+                        : draw.mCategory == Render::DrawCategory::Particles             ? TimingCategory::Particles
+                        : draw.mBlend != Render::BlendMode::Opaque && !draw.mTerrainLayer ? TimingCategory::Transparent
+                        : draw.mCategory == Render::DrawCategory::Terrain               ? TimingCategory::Terrain
+                        : !isSolidSurface(material)                                     ? TimingCategory::AlphaTested
+                        : draw.mCategory == Render::DrawCategory::Static                ? TimingCategory::Statics
+                        : draw.mCategory == Render::DrawCategory::Object                ? TimingCategory::Objects
+                        : draw.mCategory == Render::DrawCategory::Actor                 ? TimingCategory::Actors
+                                                                                        : TimingCategory::Other;
+                // Element 14 is the view-space Z of the model origin (the view
+                // looks down -Z; shadow passes carry the light's view).
+                mPrepared.back().mSortDepth = sortableDepth(-draw.mViewFromModel[14]);
+                // Depth pre-pass members: solid surfaces only. Their fragment
+                // shaders never discard (no alpha test, no clip plane) and
+                // their vertex stage leaves the projected depth alone.
+                if (mPreparedPasses[drawPass].mDepthPrepass && isSolidSurface(material)
+                    && draw.mBlend == Render::BlendMode::Opaque && draw.mDepthTest && draw.mDepthWrite
+                    && !draw.mClearDepthBefore && !draw.mInstances
+                    && (comparison == Render::AlphaCompare::Less || comparison == Render::AlphaCompare::LessEqual
+                        || comparison == Render::AlphaCompare::Greater
+                        || comparison == Render::AlphaCompare::GreaterEqual))
+                {
+                    auto& prepared = mPrepared.back();
+                    prepared.mPrepass = true;
+                    prepared.mPrepassPipeline
+                        = (offscreen ? PipelinesPerTarget * (static_cast<std::size_t>(destination->mTargetFormat) + 1)
+                                     : 0)
+                        + RasterKeys * static_cast<std::size_t>(MaterialShader::DepthOnly)
+                        + Render::bakedRasterKey(rasterKey, mDynamicRaster);
+                    if (!mPipelines[prepared.mPrepassPipeline])
+                        createPipeline(prepared.mPrepassPipeline);
+                    ++prepassDraws;
+                    if (mPreparedPasses[drawPass].mTerrainSnapshot && mOptions.mPbr && mOptions.mTerrainOccluders)
+                    {
+                        prepared.mShellPipeline = prepared.mPrepassPipeline
+                            + RasterKeys * (static_cast<std::size_t>(MaterialShader::DepthShell)
+                                               - static_cast<std::size_t>(MaterialShader::DepthOnly));
+                        if (!mPipelines[prepared.mShellPipeline])
+                            createPipeline(prepared.mShellPipeline);
+                        ++prepassDraws;
+                    }
+                }
                 {
                     // Whole-vertex/index offsets into the shared geometry pages:
                     // draws from the same pages keep their bindings and can merge.
@@ -5939,12 +6839,22 @@ namespace MWRender::Vulkan
                     prepared.mFirstIndex = indexFits ? static_cast<std::uint32_t>(indexNumber) : 0;
                     prepared.mIndexType = mesh->mIndexType;
                     prepared.mTextureSlots = { texture->mBindlessSlot, mask->mBindlessSlot };
+                    if (instanceSet)
+                    {
+                        const auto& placements = (*instanceSet)->mBuffer;
+                        retainGeometry(frame, placements);
+                        prepared.mInstanceBuffer = placements->mRange.page().mBuffer;
+                        prepared.mInstanceBinding = placements->mRange.offset();
+                        prepared.mInstanceCount = (*instanceSet)->mCount;
+                        prepared.mInstancedRecord = instancedDraws++;
+                    }
                 }
                 // Blending reads PBR instance flags; it never applies to the terrain itself.
                 mPrepared.back().mTerrainBlend = draw.mTerrainBlend && isPbr(material) && !draw.mTerrainLayer
                     && mPreparedPasses[drawPass].mTerrainSnapshot && material != MaterialShader::PbrBake;
                 mPrepared.back().mClusteredLights = mPreparedPasses[drawPass].mClusteredLights && draw.mLighting
-                    && !draw.mSky && !draw.mWater && !draw.mDistortion && !draw.mShadowCasting;
+                    && draw.mClusteredLights && !draw.mSky && !draw.mWater && !draw.mDistortion
+                    && !draw.mShadowCasting;
                 if (isPbr(material))
                 {
                     auto& prepared = mPrepared.back();
@@ -5973,6 +6883,10 @@ namespace MWRender::Vulkan
                     flags |= (std::uint32_t{ draw.mPbrAlternateUV } & 15u) << 19;
                     if (draw.mParallax)
                         flags |= PbrFlagParallax;
+                    // Colour and alpha are both weighted by source alpha.
+                    if (draw.mBlend == Render::BlendMode::Alpha || draw.mBlend == Render::BlendMode::Additive
+                        || draw.mBlend == Render::BlendMode::WeightedReplace)
+                        flags |= PbrFlagSkipTransparent;
                     prepared.mPbrFlags = flags;
                 }
             }
@@ -5990,12 +6904,21 @@ namespace MWRender::Vulkan
                 frame.mInstances = std::move(instances);
                 frame.mInstanceCapacity = capacity;
             }
-            if (mGroupDraws && mMultiDrawIndirect && draws.size() > frame.mIndirectCapacity)
+            if (instancedDraws > frame.mInstancedDrawCapacity)
             {
-                // Every logical draw is covered by exactly one command, so the
-                // logical draw count bounds this frame's indirect commands.
-                const auto capacity
-                    = std::max(draws.size(), std::max(std::size_t{ 256 }, frame.mIndirectCapacity * 2));
+                const auto capacity = std::max<std::size_t>(
+                    instancedDraws, std::max(std::size_t{ 64 }, frame.mInstancedDrawCapacity * 2));
+                frame.mInstancedDraws = createBuffer(capacity * sizeof(InstancedDrawRecord),
+                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, MemoryKind::Upload);
+                frame.mInstancedDrawCapacity = capacity;
+            }
+            if (mGroupDraws && mMultiDrawIndirect && draws.size() + prepassDraws > frame.mIndirectCapacity)
+            {
+                // Every logical draw is covered by exactly one command, and
+                // every depth pre-pass member by one more: together they bound
+                // this frame's indirect commands.
+                const auto capacity = std::max(
+                    draws.size() + prepassDraws, std::max(std::size_t{ 256 }, frame.mIndirectCapacity * 2));
                 frame.mIndirect = createBuffer(capacity * sizeof(VkDrawIndexedIndirectCommand),
                     VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, MemoryKind::Upload);
                 frame.mIndirectCapacity = capacity;
@@ -6091,9 +7014,63 @@ namespace MWRender::Vulkan
             prepareTerrainSnapshot(frame);
             for (std::size_t i = 0; i < draws.size(); ++i)
                 mPrepared[i].mDataDescriptor = dataDescriptor(frame, draws[i]->mShadows.get());
+            // Instance records are written straight into the mapped upload
+            // buffer (never read back: it may be write-combined memory).
+            static_assert(alignof(InstanceData) <= 16);
+            auto* const instanceRecords = draws.empty()
+                ? nullptr
+                : reinterpret_cast<InstanceData*>(frame.mInstanceUpload->mMemory.mapped());
             for (std::size_t i = 0; i < draws.size(); ++i)
             {
                 const auto& draw = *draws[i];
+                const auto& prepared = mPrepared[i];
+                auto& instance = instanceRecords[i];
+                const bool linear = draw.mLighting && prepared.mPbr;
+                const auto toLinear = [&](const std::array<float, 4>& color) { return srgbMemo(color); };
+                instance.mClipFromModel = draw.mClipFromModel;
+                instance.mTint = linear ? toLinear(draw.mTint) : draw.mTint;
+                instance.mParameters = { draw.mAlphaCutoff, static_cast<float>(draw.mAlphaCompare),
+                    draw.mDistortion ? draw.mDistortionStrength : draw.mOpacity,
+                    draw.mDistortion        ? 3.f
+                        : draw.mSky         ? (draw.mSkyPass >= 0 ? 4.f + draw.mSkyPass : 11.f)
+                        // Water: +.25 planar reflection, +.5 screen-space reflection.
+                        : draw.mWater ? 2.f + (draw.mReflection ? .25f : 0.f)
+                            + (draw.mScreenSpaceReflection ? .5f : 0.f)
+                        : draw.mMaskTexture ? 1.f
+                                            : 0.f };
+                const auto& uvTransform = draw.mUVTransform;
+                instance.mUVRow0 = { uvTransform[0], uvTransform[1], uvTransform[2], draw.mRoughness };
+                instance.mUVRow1 = { uvTransform[3], uvTransform[4], uvTransform[5], draw.mMetalness };
+                instance.mDiffuse = linear ? toLinear(draw.mDiffuse) : draw.mDiffuse;
+                instance.mLighting = { mDrawLightOffsets[i],
+                    draw.mLighting && !draw.mSky && !draw.mWater && !draw.mDistortion && draw.mLights
+                            && !prepared.mClusteredLights
+                        ? static_cast<std::uint32_t>(draw.mLights->mPoints.size())
+                        : 0,
+                    (draw.mLighting && !draw.mWater && !draw.mSky ? 1u : 0u) | (draw.mClassicFalloff ? 2u : 0u)
+                        | (draw.mClip ? 4u : 0u) | (prepared.mReversedDepth ? 8u : 0u)
+                        | (draw.mShadowAlphaTest ? 16u : 0u) | prepared.mPbrFlags
+                        | (prepared.mPbr && prepared.mInstanceCount && draw.mGroundcover ? PbrFlagFoliage : 0u)
+                        | (prepared.mTerrainBlend ? PbrFlagTerrainBlend : 0u)
+                        | (prepared.mClusteredLights ? ClusteredLightsFlag : 0u),
+                    draw.mUseVertexColor ? draw.mVertexColorMode : 0u };
+                instance.mTextureSlots = { prepared.mTextureSlots[0], prepared.mTextureSlots[1], 0u, 0u };
+                if (const auto shader
+                    = static_cast<MaterialShader>((prepared.mPipeline % PipelinesPerTarget) / RasterKeys);
+                    shader == MaterialShader::Shadow || shader == MaterialShader::ShadowSolid)
+                {
+                    // Shadow casters (most draws of a frame with several
+                    // cascades and point lights): the shadow material reads the
+                    // fields above (clip matrix, alpha inputs, flags, texture
+                    // slots) and the clip-plane inputs when clipping. The other
+                    // half of the record stays unwritten; nothing reads it.
+                    if (draw.mClip)
+                    {
+                        instance.mViewFromModel = draw.mViewFromModel;
+                        instance.mClipPlane = draw.mClipPlane;
+                    }
+                    continue;
+                }
                 auto ambient = draw.mAmbient;
                 auto emission = draw.mEmission;
                 if (!draw.mSky)
@@ -6107,49 +7084,66 @@ namespace MWRender::Vulkan
                 if (draw.mWater)
                     ambient = draw.mWaterProjection;
                 specular[3] = draw.mShininess;
-                const bool linear = draw.mLighting && mPrepared[i].mPbr;
-                const InstanceData instance{ draw.mClipFromModel,
-                    linear ? Render::linearRgbFromSrgb(draw.mTint) : draw.mTint,
-                    { draw.mAlphaCutoff, static_cast<float>(draw.mAlphaCompare),
-                        draw.mDistortion ? draw.mDistortionStrength : draw.mOpacity,
-                        draw.mDistortion        ? 3.f
-                            : draw.mSky         ? (draw.mSkyPass >= 0 ? 4.f + draw.mSkyPass : 11.f)
-                            // Water: +.25 planar reflection, +.5 screen-space reflection.
-                            : draw.mWater ? 2.f + (draw.mReflection ? .25f : 0.f)
-                                + (draw.mScreenSpaceReflection ? .5f : 0.f)
-                            : draw.mMaskTexture ? 1.f
-                                                : 0.f },
-                    { draw.mUVTransform[0], draw.mUVTransform[1], draw.mUVTransform[2], draw.mRoughness },
-                    { draw.mUVTransform[3], draw.mUVTransform[4], draw.mUVTransform[5], draw.mMetalness },
-                    { draw.mMaskUVTransform[0], draw.mMaskUVTransform[1], draw.mMaskUVTransform[2], 0 },
-                    { draw.mMaskUVTransform[3], draw.mMaskUVTransform[4], draw.mMaskUVTransform[5], 0 },
-                    draw.mViewFromModel, draw.mNormalFromModel,
-                    linear ? Render::linearRgbFromSrgb(draw.mDiffuse) : draw.mDiffuse,
-                    linear ? Render::linearRgbFromSrgb(ambient) : ambient,
-                    linear ? Render::linearRgbFromSrgb(emission) : emission, specular, draw.mSunPosition,
-                    linear ? Render::linearRgbFromSrgb(draw.mSunAmbient) : draw.mSunAmbient,
-                    linear ? Render::linearRgbFromSrgb(draw.mSunDiffuse) : draw.mSunDiffuse,
-                    linear ? Render::linearRgbFromSrgb(draw.mSunSpecular) : draw.mSunSpecular,
-                    { mDrawLightOffsets[i],
-                        draw.mLighting && !draw.mSky && !draw.mWater && !draw.mDistortion && draw.mLights
-                                && !mPrepared[i].mClusteredLights
-                            ? static_cast<std::uint32_t>(draw.mLights->mPoints.size())
-                            : 0,
-                        (draw.mLighting && !draw.mWater && !draw.mSky ? 1u : 0u) | (draw.mClassicFalloff ? 2u : 0u)
-                            | (draw.mClip ? 4u : 0u) | (mPrepared[i].mReversedDepth ? 8u : 0u)
-                            | (draw.mShadowAlphaTest ? 16u : 0u) | mPrepared[i].mPbrFlags
-                            | (mPrepared[i].mTerrainBlend ? PbrFlagTerrainBlend : 0u)
-                            | (mPrepared[i].mClusteredLights ? ClusteredLightsFlag : 0u),
-                        draw.mUseVertexColor ? draw.mVertexColorMode : 0u },
-                    draw.mClipPlane,
-                    { mPrepared[i].mTextureSlots[0], mPrepared[i].mTextureSlots[1], 0u, 0u }, mPrepared[i].mPbrSlots };
-                std::memcpy(
-                    frame.mInstanceUpload->mMemory.mapped() + i * sizeof(InstanceData), &instance, sizeof(instance));
+                const auto& maskTransform = draw.mMaskUVTransform;
+                instance.mMaskRow0 = { maskTransform[0], maskTransform[1], maskTransform[2], 0 };
+                instance.mMaskRow1 = { maskTransform[3], maskTransform[4], maskTransform[5], 0 };
+                instance.mViewFromModel = draw.mViewFromModel;
+                instance.mNormalFromModel = draw.mNormalFromModel;
+                instance.mAmbient = linear ? toLinear(ambient) : ambient;
+                instance.mEmission = linear ? toLinear(emission) : emission;
+                instance.mSpecular = specular;
+                instance.mSunPosition = draw.mSunPosition;
+                instance.mSunAmbient = linear ? toLinear(draw.mSunAmbient) : draw.mSunAmbient;
+                instance.mSunDiffuse = linear ? toLinear(draw.mSunDiffuse) : draw.mSunDiffuse;
+                instance.mSunSpecular = linear ? toLinear(draw.mSunSpecular) : draw.mSunSpecular;
+                instance.mClipPlane = draw.mClipPlane;
+                instance.mPbrSlots = prepared.mPbrSlots;
+                if (mPrepared[i].mInstanceCount)
+                {
+                    InstancedDrawRecord record{};
+                    record.mDraw[0] = static_cast<std::uint32_t>(i);
+                    const auto& world = draw.mWorldFromModel;
+                    for (std::size_t row = 0; row < 3; ++row)
+                        std::copy_n(world.begin() + row * 4, 4, record.mWorldFromModel[row].begin());
+                    // World-space displacement moves model-space vertices by the
+                    // first two columns of the inverse linear model matrix.
+                    const std::array<double, 3> r0{ world[0], world[1], world[2] };
+                    const std::array<double, 3> r1{ world[4], world[5], world[6] };
+                    const std::array<double, 3> r2{ world[8], world[9], world[10] };
+                    const auto cross = [](const std::array<double, 3>& a, const std::array<double, 3>& b) {
+                        return std::array<double, 3>{ a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+                            a[0] * b[1] - a[1] * b[0] };
+                    };
+                    const auto x = cross(r1, r2);
+                    const auto y = cross(r2, r0);
+                    const double determinant = r0[0] * x[0] + r0[1] * x[1] + r0[2] * x[2];
+                    const bool invertible = std::isfinite(determinant) && std::abs(determinant) > 1e-12;
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                    {
+                        record.mModelX[axis] = invertible ? static_cast<float>(x[axis] / determinant) : 0.f;
+                        record.mModelY[axis] = invertible ? static_cast<float>(y[axis] / determinant) : 0.f;
+                    }
+                    if (const auto* groundcover = draw.mGroundcover.get())
+                    {
+                        record.mDraw[1] = 1u | (groundcover->mStompMode ? 2u : 0u)
+                            | (groundcover->mStompMode >= 2 ? 4u : 0u)
+                            | (std::min<std::uint32_t>(groundcover->mStompIntensity, 2u) << 3);
+                        record.mDraw[2] = std::bit_cast<std::uint32_t>(groundcover->mFadeStart);
+                        record.mDraw[3] = std::bit_cast<std::uint32_t>(groundcover->mFadeEnd);
+                        record.mModelX[3] = groundcover->mTime;
+                        record.mModelY[3] = groundcover->mWindSpeed;
+                        std::copy_n(groundcover->mPlayerPosition.begin(), 3, record.mPlayer.begin());
+                    }
+                    std::memcpy(frame.mInstancedDraws->mMemory.mapped()
+                            + mPrepared[i].mInstancedRecord * sizeof(InstancedDrawRecord),
+                        &record, sizeof(record));
+                }
             }
             std::uint32_t imageIndex = frame.mAcquiredImage.value_or(0);
             const auto acquired = frame.mAcquiredImage
                 ? VK_SUCCESS
-                : vkAcquireNextImageKHR(mDevice, mSwapchain, 2'000'000, frame.mAcquired, VK_NULL_HANDLE, &imageIndex);
+                : vkAcquireNextImageKHR(
+                    mDevice, mSwapchain, PreparedFrameWaitNs, frame.mAcquired, VK_NULL_HANDLE, &imageIndex);
             if (acquired == VK_TIMEOUT || acquired == VK_NOT_READY)
                 return false;
             if (acquired == VK_ERROR_OUT_OF_DATE_KHR)
@@ -6162,7 +7156,8 @@ namespace MWRender::Vulkan
             frame.mAcquiredImage = imageIndex;
             if (mImageFences[imageIndex])
             {
-                const auto imageReady = vkWaitForFences(mDevice, 1, &mImageFences[imageIndex], VK_TRUE, 2'000'000);
+                const auto imageReady
+                    = vkWaitForFences(mDevice, 1, &mImageFences[imageIndex], VK_TRUE, PreparedFrameWaitNs);
                 if (imageReady == VK_TIMEOUT)
                     return false;
                 check(imageReady, "Wait for swapchain image");
@@ -6172,7 +7167,7 @@ namespace MWRender::Vulkan
             begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
             check(vkBeginCommandBuffer(frame.mCommands, &begin), "Begin Vulkan frame");
             if (mDiagnostics && frame.mQueries)
-                vkCmdResetQueryPool(frame.mCommands, frame.mQueries, 0, 512);
+                vkCmdResetQueryPool(frame.mCommands, frame.mQueries, 0, TimingQueries);
             recordUploads(frame, draws.size() * sizeof(InstanceData), mLightData.size() * sizeof(Render::PointLight));
             recordSkinning(frame);
             if (mClusterFrame && frame.mLights)
@@ -6298,8 +7293,8 @@ namespace MWRender::Vulkan
                 auto pass = vkInfo<VkRenderPassBeginInfo>(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO);
                 const auto targetSlot = view.mTarget ? static_cast<std::size_t>(view.mTarget->mTargetFormat) : 0;
                 // Water and terrain snapshots copy depth mid-pass; keep it stored.
-                const bool storeDepth
-                    = view.mWater || view.mTerrainSnapshot || view.mUpscaleDepth || view.mOcclusionTag != 0;
+                const bool storeDepth = view.mWater || view.mTerrainSnapshot || view.mUpscaleDepth
+                    || view.mOcclusionTag != 0 || view.mAmbientOcclusion;
                 const bool discardDepth = view.mDiscardDepthAfter && view.mTarget && view.mTarget->mDepth
                     && !storeDepth && !view.mPreserveWorldDepth;
                 const bool partialTarget = depthHasContent && !discardDepth && mTargetPasses[targetSlot].mResume
@@ -6382,9 +7377,48 @@ namespace MWRender::Vulkan
                 std::iota(mDrawOrder.begin(), mDrawOrder.end(), static_cast<std::uint32_t>(view.mFirst));
                 if (mGroupDraws && mOptions.mSortOpaqueDraws)
                     sortOpaqueRuns(mDrawOrder, !view.mTarget || view.mTarget->mDepth);
+                else
+                    mOpaqueRuns.clear();
+                mPrepassGroups.clear();
+                if (view.mDepthPrepass)
+                    groupPrepasses(mDrawOrder);
+                std::size_t nextPrepass = 0;
                 bool savedWorldDepth = false;
                 bool savedWaterDepth = false;
                 bool savedTerrain = false;
+                // Per-category GPU timings: consecutive bottom-of-pipe
+                // timestamps delimit the regions; one is written whenever the
+                // kind of content being recorded changes.
+                bool categoryTimings = view.mCategoryTimings && mDiagnostics && frame.mQueries;
+                const std::string_view categoryLabel = view.mLabel.empty() ? std::string_view("Scene") : view.mLabel;
+                int openCategory = -1;
+                std::size_t openRegion = 0;
+                const auto markCategory = [&](int category) {
+                    if (!categoryTimings || category == openCategory)
+                        return;
+                    if (frame.mQueryCount + 64 > TimingQueries)
+                    {
+                        // Out of queries: close the open region and stop.
+                        category = -1;
+                        categoryTimings = false;
+                        if (openCategory < 0)
+                            return;
+                    }
+                    const auto query = frame.mQueryCount++;
+                    vkCmdWriteTimestamp(
+                        frame.mCommands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, frame.mQueries, query);
+                    if (openCategory >= 0)
+                        frame.mRegions[openRegion].mEnd = query;
+                    openCategory = category;
+                    if (category >= 0)
+                    {
+                        openRegion = frame.mRegions.size();
+                        std::string name(categoryLabel);
+                        name += ": ";
+                        name += TimingCategoryNames[static_cast<std::size_t>(category)];
+                        frame.mRegions.push_back({ std::move(name), query, query });
+                    }
+                };
                 const auto resume = [&](VkRenderPass renderPass) {
                     if (view.mTarget)
                         for (const auto& image : { view.mTarget, view.mTarget->mNormals })
@@ -6406,6 +7440,161 @@ namespace MWRender::Vulkan
                     pass.renderPass = renderPass;
                     vkCmdBeginRenderPass(frame.mCommands, &pass, VK_SUBPASS_CONTENTS_INLINE);
                 };
+                // Terrain occluder shell. With terrain blending the terrain (and
+                // the groundcover drawn with it) is shaded before any static,
+                // so that the snapshot holds terrain colour under the statics
+                // that fade into it: without help every terrain pixel later
+                // covered by a building, rock or actor is shaded in full and
+                // then overdrawn. Before the terrain run, the solid surfaces
+                // drawn after the snapshot are therefore laid down depth-only,
+                // pushed away from the viewer by more than the blending
+                // distance. Terrain farther behind a solid than that fails the
+                // depth test; terrain within the blending range of a surface
+                // still passes and reaches the snapshot. Where the shell
+                // survives in the snapshot's depth, the blend sees terrain
+                // farther away than its range and leaves the surface alone,
+                // which is what the terrain hidden there would have produced.
+                // The real surfaces are nearer than their shell and replace it.
+                std::size_t shellAt = std::numeric_limits<std::size_t>::max();
+                std::size_t shellFrom = shellAt;
+                const float shellDistance = 1.25f * std::max(view.mEnvironment.mViewUp[3], 1.f) + 2.f;
+                if (view.mDepthPrepass && view.mTerrainSnapshot && mOptions.mPbr && mOptions.mTerrainOccluders
+                    && frame.mTerrainColor && frame.mTerrainDepth && view.mEnvironment.mDepthProjection[2] != 0)
+                {
+                    for (std::size_t i = 0; i < mDrawOrder.size() && shellFrom == shellAt; ++i)
+                        if (mPrepared[mDrawOrder[i]].mTerrainBlend)
+                            shellFrom = i;
+                    // From the first opaque run on: the terrain, its blended
+                    // layers and the groundcover. Whatever is drawn in between
+                    // and fails against the shell would be covered anyway by
+                    // the solid surface drawn later.
+                    if (shellFrom != shellAt && !mOpaqueRuns.empty() && mOpaqueRuns.front().mBegin < shellFrom)
+                        shellAt = mOpaqueRuns.front().mBegin;
+                }
+                // Draws mPrepassOrder depth-only: a group's depth pre-pass, or
+                // (shell) the terrain occluder shell, pushed away from the
+                // viewer by shellDistance.
+                const auto recordDepthOnly = [&](bool shell, float shellDistance) {
+                    // Fewest state changes, and original order within a
+                    // state so runs of one mesh still merge into a command.
+                    const auto prepassState = [&](std::uint32_t index) {
+                        const auto& member = mPrepared[index];
+                        return std::tuple{ (shell ? member.mShellPipeline : member.mPrepassPipeline), member.mRasterKey,
+                            handleBits(member.mVertexBuffer), member.mVertexBinding,
+                            handleBits(member.mIndexBuffer), member.mIndexBinding,
+                            static_cast<std::uint32_t>(member.mIndexType) };
+                    };
+                    std::sort(mPrepassOrder.begin(), mPrepassOrder.end(),
+                        [&](std::uint32_t left, std::uint32_t right) {
+                            const auto a = prepassState(left), b = prepassState(right);
+                            return a != b ? a < b : left < right;
+                        });
+                    const bool hasDepth = !view.mTarget || view.mTarget->mDepth;
+                    vkCmdSetDepthBias(frame.mCommands, view.mReversedDepth ? -PrepassDepthBias : PrepassDepthBias,
+                        0, view.mReversedDepth ? -PrepassDepthSlopeBias : PrepassDepthSlopeBias);
+                    {
+                        // Every data set of the frame binds the same instance
+                        // buffer; the vertex stage reads nothing else.
+                        const auto& head = mPrepared[mPrepassOrder.front()];
+                        vkCmdBindDescriptorSets(frame.mCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, mPipelineLayout,
+                            2, 1, &head.mDataDescriptor, 0, nullptr);
+                        // No fragment stage reads the per-draw fog block; the
+                        // occluder shell's vertex stage finds its distance there.
+                        const std::array<float, 8> constants{ shellDistance };
+                        vkCmdPushConstants(frame.mCommands, mPipelineLayout,
+                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, constants.data());
+                        ++mDrawStats.mStateBinds;
+                    }
+                    VkPipeline prepassPipeline = VK_NULL_HANDLE;
+                    for (std::size_t i = 0; i < mPrepassOrder.size();)
+                    {
+                        const auto& member = mPrepared[mPrepassOrder[i]];
+                        const auto state = prepassState(mPrepassOrder[i]);
+                        std::size_t stateEnd = i + 1;
+                        while (stateEnd < mPrepassOrder.size() && prepassState(mPrepassOrder[stateEnd]) == state)
+                            ++stateEnd;
+                        if (prepassPipeline != mPipelines[(shell ? member.mShellPipeline : member.mPrepassPipeline)])
+                        {
+                            prepassPipeline = mPipelines[(shell ? member.mShellPipeline : member.mPrepassPipeline)];
+                            vkCmdBindPipeline(frame.mCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, prepassPipeline);
+                            ++mDrawStats.mStateBinds;
+                        }
+                        // Exactly the member's own face culling and depth
+                        // comparison: depth laid down by faces the shading
+                        // draw culls would never be shaded.
+                        mSetCullMode(frame.mCommands,
+                            (member.mRasterKey / 2) % 2 ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
+                        mSetFrontFace(frame.mCommands,
+                            Render::counterClockwiseFrontFace(!view.mTarget, member.mRasterKey % 2 != 0)
+                                ? VK_FRONT_FACE_COUNTER_CLOCKWISE
+                                : VK_FRONT_FACE_CLOCKWISE);
+                        mSetDepthTest(frame.mCommands, hasDepth);
+                        mSetDepthWrite(frame.mCommands, hasDepth);
+                        constexpr std::array compare{ VK_COMPARE_OP_ALWAYS, VK_COMPARE_OP_NEVER,
+                            VK_COMPARE_OP_LESS, VK_COMPARE_OP_LESS_OR_EQUAL, VK_COMPARE_OP_EQUAL,
+                            VK_COMPARE_OP_NOT_EQUAL, VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_GREATER };
+                        mSetDepthCompare(frame.mCommands, compare[member.mRasterKey / CompareStride]);
+                        vkCmdBindVertexBuffers(
+                            frame.mCommands, 0, 1, &member.mVertexBuffer, &member.mVertexBinding);
+                        vkCmdBindIndexBuffer(
+                            frame.mCommands, member.mIndexBuffer, member.mIndexBinding, member.mIndexType);
+                        mDrawStats.mStateBinds += 2;
+                        mGroupCommands.clear();
+                        for (std::size_t j = i; j < stateEnd;)
+                        {
+                            const auto index = mPrepassOrder[j];
+                            const auto& command = mPrepared[index];
+                            std::size_t k = j + 1;
+                            while (k < stateEnd && mPrepassOrder[k] == mPrepassOrder[k - 1] + 1
+                                && mPrepared[mPrepassOrder[k]].mMesh == command.mMesh
+                                && mPrepared[mPrepassOrder[k]].mIndexCount == command.mIndexCount)
+                                ++k;
+                            mGroupCommands.push_back({ command.mIndexCount, static_cast<std::uint32_t>(k - j),
+                                command.mFirstIndex, command.mBaseVertex, index });
+                            j = k;
+                        }
+                        if (mGroupCommands.size() == 1 || !mMultiDrawIndirect)
+                        {
+                            for (const auto& command : mGroupCommands)
+                                vkCmdDrawIndexed(frame.mCommands, command.indexCount, command.instanceCount,
+                                    command.firstIndex, command.vertexOffset, command.firstInstance);
+                            mDrawStats.mDrawCalls += mGroupCommands.size();
+                        }
+                        else
+                        {
+                            if (indirectCommands + mGroupCommands.size() > frame.mIndirectCapacity)
+                                throw std::logic_error(
+                                    "Vulkan indirect commands exceed the frame's command capacity");
+                            std::memcpy(frame.mIndirect->mMemory.mapped()
+                                    + indirectCommands * sizeof(VkDrawIndexedIndirectCommand),
+                                mGroupCommands.data(),
+                                mGroupCommands.size() * sizeof(VkDrawIndexedIndirectCommand));
+                            for (std::size_t done = 0; done < mGroupCommands.size();)
+                            {
+                                const auto count = static_cast<std::uint32_t>(
+                                    std::min<std::size_t>(mGroupCommands.size() - done, mMaxDrawIndirectCount));
+                                vkCmdDrawIndexedIndirect(frame.mCommands, frame.mIndirect->mBuffer,
+                                    (indirectCommands + done) * sizeof(VkDrawIndexedIndirectCommand), count,
+                                    sizeof(VkDrawIndexedIndirectCommand));
+                                ++mDrawStats.mDrawCalls;
+                                ++mDrawStats.mIndirectCalls;
+                                done += count;
+                            }
+                            mDrawStats.mIndirectCommands += mGroupCommands.size();
+                            indirectCommands += mGroupCommands.size();
+                        }
+                        i = stateEnd;
+                    }
+                    mDrawStats.mPrepassDraws += mPrepassOrder.size();
+                    // The shading draws rebind everything changed here.
+                    boundPipeline = VK_NULL_HANDLE;
+                    boundRaster = std::numeric_limits<std::size_t>::max();
+                    boundDepthBias.reset();
+                    boundData = VK_NULL_HANDLE;
+                    boundVertices = VK_NULL_HANDLE;
+                    boundIndices = VK_NULL_HANDLE;
+                    boundFog.reset();
+                };
                 for (std::size_t position = 0; position < mDrawOrder.size();)
                 {
                     const std::size_t first = mDrawOrder[position];
@@ -6414,7 +7603,7 @@ namespace MWRender::Vulkan
                         && !savedWorldDepth)
                     {
                         vkCmdEndRenderPass(frame.mCommands);
-                        copyWorldDepth(frame.mCommands, *view.mTarget);
+                        copyWorldDepth(frame.mCommands, *view.mTarget, &scissor);
                         savedWorldDepth = true;
                         // Preserve color/normals and clear depth for the weapon.
                         resume(mTargetPasses[targetSlot].mLoad);
@@ -6431,17 +7620,19 @@ namespace MWRender::Vulkan
                     {
                         // Terrain is ordered first, so this captures terrain-only
                         // colour and depth for every blended static that follows.
+                        markCategory(static_cast<int>(TimingCategory::TerrainSnapshot));
                         vkCmdEndRenderPass(frame.mCommands);
                         const auto& depthSource = view.mTarget ? view.mTarget->mDepth : mDepthImages[mFrameIndex];
-                        copyDepth(frame.mCommands, *depthSource, *frame.mTerrainDepth, frame.mTerrainDepthInitialized);
+                        copyDepth(frame.mCommands, *depthSource, *frame.mTerrainDepth, frame.mTerrainDepthInitialized,
+                            &scissor);
                         if (view.mTarget)
                             copyColor(frame.mCommands, view.mTarget->mImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, *frame.mTerrainColor,
-                                frame.mTerrainColorInitialized);
+                                frame.mTerrainColorInitialized, &scissor);
                         else
                             copyColor(frame.mCommands, mSwapchainImages[imageIndex], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, *frame.mTerrainColor,
-                                frame.mTerrainColorInitialized);
+                                frame.mTerrainColorInitialized, &scissor);
                         resume(view.mTarget ? mTargetPasses[targetSlot].mResume : mMainResumePass);
                         savedTerrain = true;
                         // The resumed pass restarts dynamic state.
@@ -6453,11 +7644,12 @@ namespace MWRender::Vulkan
                     }
                     if (draw.mWater && !savedWaterDepth)
                     {
+                        markCategory(static_cast<int>(TimingCategory::WaterSnapshot));
                         vkCmdEndRenderPass(frame.mCommands);
                         const auto& source = view.mTarget ? view.mTarget->mDepth : mDepthImages[mFrameIndex];
                         auto& initialized
                             = view.mTarget ? view.mTarget->mWaterDepthInitialized : frame.mWaterDepthInitialized;
-                        copyDepth(frame.mCommands, *source, *view.mWaterDepth, initialized);
+                        copyDepth(frame.mCommands, *source, *view.mWaterDepth, initialized, &scissor);
                         if (view.mWaterColor && view.mWaterDepth->mWaterColor)
                         {
                             // Scene colour before water, traced by screen-space reflections.
@@ -6465,29 +7657,76 @@ namespace MWRender::Vulkan
                                 copyColor(frame.mCommands, view.mTarget->mImage,
                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, *view.mWaterDepth->mWaterColor,
-                                    view.mWaterDepth->mWaterColorInitialized);
+                                    view.mWaterDepth->mWaterColorInitialized, &scissor);
                             else
                                 copyColor(frame.mCommands, mSwapchainImages[imageIndex],
                                     VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                                    *view.mWaterDepth->mWaterColor, view.mWaterDepth->mWaterColorInitialized);
+                                    *view.mWaterDepth->mWaterColor, view.mWaterDepth->mWaterColorInitialized,
+                                    &scissor);
                         }
                         // LOAD both color and depth. Clearing depth here would
                         // let later transparent draws show through the terrain.
                         resume(view.mTarget ? mTargetPasses[targetSlot].mResume : mMainResumePass);
                         savedWaterDepth = true;
                     }
+                    if (position >= shellAt && position < shellFrom)
+                    {
+                        shellAt = std::numeric_limits<std::size_t>::max();
+                        // World surfaces only: a depth clear (the first-person
+                        // view) starts another depth range and projection.
+                        mPrepassOrder.clear();
+                        for (auto member = shellFrom; member < mDrawOrder.size(); ++member)
+                        {
+                            const auto& occluder = mPrepared[mDrawOrder[member]];
+                            if (occluder.mClearDepthBefore)
+                                break;
+                            if (occluder.mPrepass && occluder.mShellPipeline)
+                                mPrepassOrder.push_back(mDrawOrder[member]);
+                        }
+                        if (!mPrepassOrder.empty())
+                        {
+                            markCategory(static_cast<int>(TimingCategory::TerrainOccluders));
+                            recordDepthOnly(true, shellDistance);
+                        }
+                    }
+                    // A group whose first draw was merged into an earlier
+                    // command (after a depth clear) goes without a pre-pass.
+                    while (nextPrepass < mPrepassGroups.size() && mPrepassGroups[nextPrepass].first < position)
+                        ++nextPrepass;
+                    if (nextPrepass < mPrepassGroups.size() && mPrepassGroups[nextPrepass].first == position)
+                    {
+                        // Depth pre-pass: this group's solid surfaces once more,
+                        // depth only and biased away from the viewer, before any
+                        // of the group is shaded. The shading draws that follow
+                        // are unchanged (same pipelines, depth comparison and
+                        // depth writes), so the nearest surface still passes and
+                        // the final depth and colour are exactly what they would
+                        // be without the pre-pass; hidden fragments now fail the
+                        // early depth test instead of being shaded. Any snapshot
+                        // this position needs was taken above.
+                        const auto [groupBegin, groupEnd] = mPrepassGroups[nextPrepass++];
+                        markCategory(static_cast<int>(TimingCategory::DepthPrepass));
+                        mPrepassOrder.clear();
+                        for (auto member = groupBegin; member < groupEnd; ++member)
+                            if (mPrepared[mDrawOrder[member]].mPrepass)
+                                mPrepassOrder.push_back(mDrawOrder[member]);
+                        recordDepthOnly(false, 0.f);
+                    }
                     // [position, end) shares every bound state. Grouped: any mesh
                     // and (bindless) any texture, drawn by indirect commands.
                     // Otherwise the original run of instances of one mesh.
                     std::size_t end = position + 1;
+                    markCategory(static_cast<int>(draw.mTimingCategory));
                     if (mGroupDraws)
-                        while (end < mDrawOrder.size() && groupCompatible(draw, mPrepared[mDrawOrder[end]]))
+                        while (end < mDrawOrder.size() && groupCompatible(draw, mPrepared[mDrawOrder[end]])
+                            && (!categoryTimings || mPrepared[mDrawOrder[end]].mTimingCategory == draw.mTimingCategory))
                             ++end;
                     else
                         while (end < mDrawOrder.size())
                         {
                             const auto& next = mPrepared[mDrawOrder[end]];
-                            if (next.mMesh != draw.mMesh || next.mPipeline != draw.mPipeline
+                            if (draw.mInstanceCount || next.mInstanceCount || next.mMesh != draw.mMesh
+                                || next.mPipeline != draw.mPipeline
                                 || next.mRasterKey != draw.mRasterKey || next.mIndexCount != draw.mIndexCount
                                 || next.mFog != draw.mFog || next.mDepthBias != draw.mDepthBias
                                 || next.mDataDescriptor != draw.mDataDescriptor
@@ -6576,6 +7815,21 @@ namespace MWRender::Vulkan
                         vkCmdBindIndexBuffer(frame.mCommands, boundIndices, boundIndexOffset, boundIndexType);
                         ++mDrawStats.mStateBinds;
                     }
+                    if (draw.mInstanceCount)
+                    {
+                        // One draw for every placement. gl_InstanceIndex counts
+                        // placements, so the draw's record names its InstanceData.
+                        const std::array buffers{ draw.mInstanceBuffer, frame.mInstancedDraws->mBuffer };
+                        const std::array<VkDeviceSize, 2> offsets{ draw.mInstanceBinding,
+                            VkDeviceSize{ draw.mInstancedRecord } * sizeof(InstancedDrawRecord) };
+                        vkCmdBindVertexBuffers(frame.mCommands, 1, 2, buffers.data(), offsets.data());
+                        vkCmdDrawIndexed(frame.mCommands, draw.mIndexCount, draw.mInstanceCount, draw.mFirstIndex,
+                            draw.mBaseVertex, 0);
+                        ++mDrawStats.mStateBinds;
+                        ++mDrawStats.mDrawCalls;
+                        position = end;
+                        continue;
+                    }
                     if (!mGroupDraws)
                     {
                         vkCmdDrawIndexed(frame.mCommands, draw.mIndexCount, static_cast<std::uint32_t>(end - position),
@@ -6611,7 +7865,7 @@ namespace MWRender::Vulkan
                     else
                     {
                         if (indirectCommands + mGroupCommands.size() > frame.mIndirectCapacity)
-                            throw std::logic_error("Vulkan indirect commands exceed the logical draw count");
+                            throw std::logic_error("Vulkan indirect commands exceed the frame's command capacity");
                         std::memcpy(frame.mIndirect->mMemory.mapped()
                                 + indirectCommands * sizeof(VkDrawIndexedIndirectCommand),
                             mGroupCommands.data(), mGroupCommands.size() * sizeof(VkDrawIndexedIndirectCommand));
@@ -6631,6 +7885,7 @@ namespace MWRender::Vulkan
                     }
                     position = end;
                 }
+                markCategory(-1);
                 if (view.mEffect)
                 {
                     const auto& fullscreen = *mMeshes.get(mFullscreenMesh);
@@ -6646,7 +7901,7 @@ namespace MWRender::Vulkan
                 }
                 vkCmdEndRenderPass(frame.mCommands);
                 if (view.mPreserveWorldDepth && view.mTarget && view.mTarget->mWorldDepth && !savedWorldDepth)
-                    copyWorldDepth(frame.mCommands, *view.mTarget);
+                    copyWorldDepth(frame.mCommands, *view.mTarget, &scissor);
                 if (view.mTarget)
                     for (const auto& attachment : { view.mTarget, view.mTarget->mNormals })
                         if (attachment)
@@ -6691,6 +7946,13 @@ namespace MWRender::Vulkan
                     if (view.mTarget)
                         view.mTarget->mDepth->mReaders |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
                 }
+                if (view.mAmbientOcclusion && (!view.mTarget || view.mTarget->mDepth))
+                {
+                    const Image& depth = view.mTarget ? *view.mTarget->mDepth : *mDepthImages[mFrameIndex];
+                    recordAmbientOcclusion(frame, depth, !view.mTarget, windowDepthReadable, view, viewport);
+                    if (view.mTarget)
+                        view.mTarget->mDepth->mReaders |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                }
 #ifdef OPENMW_VULKAN_FSR
                 if (upscale && &view == &mPreparedPasses[upscaleAfter])
                 {
@@ -6709,6 +7971,11 @@ namespace MWRender::Vulkan
 #ifdef OPENMW_VULKAN_FSR
             if (upscale && upscale->mFrameGeneration && mUpscaler.mInterpolation)
             {
+                if (!mSwapchainForFrameGeneration)
+                {
+                    mWantFrameGenerationImages = true;
+                    mResize = true; // Recreate with an extra image before the next frame.
+                }
                 // A second image for the generated frame. Without one available
                 // right now this frame is presented without interpolation.
                 std::uint32_t second = 0;

@@ -159,6 +159,11 @@ is_ubuntu2404_toolchain() {
 # OPENMW_ENHANCED_TOOLCHAIN=ubuntu2404 (set only by Dockerfile.ubuntu2404)
 # selects the portable Ubuntu 24.04 AppImage toolchain. Unset keeps Arch.
 require_arch_container() {
+    # Explicit opt-in for building on the host without Docker (build-host.sh):
+    # the result needs the host's glibc and is meant for that machine.
+    if [[ "${OPENMW_ENHANCED_HOST_BUILD:-0}" == 1 ]]; then
+        return 0
+    fi
     if is_ubuntu2404_toolchain; then
         if ! grep -qx 'ID=ubuntu' /etc/os-release 2>/dev/null \
             || ! grep -qx 'VERSION_ID="24.04"' /etc/os-release; then

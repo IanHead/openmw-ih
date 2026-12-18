@@ -206,7 +206,8 @@ namespace
         const auto mesh = shuffledGrid(4, 2);
         const RenderAssets::MeshCacheKey key{ { 0xabcdef, 42 } };
         {
-            RenderAssets::MeshDiskCache cache(directory, 1 << 20);
+            // Single-file storage (no pack): exercises per-file corruption handling.
+            RenderAssets::MeshDiskCache cache(directory, 1 << 20, 0);
             EXPECT_FALSE(cache.load(key));
             cache.store(key, mesh);
             cache.flush();
@@ -228,7 +229,7 @@ namespace
                 stream.seekp(100);
                 stream.put('\x7f');
             }
-            RenderAssets::MeshDiskCache cache(directory, 1 << 20);
+            RenderAssets::MeshDiskCache cache(directory, 1 << 20, 0);
             cache.waitIndexed();
             EXPECT_EQ(cache.stats().mEntries, 1u);
             EXPECT_FALSE(cache.load(key));
@@ -245,7 +246,8 @@ namespace
         const auto directory = temporaryDirectory("evict");
         const auto mesh = shuffledGrid(16, 2);
         const auto entrySize = RenderAssets::MeshDiskCache::encode({}, mesh).size();
-        RenderAssets::MeshDiskCache cache(directory, entrySize * 4 + entrySize / 2);
+        // Single-file storage (no pack): LRU eviction applies to single files.
+        RenderAssets::MeshDiskCache cache(directory, entrySize * 4 + entrySize / 2, 0);
         for (std::uint64_t i = 0; i < 4; ++i)
         {
             cache.store({ { i, 0 } }, mesh);
@@ -335,22 +337,35 @@ namespace
         std::filesystem::remove_all(directory);
     }
 
-    TEST(RenderMeshBuild, SmallMeshesAreOptimisedButNotCached)
+    TEST(RenderMeshBuild, SmallMeshesGoToThePack)
     {
         const auto directory = temporaryDirectory("small");
         osg::ref_ptr<osg::Group> root;
         auto geometry = assetGeometry(root);
-        ASSERT_LT(RenderAssets::estimatedTriangles(*geometry), RenderAssets::MinCachedTriangles);
         auto traits = RenderAssets::classifyStaticMesh(*geometry);
         traits.mOptimize = true;
+        RenderAssets::MeshBuffers first;
+        {
+            RenderAssets::StaticMeshBuilder builder;
+            builder.setCache(std::make_shared<RenderAssets::MeshDiskCache>(directory, 1 << 20));
+            first = builder.build(*geometry, 0, traits);
+            builder.cache()->flush();
+            EXPECT_EQ(builder.stats().mOptimized, 1u);
+            EXPECT_EQ(builder.stats().mCacheStores, 1u);
+            EXPECT_EQ(builder.cache()->stats().mWrites, 1u);
+            EXPECT_TRUE(builder.cached(*geometry, 0, traits));
+        }
+        EXPECT_TRUE(std::filesystem::is_regular_file(directory / RenderAssets::MeshDiskCache::PackName));
+        for (const auto& entry : std::filesystem::directory_iterator(directory))
+            EXPECT_NE(entry.path().extension(), RenderAssets::MeshDiskCache::Extension);
         RenderAssets::StaticMeshBuilder builder;
         builder.setCache(std::make_shared<RenderAssets::MeshDiskCache>(directory, 1 << 20));
-        builder.build(*geometry, 0, traits);
-        EXPECT_FALSE(builder.prebuild(*geometry, 0, traits));
+        builder.cache()->waitIndexed();
+        const auto second = builder.build(*geometry, 0, traits);
+        EXPECT_EQ(builder.stats().mCacheHits, 1u);
+        EXPECT_EQ(builder.stats().mBuilt, 0u);
+        EXPECT_EQ(second.mIndices, first.mIndices);
         builder.cache()->flush();
-        EXPECT_EQ(builder.stats().mOptimized, 1u);
-        EXPECT_EQ(builder.stats().mCacheStores, 0u);
-        EXPECT_EQ(builder.cache()->stats().mWrites, 0u);
         builder.setCache(nullptr);
         std::filesystem::remove_all(directory);
     }

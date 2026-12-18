@@ -18,6 +18,15 @@ namespace SceneUtil
     namespace
     {
         std::atomic<bool> sGpuSkinning{ false };
+        std::atomic<unsigned> sCullSkins{ 0 }, sDemandSkins{ 0 };
+        std::atomic<std::uint64_t> sNextRigId{ 1 };
+
+        std::shared_ptr<RigGeometry::GpuLink> makeLink()
+        {
+            auto link = std::make_shared<RigGeometry::GpuLink>();
+            link->mId = sNextRigId.fetch_add(1, std::memory_order_relaxed);
+            return link;
+        }
 
         RigGeometry::AffineRows affineRows(const osg::Matrixf& matrix)
         {
@@ -40,6 +49,12 @@ namespace SceneUtil
         return sGpuSkinning.load(std::memory_order_relaxed);
     }
 
+    std::pair<unsigned, unsigned> RigGeometry::takeSkinCounts()
+    {
+        return { sCullSkins.exchange(0, std::memory_order_relaxed),
+            sDemandSkins.exchange(0, std::memory_order_relaxed) };
+    }
+
     RigGeometry::~RigGeometry()
     {
         // Render leaves can briefly outlive the rig; they must not reach it.
@@ -48,7 +63,27 @@ namespace SceneUtil
                 static_cast<RenderGeometry&>(*geometry).mRig = nullptr;
     }
 
+    RigGeometry::RenderGeometry::RenderGeometry(const osg::Geometry& from, RigGeometry* rig)
+        : osg::Geometry(from, osg::CopyOp::SHALLOW_COPY)
+        , mRig(rig)
+        , mLink(rig->mLink)
+        , mSource(&from)
+        , mData(rig->mData)
+    {
+    }
+
+    std::shared_ptr<const void> RigGeometry::RenderGeometry::getInfluenceKey() const
+    {
+        return mData;
+    }
+
+    std::size_t RigGeometry::RenderGeometry::getNumBones() const
+    {
+        return mData ? mData->mBones.size() : 0;
+    }
+
     RigGeometry::RigGeometry()
+        : mLink(makeLink())
     {
         setNumChildrenRequiringUpdateTraversal(1);
         // update done in accept(NodeVisitor&)
@@ -57,6 +92,7 @@ namespace SceneUtil
     RigGeometry::RigGeometry(const RigGeometry& copy, const osg::CopyOp& copyop)
         : Drawable(copy, copyop)
         , mData(copy.mData)
+        , mLink(makeLink())
     {
         setSourceGeometry(copy.mSourceGeometry);
         setNumChildrenRequiringUpdateTraversal(1);
@@ -193,11 +229,15 @@ namespace SceneUtil
         if (mPoseInitialized && (mLastCullFrame == traversalNumber || !mSkeleton->getActive()))
         {
             osg::Geometry& geom = *getGeometry(mLastFrameNumber);
+            publish(static_cast<RenderGeometry&>(geom), false);
             nv->pushOntoNodePath(&geom);
             nv->apply(geom);
             nv->popFromNodePath();
             return;
         }
+        // Other threads (Lua ray casts and bounds) may refresh stale vertex
+        // arrays through skinOnCpu meanwhile.
+        const std::lock_guard<std::mutex> lock(mPoseMutex);
         mLastCullFrame = traversalNumber;
         mSkeleton->updateBoneMatrices(traversalNumber);
 
@@ -233,22 +273,14 @@ namespace SceneUtil
         }
         if (changed)
             ++mPoseRevision;
-        if (mGpuSkinned && getGpuSkinningEnabled())
-        {
-            // The renderer skins the source mesh from the pose above. Leave
-            // the vertex arrays alone; skinOnCpu() refreshes them on demand.
-            if (changed)
-            {
-                mPoseInitialized = true;
-                mCpuPoseStale = true;
-            }
-            changed = false;
-        }
-        else
-            changed |= mCpuPoseStale;
-        if (!changed)
+        // The renderer skins the source mesh from the pose itself: leave the
+        // vertex arrays alone; skinOnCpu() refreshes them on demand.
+        const bool gpu = getGpuSkinned() && getGpuSkinningEnabled();
+        const bool skinVertices = !gpu && (changed || mCpuPoseStale);
+        if (!changed && !skinVertices)
         {
             osg::Geometry& previous = *getGeometry(mLastFrameNumber);
+            publish(static_cast<RenderGeometry&>(previous), false);
             nv->pushOntoNodePath(&previous);
             nv->apply(previous);
             nv->popFromNodePath();
@@ -256,11 +288,19 @@ namespace SceneUtil
         }
         // Alternate on pose changes, not traversal parity: after skipped
         // updates the previous pose may still be in use by the draw thread.
+        // (The pose a renderer reads lives in the buffer too.)
         if (mPoseInitialized)
             ++mLastFrameNumber;
         mPoseInitialized = true;
         osg::Geometry& geom = *getGeometry(mLastFrameNumber);
-        skin(geom);
+        publish(static_cast<RenderGeometry&>(geom), true);
+        if (skinVertices)
+        {
+            sCullSkins.fetch_add(1, std::memory_order_relaxed);
+            skin(geom);
+        }
+        else
+            mCpuPoseStale = true;
 
         nv->pushOntoNodePath(&geom);
         nv->apply(geom);
@@ -269,10 +309,14 @@ namespace SceneUtil
 
     void RigGeometry::skinOnCpu()
     {
+        // Serialised with the cull, which owns the pose: callers include the
+        // Lua worker while the simulation thread culls.
+        const std::lock_guard<std::mutex> lock(mPoseMutex);
         if (!mCpuPoseStale || !mSourceGeometry || !mData)
             return;
-        // Only reached with a native renderer, which never draws these arrays
-        // concurrently: update the current buffer in place.
+        // Only reached with a native renderer, which draws the GPU-skinned
+        // mesh rather than these arrays: update the current buffer in place.
+        sDemandSkins.fetch_add(1, std::memory_order_relaxed);
         skin(*getGeometry(mLastFrameNumber));
     }
 
@@ -329,7 +373,7 @@ namespace SceneUtil
         geom.osg::Drawable::dirtyGLObjects();
     }
 
-    bool RigGeometry::getInfluences(std::size_t vertexCount, std::vector<std::uint32_t>& offsets,
+    bool RigGeometry::RenderGeometry::getInfluences(std::size_t vertexCount, std::vector<std::uint32_t>& offsets,
         std::vector<std::pair<std::uint32_t, float>>& influences) const
     {
         offsets.assign(vertexCount + 1, 0);
@@ -359,18 +403,28 @@ namespace SceneUtil
         return true;
     }
 
-    bool RigGeometry::getGpuPose(std::vector<AffineRows>& bones, AffineRows& transform) const
+    void RigGeometry::publish(RenderGeometry& geometry, bool poseChanged)
     {
-        if (!mData || !mPoseInitialized || mBoneMatrices.size() != mNodes.size()
-            || mNodes.size() != mData->mBones.size())
-            return false;
-        bones.assign(mNodes.size(), AffineRows{});
+        // Written only when different: an unchanged buffer may be in use by
+        // a render thread still preparing the previous frame.
+        if (geometry.mData != mData)
+            geometry.mData = mData;
+        const osg::BoundingSphere& bound = getBound();
+        if (geometry.mCullBound.center() != bound.center() || geometry.mCullBound.radius() != bound.radius())
+            geometry.mCullBound = bound;
+        if (!poseChanged && geometry.mPoseValid)
+            return;
+        geometry.mPoseValid = false;
+        if (!mData || mBoneMatrices.size() != mNodes.size() || mNodes.size() != mData->mBones.size())
+            return;
+        geometry.mPoseBones.assign(mNodes.size(), AffineRows{});
         // The CPU path skips missing bones; zero rows contribute nothing.
         for (const std::size_t i : mData->mUsedBones)
             if (mNodes[i])
-                bones[i] = affineRows(mBoneMatrices[i]);
-        transform = affineRows(mPoseTransform);
-        return true;
+                geometry.mPoseBones[i] = affineRows(mBoneMatrices[i]);
+        geometry.mPoseTransform = affineRows(mPoseTransform);
+        geometry.mPoseRevision = mPoseRevision;
+        geometry.mPoseValid = true;
     }
 
     void RigGeometry::updateBounds(osg::NodeVisitor* nv)
@@ -557,8 +611,7 @@ namespace SceneUtil
     void RigGeometry::accept(osg::PrimitiveFunctor& func) const
     {
         // Intersection tests read vertices the GPU path did not update.
-        if (mCpuPoseStale)
-            const_cast<RigGeometry*>(this)->skinOnCpu();
+        const_cast<RigGeometry*>(this)->skinOnCpu();
         getGeometry(mLastFrameNumber)->accept(func);
     }
 

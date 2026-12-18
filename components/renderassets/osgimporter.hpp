@@ -76,6 +76,15 @@ namespace RenderAssets
         // Reimport after changing indices, primitive modes or channel bindings.
         static MeshStream importMeshStream(const osg::Geometry& geometry, unsigned uvUnit = 0);
         static void updateMeshStream(const osg::Geometry& geometry, MeshStream& stream);
+        // Hardware instancing, as OpenMW's groundcover sets it up: every
+        // primitive set draws the same number of instances, placed by the
+        // per-instance vertex attributes 6 (xyz offset, w uniform scale) and
+        // 7 (XYZ Euler angles in radians). The mesh importers above return one
+        // unplaced copy of such geometry. Zero for ordinary geometry.
+        static std::size_t instanceCount(const osg::Geometry& geometry);
+        // One placement per instance; throws std::invalid_argument for
+        // instancing that does not follow the convention above.
+        static std::vector<Render::MeshInstance> importInstances(const osg::Geometry& geometry);
         static Render::SamplerState importSampler(const osg::Texture& texture);
         void clear();
 

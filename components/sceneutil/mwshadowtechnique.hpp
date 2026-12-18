@@ -219,6 +219,21 @@ namespace SceneUtil {
             unsigned int feedFrame = 0;
             const char* lastStatus = nullptr;
             unsigned int logFrame = 0;
+            /// The last feed measurement, reused while the feed and the view are unchanged.
+            struct Measured
+            {
+                bool valid = false;
+                bool percentile = false;
+                osg::Matrixd viewProjection;
+                osg::Vec3d eye;
+                const char* reject = nullptr;
+                double farthest = 0.0;
+                double nearPercentile = 0.0;
+                double eyeMove = 0.0;
+                double rotationDeg = 0.0;
+                std::size_t used = 0;
+                std::size_t total = 0;
+            } measured;
         };
 
         class ViewDependentData : public osg::Referenced

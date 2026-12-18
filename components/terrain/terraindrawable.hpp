@@ -29,7 +29,7 @@ namespace Terrain
     /**
      * Subclass of Geometry that supports built in multi-pass rendering and built in LightListCallback.
      */
-    class TerrainDrawable : public osg::Geometry
+    class TerrainDrawable final : public osg::Geometry
     {
     public:
         osg::Object* cloneType() const override { return new TerrainDrawable(); }

@@ -15,7 +15,7 @@ if [[ ! -x "${APPDIR}/usr/bin/openmw-launcher" ]]; then
     exit 1
 fi
 
-"${ROOT}/enhanced/scripts/check-static-allocator.sh" "${BUILD_DIR}" "${APPDIR}"
+bash "${ROOT}/enhanced/scripts/check-static-allocator.sh" "${BUILD_DIR}" "${APPDIR}"
 
 # Current linuxdeploy-plugin-qt symlinks Qt translations into usr/translations
 # but does not create the directory itself.

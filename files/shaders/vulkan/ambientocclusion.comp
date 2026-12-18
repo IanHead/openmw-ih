@@ -1,0 +1,98 @@
+#version 450
+// Native ambient occlusion, first pass: trace occlusion at half resolution
+// from a finished scene depth (scalable ambient obscurance, McGuire et al.).
+// Writes R: occlusion (1 = open), G: view depth, for the filter pass.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D sceneDepth;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D outOcclusion;
+
+layout(push_constant) uniform Parameters
+{
+    mat4 viewFromClip;
+    vec4 clipFromTexel; // depth texel centre to clip xy: scale, offset
+    ivec4 region; // pass rectangle in depth texels: x, y, width, height
+    vec4 settings; // world radius, depth texels per world unit at unit distance, depth of empty sky
+}
+p;
+
+const int Taps = 10;
+const float Turns = 7.0;
+const float MaxDepth = 65000.0;
+
+vec3 viewPosition(ivec2 texel, float depth)
+{
+    vec2 ndc = (vec2(texel) + 0.5) * p.clipFromTexel.xy + p.clipFromTexel.zw;
+    vec4 view = p.viewFromClip * vec4(ndc, depth, 1.0);
+    return view.xyz / view.w;
+}
+
+void main()
+{
+    ivec2 low = p.region.xy;
+    ivec2 high = p.region.xy + p.region.zw - 1;
+    ivec2 target = low / 2 + ivec2(gl_GlobalInvocationID.xy);
+    ivec2 texel = target * 2;
+    if (any(greaterThan(texel, high)))
+        return;
+    texel = max(texel, low);
+    float depth = texelFetch(sceneDepth, texel, 0).r;
+    if (depth == p.settings.z)
+    {
+        imageStore(outOcclusion, target, vec4(1.0, MaxDepth, 0.0, 0.0));
+        return;
+    }
+    vec3 centre = viewPosition(texel, depth);
+    float distance = -centre.z;
+    float stored = clamp(distance, 0.0, MaxDepth);
+    // Radius on screen; too small to resolve far away.
+    float reach = p.settings.x * p.settings.y / max(distance, 1e-3);
+    if (reach < 1.5)
+    {
+        imageStore(outOcclusion, target, vec4(1.0, stored, 0.0, 0.0));
+        return;
+    }
+    float fade = smoothstep(1.5, 4.0, reach);
+    reach = min(reach, 96.0);
+    float radius = reach * distance / p.settings.y;
+
+    // Surface normal from the depth of the nearer neighbour on each axis.
+    ivec2 left = clamp(texel + ivec2(-1, 0), low, high), right = clamp(texel + ivec2(1, 0), low, high);
+    ivec2 below = clamp(texel + ivec2(0, -1), low, high), above = clamp(texel + ivec2(0, 1), low, high);
+    vec3 l = viewPosition(left, texelFetch(sceneDepth, left, 0).r);
+    vec3 r = viewPosition(right, texelFetch(sceneDepth, right, 0).r);
+    vec3 b = viewPosition(below, texelFetch(sceneDepth, below, 0).r);
+    vec3 a = viewPosition(above, texelFetch(sceneDepth, above, 0).r);
+    vec3 dx = abs(l.z - centre.z) < abs(r.z - centre.z) ? centre - l : r - centre;
+    vec3 dy = abs(b.z - centre.z) < abs(a.z - centre.z) ? centre - b : a - centre;
+    vec3 normal = cross(dx, dy);
+    float length2 = dot(normal, normal);
+    if (!(length2 > 1e-20))
+    {
+        imageStore(outOcclusion, target, vec4(1.0, stored, 0.0, 0.0));
+        return;
+    }
+    normal *= inversesqrt(length2);
+    // Towards the viewer, whichever way the image rows run.
+    if (dot(normal, centre) > 0.0)
+        normal = -normal;
+
+    float rotation = fract(52.9829189 * fract(dot(vec2(target), vec2(.06711056, .00583715)))) * 6.2831853;
+    float radius2 = radius * radius;
+    // Depth quantisation and the flat-shaded normal must not self-occlude.
+    float bias = 0.04 * radius + 0.002 * distance;
+    float sum = 0.0;
+    for (int i = 0; i < Taps; ++i)
+    {
+        float alpha = (float(i) + 0.5) / float(Taps);
+        float angle = alpha * Turns * 6.2831853 + rotation;
+        ivec2 tap = clamp(texel + ivec2(vec2(cos(angle), sin(angle)) * (alpha * reach)), low, high);
+        vec3 offset = viewPosition(tap, texelFetch(sceneDepth, tap, 0).r) - centre;
+        float offset2 = dot(offset, offset);
+        float falloff = max(radius2 - offset2, 0.0);
+        sum += falloff * falloff * falloff * max((dot(offset, normal) - bias) / (offset2 + 0.01 * radius2), 0.0);
+    }
+    float occlusion = max(0.0, 1.0 - sum * radius * 5.0 / (radius2 * radius2 * radius2 * float(Taps)));
+    imageStore(outOcclusion, target, vec4(mix(1.0, occlusion, fade), stored, 0.0, 0.0));
+}

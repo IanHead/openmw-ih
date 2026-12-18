@@ -713,6 +713,64 @@ namespace
         EXPECT_NO_THROW(importer.importMeshBuffers(*geometry));
     }
 
+    TEST(RenderMeshImport, GroundcoverInstancingBecomesPlacementsAndOtherInstancingIsRejected)
+    {
+        auto geometry = triangle();
+        EXPECT_EQ(RenderAssets::OsgImporter::instanceCount(*geometry), 0u);
+        EXPECT_THROW(RenderAssets::OsgImporter::importInstances(*geometry), std::invalid_argument);
+
+        // Shader-driven instancing without OpenMW's placement attributes.
+        geometry->getPrimitiveSet(0)->setNumInstances(2);
+        EXPECT_THROW(RenderAssets::OsgImporter::importMeshBuffers(*geometry), std::invalid_argument);
+        EXPECT_THROW(RenderAssets::OsgImporter::importInstances(*geometry), std::invalid_argument);
+
+        // Groundcover: attribute 6 is offset and scale, attribute 7 Euler angles.
+        const float quarter = static_cast<float>(osg::PI_2);
+        osg::ref_ptr<osg::Vec4Array> offsets = new osg::Vec4Array;
+        offsets->push_back(osg::Vec4f(10, 20, 30, 2));
+        offsets->push_back(osg::Vec4f(-1, -2, -3, 0.5f));
+        osg::ref_ptr<osg::Vec3Array> rotations = new osg::Vec3Array;
+        rotations->push_back(osg::Vec3f(0, 0, 0));
+        rotations->push_back(osg::Vec3f(0, 0, quarter));
+        geometry->setVertexAttribArray(6, offsets, osg::Array::BIND_PER_VERTEX);
+        geometry->setVertexAttribArray(7, rotations, osg::Array::BIND_PER_VERTEX);
+        EXPECT_EQ(RenderAssets::OsgImporter::instanceCount(*geometry), 2u);
+        // The mesh itself is one unplaced copy.
+        const auto ordinary = RenderAssets::OsgImporter::importMeshBuffers(*triangle());
+        const auto instanced = RenderAssets::OsgImporter::importMeshBuffers(*geometry);
+        EXPECT_EQ(instanced.mVertices.size(), ordinary.mVertices.size());
+        EXPECT_EQ(instanced.mIndices, ordinary.mIndices);
+
+        const auto placements = RenderAssets::OsgImporter::importInstances(*geometry);
+        ASSERT_EQ(placements.size(), 2u);
+        const auto place = [&](std::size_t instance, const osg::Vec3f& point) {
+            const auto& rows = placements[instance].mModelFromInstance;
+            osg::Vec3f result;
+            for (unsigned row = 0; row < 3; ++row)
+                result[row] = rows[row * 4] * point.x() + rows[row * 4 + 1] * point.y() + rows[row * 4 + 2] * point.z()
+                    + rows[row * 4 + 3];
+            return result;
+        };
+        const auto expectNear = [](const osg::Vec3f& actual, const osg::Vec3f& expected) {
+            EXPECT_NEAR(actual.x(), expected.x(), 1e-4f);
+            EXPECT_NEAR(actual.y(), expected.y(), 1e-4f);
+            EXPECT_NEAR(actual.z(), expected.z(), 1e-4f);
+        };
+        expectNear(place(0, osg::Vec3f(1, 2, 3)), osg::Vec3f(12, 24, 36));
+        // Morrowind turns clockwise about Z, as Misc::Convert::makeOsgQuat does.
+        const osg::Quat turn(quarter, osg::Vec3f(0, 0, -1));
+        expectNear(place(1, osg::Vec3f(1, 2, 3)), turn * osg::Vec3f(0.5f, 1, 1.5f) + osg::Vec3f(-1, -2, -3));
+        expectNear(place(1, osg::Vec3f(1, 0, 0)), osg::Vec3f(-1, -2.5f, -3));
+
+        // A single explicit instance is still placed; too few placements are not.
+        geometry->getPrimitiveSet(0)->setNumInstances(1);
+        EXPECT_EQ(RenderAssets::OsgImporter::instanceCount(*geometry), 1u);
+        EXPECT_EQ(RenderAssets::OsgImporter::importInstances(*geometry).size(), 1u);
+        geometry->getPrimitiveSet(0)->setNumInstances(3);
+        EXPECT_THROW(RenderAssets::OsgImporter::importInstances(*geometry), std::invalid_argument);
+        EXPECT_THROW(RenderAssets::OsgImporter::importMeshBuffers(*geometry), std::invalid_argument);
+    }
+
     TEST(RenderMeshImport, ResidentBuffersPreserveFullAssetChannelsForEveryIndexWidth)
     {
         for (unsigned width : { 1u, 2u, 4u })

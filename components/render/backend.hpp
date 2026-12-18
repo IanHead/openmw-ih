@@ -88,6 +88,7 @@ namespace Render
     using TextureHandle = Handle<struct TextureTag>;
     using EffectHandle = Handle<struct EffectTag>;
     using SkinHandle = Handle<struct SkinTag>;
+    using InstanceHandle = Handle<struct InstanceTag>;
 
     enum class TargetFormat : std::uint8_t
     {
@@ -170,6 +171,9 @@ namespace Render
         std::uint64_t mIndirectCommands = 0;
         // Pipeline, descriptor-set and vertex/index buffer bindings.
         std::uint64_t mStateBinds = 0;
+        // Draws repeated depth-only ahead of shading (Pass::mDepthPrepass);
+        // their calls and commands are included in the counts above.
+        std::uint64_t mPrepassDraws = 0;
         bool mBindless = false;
         bool mIndirect = false;
     };
@@ -300,6 +304,37 @@ namespace Render
     // out[j] = dot(row j, (x, y, z, 1)).
     using SkinMatrix = std::array<float, 12>;
 
+    // Hardware instancing. One placement of an instanced mesh: the first three
+    // rows of an affine instance-to-model matrix acting on column vectors
+    // (model[j] = dot(row j, (x, y, z, 1))). Its linear part, a rotation times
+    // a positive uniform scale, also transforms normals.
+    struct MeshInstance
+    {
+        std::array<float, 12> mModelFromInstance{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+    };
+    static_assert(sizeof(MeshInstance) == 48);
+
+    // Animation and distance fade shared by a frame's groundcover (grass),
+    // following OpenMW's groundcover shader: wind harmonics by world position
+    // and time, bending away from the player, and a fade to nothing at the
+    // rendering distance.
+    struct GroundcoverState
+    {
+        // World-space position of the player's feet.
+        std::array<float, 3> mPlayerPosition{};
+        float mWindSpeed = 0;
+        // Simulation seconds; any offset by a multiple of 2 pi is equivalent.
+        float mTime = 0;
+        // View distances. Alpha fades out between them; instances whose origin
+        // lies beyond mFadeEnd are not drawn. A nonpositive end disables both.
+        float mFadeStart = 0;
+        float mFadeEnd = 0;
+        // 0: none, 1: by horizontal distance, 2: also by height above the feet.
+        std::uint8_t mStompMode = 0;
+        // 0: gentle (range 50, push 20), 1: reduced (80, 40), 2: MGE XE (150, 60).
+        std::uint8_t mStompIntensity = 0;
+    };
+
     enum class BlendMode : std::uint8_t
     {
         Opaque,
@@ -353,7 +388,9 @@ namespace Render
     {
         static constexpr std::uint32_t MaxLightsPerCluster = 512;
         // View-space lights packed exactly like LightSet entries, nearest
-        // first: a full cluster keeps the nearest lights.
+        // first: a full cluster keeps the nearest lights. Except
+        // mPosition[3]: the light's PointShadowSet slot plus one, or zero
+        // when it casts no point-light shadow.
         std::vector<PointLight> mPoints;
         // Column-major view-to-clip projection that defines the screen tiles.
         // Only its x, y and w rows matter; any depth convention is accepted.
@@ -407,6 +444,19 @@ namespace Render
         float mCameraLockedDistance = 48;
         bool mReset = false;
         bool mFrameGeneration = false;
+    };
+
+    // Scene content kinds for per-category GPU timings of a pass.
+    enum class DrawCategory : std::uint8_t
+    {
+        Other,
+        Terrain,
+        Static,
+        Object,
+        Actor,
+        Groundcover,
+        Particles,
+        Count
     };
 
     struct Draw
@@ -502,6 +552,22 @@ namespace Render
             Normal
         };
         PbrBake mPbrBake = PbrBake::None;
+        // Shade point lights from the pass's clustered set, when it has one.
+        bool mClusteredLights = true;
+        // Hardware instancing: draw the mesh once per MeshInstance of this
+        // set, in a single draw. Each vertex is placed by its instance before
+        // the draw's model transforms apply. Instanced draws are ordinary
+        // surfaces: never shadow casters, water, sky, distortion or PBR bakes.
+        InstanceHandle mInstances;
+        // First three rows of the affine model-to-world matrix (see
+        // MeshInstance), locating world-space groundcover animation.
+        std::array<float, 12> mWorldFromModel{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+        // Animates and fades an instanced draw as groundcover; alpha is then
+        // the texture's alpha times the fade. Null: rigid instances.
+        std::shared_ptr<const GroundcoverState> mGroundcover;
+        // Diagnostics only (Pass::mCategoryTimings): what kind of scene
+        // content this draw is. Never affects rendering.
+        DrawCategory mCategory = DrawCategory::Other;
     };
 
     enum class EffectBlendFactor : std::uint8_t
@@ -540,6 +606,29 @@ namespace Render
         auto operator<=>(const EffectBlend&) const = default;
     };
 
+    // [Shaders] vulkan ambient occlusion = native. Half-resolution ambient
+    // occlusion is computed from the finished depth of the scene pass that
+    // carries this, and attenuates ambient and indirect light (never direct
+    // light) in the surface shaders of the next frame's scene pass, which
+    // finds each fragment's occlusion by reprojecting it into this view.
+    // Occlusion costs one frame of latency and no extra geometry pass;
+    // fragments whose history is missing or belongs to another surface
+    // (disocclusions, moving objects, a camera cut) are left unoccluded.
+    struct AmbientOcclusionFrame
+    {
+        // Sampling radius in world units, and the strength of the result
+        // (1: as computed).
+        float mRadius = 96;
+        float mIntensity = 1;
+        // This view: clip space (as rendered) to view space.
+        std::array<float, 16> mViewFromClip = IdentityTransform;
+        // This view's view space to the clip space of the scene pass whose
+        // depth produced the stored occlusion (the previous frame's).
+        std::array<float, 16> mHistoryClipFromView = IdentityTransform;
+        // False: no usable history (first frame, camera cut): unoccluded.
+        bool mHistoryValid = false;
+    };
+
     struct SceneEnvironment
     {
         // View-space position dotted with xyz gives a world-Z displacement.
@@ -573,6 +662,15 @@ namespace Render
         inline constexpr std::uint32_t ParallaxOcclusion = 4;
         inline constexpr std::uint32_t TerrainBlending = 8;
         inline constexpr std::uint32_t PointShadows = 16;
+        // The view's lit surfaces take ambient occlusion from the frame's
+        // AmbientOcclusionFrame history (the window scene only).
+        inline constexpr std::uint32_t AmbientOcclusion = 32;
+        // The view's PBR surfaces are wet by the frame's Pass::mWetness.
+        inline constexpr std::uint32_t Wetness = 64;
+        // Developer diagnostics (OPENMW_VULKAN_FEATURE_CYCLE): skip sun shadow
+        // sampling; shade lit surfaces as plain albedo.
+        inline constexpr std::uint32_t DebugNoSunShadows = 1u << 30;
+        inline constexpr std::uint32_t DebugUnlit = 1u << 29;
     }
 
     struct Pass
@@ -616,10 +714,25 @@ namespace Render
         // Nonzero: reduce this scene pass's depth to an occlusion tile grid,
         // returned later by Backend::takeOcclusionDepth with the same tag.
         std::uint64_t mOcclusionTag = 0;
+        // [Shaders] vulkan rain wetness: how wet the world's surfaces are (0 dry
+        // to 1 soaked). Frame-wide: the first scene pass with a value sets it for
+        // every view carrying SceneFeature::Wetness.
+        float mWetness = 0;
+        // Native ambient occlusion for this scene pass (see AmbientOcclusionFrame).
+        std::shared_ptr<const AmbientOcclusionFrame> mAmbientOcclusion{};
         // Clustered point lighting for this pass's lit draws. The first set in
         // the frame is used; passes carrying it share one grid. Other passes
         // keep per-draw light lists.
         std::shared_ptr<const ClusteredLightSet> mClusteredLights{};
+        // Allow a depth pre-pass: before shading a run of reorderable opaque
+        // draws the backend may first draw its solid surfaces depth-only, so
+        // that hidden fragments are rejected instead of shaded. The pass's
+        // final colour and depth are unchanged. For passes with heavy opaque
+        // overdraw (the main scene view).
+        bool mDepthPrepass = false;
+        // With GPU timings on, also time this pass's draws by content kind
+        // (Draw::mCategory and material), reported as "<label>: <kind>".
+        bool mCategoryTimings = false;
     };
 
     // GPU occlusion input: farthest view distance per screen tile (row 0 at the
@@ -653,6 +766,8 @@ namespace Render
         bool mBindless = false;
         std::uint32_t mBindlessCapacity = 0;
         bool mIndirectDraws = false;
+        // Draw::mInstances (hardware-instanced groundcover) is supported.
+        bool mInstancing = false;
     };
 
     enum class PresentMode
@@ -684,6 +799,23 @@ namespace Render
         // The caller will call Backend::precompile at startup: skip the
         // serial warm-up compiles when targets appear until it has run.
         bool mPrecompile = false;
+        // Honour Pass::mDepthPrepass (needs dynamic raster state, draw
+        // grouping and mSortOpaqueDraws; ignored otherwise).
+        bool mDepthPrepass = true;
+        // With a depth pre-pass and Pass::mTerrainSnapshot: before the terrain
+        // is shaded, lay down the later solid surfaces depth-only, pushed
+        // back beyond the terrain blending distance, so terrain hidden well
+        // behind them is not shaded. The final image is unchanged.
+        bool mTerrainOccluders = true;
+        // Compile the surface shaders with native ambient occlusion
+        // (AmbientOcclusionFrame) and rain wetness (Pass::mWetness). Surface
+        // pipelines are specialised on these, so that a disabled feature
+        // costs nothing; enabling one takes a restart.
+        bool mAmbientOcclusion = false;
+        bool mRainWetness = false;
+        // Draw shadow casters that test neither alpha nor a clip plane
+        // without a fragment stage (same depth, no texture work).
+        bool mSolidShadowCasters = true;
     };
 
     // What the caller's settings can render, for Backend::precompile. The
@@ -697,6 +829,8 @@ namespace Render
         bool mSkinning = false;
         bool mClusteredLights = false;
         bool mOcclusion = false;
+        // Hardware-instanced groundcover surfaces (Draw::mInstances).
+        bool mGroundcover = false;
         // FSR 3.1 render size for the current window size; zero for none.
         std::uint32_t mUpscaleWidth = 0;
         std::uint32_t mUpscaleHeight = 0;
@@ -798,6 +932,17 @@ namespace Render
         }
         virtual void releaseMesh(MeshHandle mesh) = 0;
         virtual void releaseTexture(TextureHandle texture) = 0;
+        // Immutable per-instance placements for Draw::mInstances; available
+        // when DeviceInfo::mInstancing is set. Submitted frames retain their
+        // storage after release.
+        virtual InstanceHandle createInstances(std::span<const MeshInstance>)
+        {
+            throw std::runtime_error("This renderer does not support hardware instancing");
+        }
+        virtual void releaseInstances(InstanceHandle)
+        {
+            throw std::runtime_error("This renderer does not support hardware instancing");
+        }
         // GPU skinning. Without support, callers keep skinning on the CPU.
         virtual bool supportsSkinning() { return false; }
         virtual SkinHandle createSkin(const SkinData&)
@@ -839,7 +984,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 31;
+    inline constexpr std::uint32_t BackendAbi = 36;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

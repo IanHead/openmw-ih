@@ -250,9 +250,18 @@ float wpbrFade(float x)
 
 // Point-light shadow visibility; defined by pointshadows.glsl (1.0 when disabled).
 float pointLightVisibility(vec3 lightPosition, float radius, vec3 normal);
+float pointLightVisibilityIndexed(float slotCode, vec3 normal);
 
 vec3 wpbrShade(WareyaSurface s, InstanceData data, float shadowing)
 {
+    // Screen-space occlusion joins the material's (ambient terms only).
+    s.ao *= sceneAmbientOcclusion;
+    float wet = surfaceWetness(s.normal);
+    if (wet > 0.0)
+    {
+        s.albedo *= mix(1.0, 0.62, wet);
+        s.roughness = mix(s.roughness, min(s.roughness, 0.09), wet);
+    }
     vec3 ambientBias = vec3(0.0);
     vec3 olight = vec3(0.0);
     vec3 sunDir = pbrUnit(data.sunPosition.xyz);
@@ -292,7 +301,9 @@ vec3 wpbrShade(WareyaSurface s, InstanceData data, float shadowing)
         }
         falloff *= cutoff * pointLightFarFade(data.lighting, viewPosition, radius);
         // Shadowing scales direct light only; the light's ambient term remains.
-        float visibility = pointLightVisibility(lights[index].position.xyz, radius, s.normal);
+        float visibility = (data.lighting.z & ClusteredLightsFlag) != 0u
+            ? pointLightVisibilityIndexed(lights[index].position.w, s.normal)
+            : pointLightVisibility(lights[index].position.xyz, radius, s.normal);
         vec3 lightDir = delta / max(lightDistance, 1e-6);
         olight += wpbrLight(s, visibility, lightDir, radius + 0.0001, falloff, cutoff, lights[index].ambient.rgb,
             lights[index].diffuse.rgb * WPBR_LIGHT_STRENGTH, ambientBias);
@@ -327,22 +338,42 @@ mat3 wpbrTangentFrame(vec3 viewPos, vec2 coords)
 
 const float WPBR_PARALLAX_SCALE = 0.04;
 const float WPBR_PARALLAX_BIAS = -(WPBR_PARALLAX_SCALE * 0.5);
+// Parallax fades out smoothly instead of switching off at a hard cutoff.
+// The view-distance fade ends inside the closest terrain composite-map switch
+// (one cell at lod factor 1), where layered terrain loses its height maps.
+const float WPBR_PARALLAX_FADE_START = 4096.0;
+const float WPBR_PARALLAX_FADE_END = 7680.0;
+// Squared UV change per pixel: displacement is sub-pixel past this footprint.
+const float WPBR_PARALLAX_FOOTPRINT_START = 0.0025;
+const float WPBR_PARALLAX_FOOTPRINT_END = 0.01;
+// Parallax strength of this fragment (0 = off) and its height-map LOD, shared
+// with self-shadowing so both fade together.
+float wpbrParallaxFade = 0.0;
+float wpbrParallaxLod = 0.0;
 
 // Linear scan plus binary search against the height stored in the normal map alpha.
 // Returns the displaced UV; the shading frame keeps the original derivatives.
 vec2 wpbrParallaxOcclusion(PbrMap heightMap, vec2 coords, vec3 viewPos, out mat3 frame)
 {
     frame = mat3(0.0);
+    wpbrParallaxFade = 0.0;
+    // All derivatives and implicit LODs before any per-pixel early return.
     vec2 ddx = dFdx(coords);
     vec2 ddy = dFdy(coords);
-    if (dot(ddx, ddx) > 0.01 || dot(ddy, ddy) > 0.01)
-        return coords;
-    frame = wpbrTangentFrame(viewPos, coords);
-    if (abs(determinant(frame)) < 1e-12)
-        return coords;
-    vec3 eye = inverse(frame) * normalize(-viewPos);
+    mat3 tangentFrame = wpbrTangentFrame(viewPos, coords);
     float lod = max(textureQueryLod(pbrTexture(heightMap), coords).y, 0.0);
-    float scale = WPBR_PARALLAX_SCALE * 0.7;
+    float footprint = max(dot(ddx, ddx), dot(ddy, ddy));
+    float fade = (1.0 - smoothstep(WPBR_PARALLAX_FOOTPRINT_START, WPBR_PARALLAX_FOOTPRINT_END, footprint))
+        * (1.0 - smoothstep(WPBR_PARALLAX_FADE_START, WPBR_PARALLAX_FADE_END, length(viewPos)));
+    if (fade <= 0.0 || abs(determinant(tangentFrame)) < 1e-12)
+        return coords;
+    frame = tangentFrame;
+    wpbrParallaxFade = fade;
+    wpbrParallaxLod = lod;
+    pbrParallaxInverse = inverse(frame);
+    vec3 eye = pbrParallaxInverse * normalize(-viewPos);
+    // Scaling the depth scales the displacement continuously down to zero.
+    float scale = WPBR_PARALLAX_SCALE * 0.7 * fade;
     vec3 ray = eye * vec3(-scale, scale, -1.0);
     ray.y = -ray.y;
     if (ray.z > -0.15)
@@ -355,42 +386,62 @@ vec2 wpbrParallaxOcclusion(PbrMap heightMap, vec2 coords, vec3 viewPos, out mat3
     const float stepSize = (1.0 / steps) * 0.9999;
     float start = 0.0;
     float end = 1.0;
+    // Heights already sampled at the interval's ends and at the ray origin
+    // (parameter zero): the final interpolation reads none again.
+    float startHeight = 0.0, endHeight = 0.0, originHeight = 0.0;
     for (float i = 0.0; i <= 1.0; i += stepSize)
     {
         vec3 expected = mix(origin, target, i);
+        float height = textureLod(pbrTexture(heightMap), expected.xy, lod).a;
+        if (i == 0.0)
+            originHeight = height;
         start = i - stepSize;
         end = i;
-        if (textureLod(pbrTexture(heightMap), expected.xy, lod).a > expected.z)
+        startHeight = endHeight;
+        endHeight = height;
+        if (height > expected.z)
             break;
     }
     for (int i = 0; i < 4; ++i)
     {
         float t = (start + end) * 0.5;
         vec3 expected = mix(origin, target, t);
-        if (textureLod(pbrTexture(heightMap), expected.xy, lod).a > expected.z)
+        float height = textureLod(pbrTexture(heightMap), expected.xy, lod).a;
+        if (height > expected.z)
+        {
             end = t;
+            endHeight = height;
+        }
         else
+        {
             start = t;
+            startHeight = height;
+        }
     }
+    // An interval starting before the origin is clamped to it.
     vec3 a3 = mix(origin, target, max(start, 0.0));
     vec3 b3 = mix(origin, target, end);
-    float a = a3.z - textureLod(pbrTexture(heightMap), a3.xy, lod).a;
-    float b = textureLod(pbrTexture(heightMap), b3.xy, lod).a - b3.z;
+    float a = a3.z - (start > 0.0 ? startHeight : originHeight);
+    float b = endHeight - b3.z;
     return mix(a3, b3, a / (abs(a + b) + 0.0001)).xy;
 }
 
 // Cheap heightfield self-shadowing toward the sun (wareya's selfShadowApprox).
-float wpbrSelfShadow(PbrMap heightMap, vec2 coords, mat3 frame, vec3 sunDirView)
+float wpbrSelfShadow(PbrMap heightMap, vec2 coords, vec3 sunDirView)
 {
-    if (abs(determinant(frame)) < 1e-12)
+    // A positive fade implies wpbrParallaxOcclusion accepted the frame.
+    if (wpbrParallaxFade <= 0.0)
         return 1.0;
-    vec3 sunTangent = inverse(frame) * sunDirView;
+    vec3 sunTangent = pbrParallaxInverse * sunDirView;
     sunTangent /= abs(sunTangent.z) + 0.2;
     const float strength = 6.0;
     const float bodge = 0.03;
-    float h0 = textureLod(pbrTexture(heightMap), coords, 2.0).a;
-    float h1 = textureLod(pbrTexture(heightMap), coords + sunTangent.xy * bodge, 2.0).a;
+    // At least the minified footprint: a fixed fine level aliases at distance.
+    float lod = max(wpbrParallaxLod, 2.0);
+    float h0 = textureLod(pbrTexture(heightMap), coords, lod).a;
+    float h1 = textureLod(pbrTexture(heightMap), coords + sunTangent.xy * bodge, lod).a;
     float expected = h0 + length(sunTangent.xy) * abs(bodge * 1.1);
-    return expected < h1 ? clamp(1.0 - (h1 - expected) * strength, 0.0, 1.0) : 1.0;
+    float shadow = expected < h1 ? clamp(1.0 - (h1 - expected) * strength, 0.0, 1.0) : 1.0;
+    return mix(1.0, shadow, wpbrParallaxFade);
 }
 #endif

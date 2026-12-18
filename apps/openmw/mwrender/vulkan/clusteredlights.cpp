@@ -34,7 +34,27 @@ namespace MWRender::Vulkan
         return mActive;
     }
 
-    std::shared_ptr<const Render::ClusteredLightSet> ClusteredLights::build(osg::Camera& camera, unsigned frameNumber)
+    void ClusteredLights::assignShadowSlots(std::span<const SceneUtil::LightSource* const> shadowSources)
+    {
+        // position.w: point-shadow slot + 1, or 0 without a shadow. (The
+        // constant attenuation it used to repeat is attenuation.x.)
+        if (!mSet || mSources.size() != mSet->mPoints.size())
+            return;
+        for (std::size_t i = 0; i < mSources.size(); ++i)
+        {
+            float code = 0;
+            for (std::size_t slot = 0; slot < shadowSources.size(); ++slot)
+                if (shadowSources[slot] && shadowSources[slot] == mSources[i])
+                {
+                    code = static_cast<float>(slot + 1);
+                    break;
+                }
+            mSet->mPoints[i].mPosition[3] = code;
+        }
+    }
+
+    std::shared_ptr<const Render::ClusteredLightSet> ClusteredLights::build(
+        osg::Camera& camera, unsigned frameNumber, std::span<const SceneUtil::LightSource* const> shadowSources)
     {
         auto* manager = mManager.get();
         if (!mActive || !manager)
@@ -61,6 +81,7 @@ namespace MWRender::Vulkan
             if (++mMissedFrames % 600 == 1)
                 Log(Debug::Warning) << "Vulkan clustered lighting: no light list for the main view this frame ("
                                     << mMissedFrames << " so far); reusing the previous frame's lights";
+            assignShadowSlots(shadowSources);
             return mSet;
         }
 
@@ -120,13 +141,19 @@ namespace MWRender::Vulkan
                 }))
                 continue;
             // Nearest light surface first, as OpenGL clustered lighting sorts.
-            mSorted.emplace_back(center.length2() - radius * radius, packed);
+            mSorted.push_back({ center.length2() - radius * radius, packed, source });
         }
         std::stable_sort(mSorted.begin(), mSorted.end(),
-            [](const auto& left, const auto& right) { return left.first < right.first; });
+            [](const auto& left, const auto& right) { return left.mKey < right.mKey; });
         set.mPoints.reserve(mSorted.size());
-        for (const auto& [key, light] : mSorted)
-            set.mPoints.push_back(light);
+        mSources.clear();
+        mSources.reserve(mSorted.size());
+        for (const auto& entry : mSorted)
+        {
+            set.mPoints.push_back(entry.mLight);
+            mSources.push_back(entry.mSource);
+        }
+        assignShadowSlots(shadowSources);
         return mSet;
     }
 }

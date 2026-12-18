@@ -3,6 +3,8 @@
 
 // Surface, water, sky, distortion, overlay, solid surface. Fixed when creating a pipeline,
 // allowing the driver to eliminate unrelated work and varyings.
+// 14 (MaterialShader::DepthOnly): the depth pre-pass, this stage alone, position only.
+// 19 (MaterialShader::DepthShell): the same, pushed away from the viewer.
 layout(constant_id = 0) const uint materialShader = 0u;
 #ifdef NATIVE_PBR
 const bool receivesShadows = materialShader == 11u || materialShader == 12u;
@@ -32,6 +34,30 @@ layout(location = 2) in vec4 inColor;
 layout(location = 3) in float inAlpha;
 layout(location = 4) in vec2 inMaskUV;
 layout(location = 5) in vec3 inNormal;
+#ifdef INSTANCED
+// Hardware-instanced surfaces (groundcover). Instance rate: the rows of this
+// placement's affine instance-to-model matrix (rotation times uniform scale).
+layout(location = 6) in vec4 inInstanceRow0;
+layout(location = 7) in vec4 inInstanceRow1;
+layout(location = 8) in vec4 inInstanceRow2;
+// The draw's own record, constant over its instances (instance rate, zero
+// stride). gl_InstanceIndex counts placements here, so inDraw.x names the
+// draw's InstanceData. inDraw.y: 1 groundcover animation and fade, 2 stomp,
+// 4 height-sensitive stomp, bits 3-4 stomp intensity; z, w: fade start and
+// end view distances (float bits).
+layout(location = 9) in uvec4 inDraw;
+layout(location = 10) in vec4 inWorldRow0;
+layout(location = 11) in vec4 inWorldRow1;
+layout(location = 12) in vec4 inWorldRow2;
+// xyz: world X and Y axes in model space; w: time and wind speed.
+layout(location = 13) in vec4 inModelX;
+layout(location = 14) in vec4 inModelY;
+// World-space position of the player's feet.
+layout(location = 15) in vec4 inPlayer;
+#define DRAW_INDEX inDraw.x
+#else
+#define DRAW_INDEX uint(gl_InstanceIndex)
+#endif
 
 #include "sceneinstance.glsl"
 #ifdef NATIVE_PBR
@@ -73,6 +99,11 @@ layout(location = 18) flat out uvec4 pbrSlots;
 #endif
 #endif
 
+// The depth pre-pass draws surfaces once with the DepthOnly pipeline and then
+// with their shading pipeline, compiled from this file with other constants
+// and defines. Both must rasterize exactly the same depth and coverage.
+invariant gl_Position;
+
 vec3 safeNormal(vec3 value)
 {
     return value * inversesqrt(max(dot(value, value), 1e-12));
@@ -84,16 +115,122 @@ float specularTerm(vec3 normal, vec3 direction, vec3 eye, float shininess)
     return pow(max(dot(normal, safeNormal(direction + eye)), 0.0), max(shininess, 1e-4));
 }
 
+#ifdef INSTANCED
+// OpenMW's groundcover animation (compatibility/groundcover.vert): wind
+// harmonics by world position, plus bending away from the player's feet.
+vec2 groundcoverDisplacement(vec3 worldPosition, float height)
+{
+    // The whole displacement scales with height; rooted vertices stay put.
+    if (height <= 0.0)
+        return vec2(0.0);
+    float time = inModelX.w;
+    vec3 windVec = vec3(vec2(inModelY.w), 1.0);
+    float v = length(windVec);
+    vec2 displace = 2.0 * windVec.xy + 0.1;
+    vec2 harmonics = (1.0 - 0.10 * v) * sin(1.0 * time + worldPosition.xy / 1100.0);
+    harmonics += (1.0 - 0.04 * v) * cos(2.0 * time + worldPosition.xy / 750.0);
+    harmonics += (1.0 + 0.14 * v) * sin(3.0 * time + worldPosition.xy / 500.0);
+    harmonics += (1.0 + 0.28 * v) * sin(5.0 * time + worldPosition.xy / 200.0);
+    vec2 stomp = vec2(0.0);
+    if ((inDraw.y & 2u) != 0u)
+    {
+        // Maximum distance from the player that grass is affected by
+        // stomping, and the maximum distance stomping can move it: gentle,
+        // reduced and MGE XE intensity.
+        uint level = (inDraw.y >> 3u) & 3u;
+        float range = level == 0u ? 50.0 : level == 1u ? 80.0 : 150.0;
+        float push = level == 0u ? 20.0 : level == 1u ? 40.0 : 60.0;
+        vec2 away = worldPosition.xy - inPlayer.xy;
+        float d = length(away);
+        if (d < range && d > 0.0)
+            stomp = (push / d - push / range) * away;
+        if ((inDraw.y & 4u) != 0u)
+            stomp *= clamp((worldPosition.z - inPlayer.z) / height, 0.0, 1.0);
+    }
+    return clamp(0.02 * height, 0.0, 1.0) * (harmonics * displace + stomp);
+}
+#endif
+
+// Lambert term toward a light. Groundcover is lit from both sides, dimmed
+// where the lit side faces away from the viewer (OpenMW's GROUNDCOVER lambert).
+float diffuseTerm(vec3 normal, vec3 toLight, vec3 position)
+{
+    float lambert = dot(normal, toLight);
+#ifdef INSTANCED
+    if ((inDraw.y & 1u) != 0u)
+    {
+        float eyeCosine = dot(normal, safeNormal(position));
+        if (lambert < 0.0)
+        {
+            lambert = -lambert;
+            eyeCosine = -eyeCosine;
+        }
+        return lambert * clamp(-8.0 * (1.0 - 0.3) * eyeCosine + 1.0, 0.3, 1.0);
+    }
+#endif
+    return max(lambert, 0.0);
+}
+
 void main()
 {
-    InstanceData data = instances[gl_InstanceIndex];
+    InstanceData data = instances[DRAW_INDEX];
 #ifdef BINDLESS
     textureSlots = data.textureSlots.xy;
 #ifdef NATIVE_PBR
     pbrSlots = data.pbrSlots;
 #endif
 #endif
-    gl_Position = data.clipFromModel * vec4(inPosition, 1.0);
+#ifdef INSTANCED
+    vec4 instancePosition = vec4(inPosition, 1.0);
+    vec3 modelPosition = vec3(dot(inInstanceRow0, instancePosition), dot(inInstanceRow1, instancePosition),
+        dot(inInstanceRow2, instancePosition));
+    vec3 modelNormal = vec3(dot(inInstanceRow0.xyz, inNormal), dot(inInstanceRow1.xyz, inNormal),
+        dot(inInstanceRow2.xyz, inNormal));
+    bool groundcover = (inDraw.y & 1u) != 0u;
+    float groundcoverFade = 1.0;
+    bool groundcoverCulled = false;
+    if (groundcover)
+    {
+        vec4 placed = vec4(modelPosition, 1.0);
+        vec3 worldPosition = vec3(dot(inWorldRow0, placed), dot(inWorldRow1, placed), dot(inWorldRow2, placed));
+        vec2 displacement = groundcoverDisplacement(worldPosition, inPosition.z);
+        modelPosition += inModelX.xyz * displacement.x + inModelY.xyz * displacement.y;
+        float fadeStart = uintBitsToFloat(inDraw.z);
+        float fadeEnd = uintBitsToFloat(inDraw.w);
+        if (fadeEnd > 0.0)
+        {
+            // Whole instances vanish past the rendering distance; nearer
+            // ones fade out by their own view distance.
+            vec4 origin = vec4(inInstanceRow0.w, inInstanceRow1.w, inInstanceRow2.w, 1.0);
+            groundcoverCulled = length((data.viewFromModel * origin).xyz) > fadeEnd;
+            float viewDistance = length((data.viewFromModel * vec4(modelPosition, 1.0)).xyz);
+            groundcoverFade = 1.0 - smoothstep(fadeStart, fadeEnd, viewDistance);
+        }
+    }
+#else
+    vec3 modelPosition = inPosition;
+    vec3 modelNormal = inNormal;
+#endif
+    gl_Position = data.clipFromModel * vec4(modelPosition, 1.0);
+#ifdef INSTANCED
+    if (groundcoverCulled)
+        gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+#else
+    // Depth pre-pass: no fragment stage reads the outputs.
+    if (materialShader == 14u)
+        return;
+    // Terrain occluder shell (MaterialShader::DepthShell): the same surface
+    // pushed fog.color.x units away from the viewer along view depth. Each
+    // vertex keeps its pixel; fog.depthProjection holds the projection's
+    // depth and w rows (clip z = x * view z + y, clip w = z * view z + w).
+    if (materialShader == 19u)
+    {
+        vec4 p = fog.depthProjection;
+        float viewZ = (gl_Position.w - p.w) / p.z - fog.color.x;
+        gl_Position.z = (p.x * viewZ + p.y) / (p.z * viewZ + p.w) * gl_Position.w;
+        return;
+    }
+#endif
     bool reversedDepth = (data.lighting.z & 8u) != 0u;
     if (surfaceShader == 6u && !hardwareDepthClamp)
         gl_Position.z = clamp(gl_Position.z, 0.0, max(gl_Position.w, 0.0));
@@ -116,7 +253,9 @@ void main()
     if (mode >= 1u && mode <= 4u)
         lightingColor.rgb = decodeSrgb(lightingColor.rgb);
 #endif
-    vec4 diffuse = (mode == 2u || mode == 4u) ? lightingColor : data.diffuse;
+    // Shadow casters (6) take per-vertex alpha in ambient-and-diffuse mode
+    // only, as OpenGL's shadow casting shader does.
+    vec4 diffuse = (mode == 2u || (mode == 4u && surfaceShader != 6u)) ? lightingColor : data.diffuse;
     vec3 ambient = (mode == 2u || mode == 3u) ? lightingColor.rgb : data.ambient.rgb;
     vec3 emission = (mode == 1u ? lightingColor.rgb : data.emission.rgb) * data.emission.a;
     vec3 specular = (mode == 5u ? vertexColor.rgb : data.specular.rgb) * data.ambient.a;
@@ -125,6 +264,12 @@ void main()
     skyAtmosphere = data.ambient;
     opacity = data.parameters.z;
     color = surfaceShader == 2u ? vertexColor * data.tint : diffuse * data.tint;
+#ifdef INSTANCED
+    // OpenMW's groundcover takes alpha from the texture and the distance fade
+    // alone; material and vertex alpha do not take part.
+    if (groundcover)
+        color.a = groundcoverFade;
+#endif
     if (surfaceShader == 1u)
     {
         // Water computes its own optical opacity, independent of mesh alpha.
@@ -153,9 +298,9 @@ void main()
     // surfaces in those passes need neither a view transform nor normalized
     // normals; fog already uses reciprocal clip W in the fragment shader.
     viewPosition = litSurface || clipping || surfaceShader == 1u || fog.heightFog.x > 0.0
-        ? (data.viewFromModel * vec4(inPosition, 1.0)).xyz : vec3(0.0);
+        ? (data.viewFromModel * vec4(modelPosition, 1.0)).xyz : vec3(0.0);
     viewNormal = litSurface || surfaceShader == 1u || (writeNormals && surfaceShader != 2u)
-        ? safeNormal(mat3(data.normalFromModel) * inNormal) : vec3(0.0, 0.0, 1.0);
+        ? safeNormal(mat3(data.normalFromModel) * modelNormal) : vec3(0.0, 0.0, 1.0);
     if (receivesShadows)
     {
         vec4 receiver = vec4(viewPosition + viewNormal * shadows.parameters.z, 1.0);
@@ -166,7 +311,7 @@ void main()
     }
     clipDistance = clipping ? dot(vec4(viewPosition, 1.0), data.clipPlane) : 1.0;
 #ifdef NATIVE_PBR
-    pbrInstance = uint(gl_InstanceIndex);
+    pbrInstance = DRAW_INDEX;
     sunDiffuseColor = ambient;
     sunSpecularColor = emission;
     specularColor = specular;
@@ -183,9 +328,10 @@ void main()
     // Opposing hemispheres average to authored ambient, channel by channel.
     vec3 ambientLight = data.sunAmbient.rgb * (vec3(1.0) + fog.hemisphere.rgb * facingSky);
     vec3 lit = ambient * ambientLight + emission;
-    lit += diffuse.rgb * data.sunDiffuse.rgb * max(dot(normal, direction), 0.0);
+    float sunLambert = diffuseTerm(normal, direction, position);
+    lit += diffuse.rgb * data.sunDiffuse.rgb * sunLambert;
     if (receivesShadows)
-        sunDiffuseColor = diffuse.rgb * data.sunDiffuse.rgb * max(dot(normal, direction), 0.0) * data.tint.rgb;
+        sunDiffuseColor = diffuse.rgb * data.sunDiffuse.rgb * sunLambert * data.tint.rgb;
     vec3 highlights = vec3(0.0);
     if (hasSpecular && any(notEqual(data.sunSpecular.rgb, vec3(0.0))))
         highlights = specular * data.sunSpecular.rgb * specularTerm(normal, direction, eye, data.specular.w);
@@ -216,7 +362,7 @@ void main()
         attenuation *= pointLightFarFade(data.lighting, position, falloff.w);
         lit += attenuation
             * (ambient * lights[lightIndex].ambient.rgb
-                + diffuse.rgb * lights[lightIndex].diffuse.rgb * max(dot(normal, toLight), 0.0));
+                + diffuse.rgb * lights[lightIndex].diffuse.rgb * diffuseTerm(normal, toLight, position));
         if (hasSpecular)
         {
             vec3 lightSpecular = lights[lightIndex].specular.rgb;

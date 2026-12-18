@@ -220,6 +220,16 @@ namespace SceneUtil
         bool mGpuMode = false;
         std::shared_ptr<const GpuOcclusionDepth> mGpuDepth;
         double mGpuMargin = 0;
+        // Max-depth pyramid of mGpuDepth (level 0 is the tile grid itself),
+        // rebuilt once per published depth: a test reads at most 4x4 cells.
+        struct GpuDepthLevel
+        {
+            unsigned mWidth = 0, mHeight = 0;
+            std::vector<float> mFarthest;
+        };
+        std::vector<GpuDepthLevel> mGpuLevels;
+        const GpuOcclusionDepth* mGpuLevelsSource = nullptr;
+        void buildGpuLevels();
         MaskedOcclusionCulling* mMOC;
         MaskedOcclusionCulling* mMOCTerrainOnly; // terrain-only snapshot for building visibility tests
         osg::Matrixd mViewProjection;

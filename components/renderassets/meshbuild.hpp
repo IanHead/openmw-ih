@@ -45,6 +45,10 @@ namespace RenderAssets
     // without a file-hash ancestor (object paging merges, water, debug and
     // other generated meshes) is not an asset: neither optimised nor cached.
     StaticMeshTraits classifyStaticMesh(const osg::Geometry& geometry);
+    // False: classifyStaticMesh decides from the geometry alone. True: it
+    // walks the scene graph above the geometry (parents and their state
+    // sets), which only the thread that owns the scene may do.
+    bool staticMeshNeedsScene(const osg::Geometry& geometry);
 
     // Content hash of everything importMeshBuffers() reads (positions,
     // normals, colours, both UV channels, bindings and primitive sets), plus
@@ -52,11 +56,10 @@ namespace RenderAssets
     // array/primitive types, whose bytes cannot be read generically.
     std::optional<MeshCacheKey> staticMeshKey(const osg::Geometry& geometry, unsigned uvUnit, std::uint32_t traitBits);
 
-    // Converting and optimising costs about 0.4 us per triangle; a cache
-    // hit costs a file open (about 0.5-1 ms on Windows with real-time
-    // scanning) plus the read. Smaller meshes are faster to rebuild than to
-    // load, so only meshes at least this large are written to the disk cache.
-    inline constexpr std::size_t MinCachedTriangles = 4096;
+    // Every optimised asset mesh is kept, so a mesh is only ever optimised
+    // once. Large meshes get their own file; small ones go to the cache's
+    // single pack file, where a hit is one read from an open file.
+    inline constexpr std::size_t MinCachedTriangles = 1;
     // Triangle count implied by the primitive sets, before degenerate
     // triangles are dropped; deterministic for the same source geometry.
     std::size_t estimatedTriangles(const osg::Geometry& geometry);

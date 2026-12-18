@@ -87,10 +87,10 @@ Shaders Settings
    :range: true, false
    :default: true
 
-   Vulkan only, with the ``wareya`` lighting model. Materials with a
-   normal-height map (``normal height map pattern``, height in the alpha
-   channel) get parallax occlusion mapping and parallax self-shadowing from
-   the sun.
+   Vulkan only, with either PBR lighting model (``native`` or ``wareya``).
+   Materials with a normal-height map (``normal height map pattern``, height
+   in the alpha channel) get parallax occlusion mapping and parallax
+   self-shadowing from the sun. The effect fades out smoothly with distance.
 
 .. omw-setting::
    :title: gpu skinning
@@ -136,21 +136,24 @@ Shaders Settings
    converting and optimising again. Entries are keyed by a hash of the source
    geometry, the conversion parameters (including ``vulkan mesh optimization``)
    and a format version, and carry a checksum; corrupted or outdated entries
-   are ignored and deleted. Writes happen on a background thread. Only meshes
-   loaded from model files, with at least 4096 triangles, are cached: smaller
-   meshes convert and optimise faster than a cache file can be opened, so
-   they are always rebuilt. The directory may be deleted at any time. Takes
-   effect after a restart.
+   are ignored and deleted. Writes happen on a background thread. Every mesh
+   loaded from a model file is cached, so it is optimised only once: large
+   meshes get one file each, smaller ones are appended to a single pack file
+   (``meshes.ompack``) whose index is read at startup, so loading one costs a
+   single read from an already open file. The directory may be deleted at any
+   time. Takes effect after a restart.
 
 .. omw-setting::
    :title: vulkan mesh cache size
    :type: int
    :range: 16 to 65536
-   :default: 512
+   :default: 2048
 
-   Size limit of the ``vulkan mesh cache`` in MiB. When it is exceeded, the
-   least recently used entries are deleted until the cache is 10% below the
-   limit. Takes effect after a restart.
+   Size limit of the ``vulkan mesh cache`` in MiB. The pack file of small
+   meshes may use up to three quarters of it; once full, further small meshes are stored
+   as single files, and a pack found larger than that at startup is started
+   anew. When single files exceed the remainder, the least recently used ones
+   are deleted until they are 10% below it. Takes effect after a restart.
 
 .. omw-setting::
    :title: vulkan mesh prebuild
@@ -316,6 +319,51 @@ Shaders Settings
    .. note::
 
       It is highly recommended to use this with per-pixel lighting enabled as vertex lighting can cause light pop at screen edges.
+
+.. omw-setting::
+   :title: vulkan ambient occlusion
+   :type: string
+   :range: off, native
+   :default: off
+
+   Vulkan renderer only. ``native`` computes ambient occlusion at half
+   resolution from the scene depth of each finished frame and applies it in the
+   surface shaders of the next frame, to ambient and indirect light only:
+   direct sunlight and lamp light are not darkened. It costs far less than
+   screen-space ambient occlusion post-processing shaders, which it is meant to
+   replace: remove those (HBAO, VAIO and similar) from the post-processing
+   chain when enabling it, or surfaces are darkened twice.
+
+.. omw-setting::
+   :title: vulkan rain wetness
+   :type: boolean
+   :range: true, false
+   :default: false
+
+   Vulkan renderer with ``native pbr``. In rain and thunderstorms outdoor
+   surfaces darken and turn glossy, most where they face the sky, following
+   the weather transition. This is surface wetness only, computed in the
+   material shaders at no measurable cost. It does not draw rain streaks,
+   puddles, ripples or reflections, which post-processing shaders such as
+   wetworld add.
+
+.. omw-setting::
+   :title: vulkan ambient occlusion radius
+   :type: float32
+   :range: 8 to 512
+   :default: 96
+
+   Sampling radius of native ambient occlusion in world units (about 70 to a
+   metre).
+
+.. omw-setting::
+   :title: vulkan ambient occlusion intensity
+   :type: float32
+   :range: 0 to 4
+   :default: 1.0
+
+   Strength of native ambient occlusion: 1 uses the computed occlusion, lower
+   values fade it out, higher values deepen it.
 
 .. omw-setting::
    :title: vulkan clustered lighting

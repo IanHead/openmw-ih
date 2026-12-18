@@ -33,6 +33,18 @@ namespace RenderAssets
         };
         static_assert(sizeof(Header) == 64);
 
+        // Pack file: PackHeader, then records of { uint32 length, entry bytes }.
+        // Each entry is exactly what encode() produces, including its key.
+        constexpr std::array<char, 8> PackMagic{ 'O', 'M', 'W', 'V', 'K', 'P', 'A', 'K' };
+        constexpr std::uint32_t PackVersion = 1;
+        struct PackHeader
+        {
+            std::array<char, 8> mMagic;
+            std::uint32_t mVersion;
+            std::uint32_t mByteOrder;
+        };
+        static_assert(sizeof(PackHeader) == 16);
+
         std::array<std::uint64_t, 2> checksum(Header header, std::span<const std::byte> payload)
         {
             header.mChecksum = {};
@@ -108,9 +120,11 @@ namespace RenderAssets
         return created;
     }
 
-    MeshDiskCache::MeshDiskCache(std::filesystem::path directory, std::uint64_t capacity)
+    MeshDiskCache::MeshDiskCache(
+        std::filesystem::path directory, std::uint64_t capacity, std::uint64_t packedEntryBytes)
         : mDirectory(std::move(directory))
         , mCapacity(capacity)
+        , mPackedEntryBytes(packedEntryBytes)
     {
         mThread = std::thread([this] { run(); });
     }
@@ -184,6 +198,37 @@ namespace RenderAssets
 
     std::optional<MeshBuffers> MeshDiskCache::load(const MeshCacheKey& key)
     {
+        std::optional<PackEntry> packed;
+        {
+            // Pack entries are only reachable through the index; the startup
+            // scan is one directory listing plus the pack's record headers.
+            std::unique_lock lock(mMutex);
+            mDrained.wait(lock, [&] { return mIndexed; });
+            if (const auto it = mPackIndex.find(key); it != mPackIndex.end())
+                packed = it->second;
+            else if (!mIndex.contains(key))
+            {
+                // Known absent: no file open on the hot path.
+                ++mStats.mMisses;
+                return std::nullopt;
+            }
+        }
+        if (packed)
+        {
+            auto bytes = readPack(*packed);
+            auto mesh = bytes ? decode(key, *bytes) : std::nullopt;
+            std::lock_guard lock(mMutex);
+            if (!mesh)
+            {
+                // Dead space stays in the pack; the entry is rebuilt and re-appended.
+                mPackIndex.erase(key);
+                ++mStats.mCorrupt;
+                ++mStats.mMisses;
+                return std::nullopt;
+            }
+            ++mStats.mHits;
+            return mesh;
+        }
         std::vector<std::byte> bytes;
         {
             std::ifstream file(path(key), std::ios::binary | std::ios::ate);
@@ -228,7 +273,7 @@ namespace RenderAssets
     {
         {
             std::lock_guard lock(mMutex);
-            if (mPendingWrites.contains(key) || mIndex.contains(key))
+            if (mPendingWrites.contains(key) || mIndex.contains(key) || mPackIndex.contains(key))
                 return true;
             if (mIndexed)
                 return false;
@@ -241,7 +286,7 @@ namespace RenderAssets
     {
         {
             std::unique_lock lock(mMutex);
-            if (mPendingWrites.contains(key) || mIndex.contains(key))
+            if (mPendingWrites.contains(key) || mIndex.contains(key) || mPackIndex.contains(key))
                 return;
             if (wait)
                 mDrained.wait(lock, [&] { return mStopping || mPendingBytes < MaxPendingBytes; });
@@ -286,8 +331,8 @@ namespace RenderAssets
     {
         std::lock_guard lock(mMutex);
         auto result = mStats;
-        result.mEntries = mIndex.size();
-        result.mBytes = mBytes;
+        result.mEntries = mIndex.size() + mPackIndex.size();
+        result.mBytes = mBytes + mPackBytes;
         result.mPendingBytes = mPendingBytes;
         result.mIndexed = mIndexed;
         return result;
@@ -322,6 +367,7 @@ namespace RenderAssets
         }
         for (const auto& file : stale)
             std::filesystem::remove(file, error);
+        scanPack();
         std::lock_guard lock(mMutex);
         for (const auto& [key, entry] : found)
             if (mIndex.emplace(key, entry).second)
@@ -329,8 +375,132 @@ namespace RenderAssets
         mIndexed = true;
     }
 
+    void MeshDiskCache::scanPack()
+    {
+        const auto file = mDirectory / PackName;
+        std::error_code error;
+        const auto size = std::filesystem::file_size(file, error);
+        if (error)
+            return;
+        const auto reset = [&](std::string_view reason) {
+            Log(Debug::Info) << "Vulkan mesh cache: starting a new mesh pack (" << reason << ")";
+            std::filesystem::remove(file, error);
+        };
+        if (size > packCapacity())
+            return reset("the old one exceeds three quarters of the cache size limit");
+        std::ifstream in(file, std::ios::binary);
+        PackHeader header{};
+        if (!in.read(reinterpret_cast<char*>(&header), sizeof(header)) || header.mMagic != PackMagic
+            || header.mVersion != PackVersion || header.mByteOrder != ByteOrder)
+            return reset("unknown or outdated format");
+        std::vector<std::pair<MeshCacheKey, PackEntry>> found;
+        std::uint64_t offset = sizeof(PackHeader);
+        while (offset + sizeof(std::uint32_t) + sizeof(Header) <= size)
+        {
+            std::uint32_t length = 0;
+            Header entry{};
+            in.seekg(static_cast<std::streamoff>(offset));
+            if (!in.read(reinterpret_cast<char*>(&length), sizeof(length)) || length < sizeof(Header)
+                || offset + sizeof(length) + length > size
+                || !in.read(reinterpret_cast<char*>(&entry), sizeof(entry)) || entry.mMagic != Magic
+                || entry.mHeaderSize != sizeof(Header))
+                break;
+            // Entries of another format version stay unreachable dead space.
+            if (entry.mVersion == MeshCacheFormatVersion)
+                found.emplace_back(MeshCacheKey{ entry.mKey }, PackEntry{ offset + sizeof(length), length });
+            offset += sizeof(length) + length;
+        }
+        in.close();
+        if (offset != size)
+        {
+            // An interrupted append: drop the torn tail so new records follow valid ones.
+            std::filesystem::resize_file(file, offset, error);
+            if (error)
+                return reset("could not repair an interrupted write");
+        }
+        std::lock_guard lock(mMutex);
+        for (const auto& [key, entry] : found)
+            mPackIndex[key] = entry;
+        mPackBytes = offset;
+    }
+
+    bool MeshDiskCache::writePack(Job& job)
+    {
+        {
+            std::lock_guard lock(mMutex);
+            if (mPackFull)
+                return false;
+            if (mPackBytes + sizeof(std::uint32_t) + job.mBytes.size() > packCapacity())
+            {
+                mPackFull = true;
+                Log(Debug::Info) << "Vulkan mesh cache: mesh pack reached " << mPackBytes / 1048576.0
+                                 << " MiB (three quarters of vulkan mesh cache size); further small meshes use single files";
+                return false;
+            }
+        }
+        const auto file = mDirectory / PackName;
+        if (!mPackWriter.is_open())
+        {
+            mPackWriter.open(file, std::ios::binary | std::ios::app);
+            if (!mPackWriter)
+                return false;
+        }
+        std::uint64_t start;
+        {
+            std::lock_guard lock(mMutex);
+            start = mPackBytes;
+        }
+        if (start == 0)
+        {
+            const PackHeader header{ PackMagic, PackVersion, ByteOrder };
+            mPackWriter.write(reinterpret_cast<const char*>(&header), sizeof(header));
+            start = sizeof(header);
+        }
+        const auto length = static_cast<std::uint32_t>(job.mBytes.size());
+        mPackWriter.write(reinterpret_cast<const char*>(&length), sizeof(length));
+        mPackWriter.write(reinterpret_cast<const char*>(job.mBytes.data()), job.mBytes.size());
+        // Readers use a separate handle: publish only flushed records.
+        mPackWriter.flush();
+        if (!mPackWriter)
+        {
+            mPackWriter.close();
+            std::lock_guard lock(mMutex);
+            mPackFull = true; // Disk full or read-only: stop trying this session.
+            return false;
+        }
+        std::lock_guard lock(mMutex);
+        mPackIndex[job.mKey] = { start + sizeof(length), length };
+        mPackBytes = start + sizeof(length) + length;
+        ++mStats.mWrites;
+        mStats.mWriteBytes += job.mBytes.size();
+        return true;
+    }
+
+    std::optional<std::vector<std::byte>> MeshDiskCache::readPack(const PackEntry& entry)
+    {
+        std::vector<std::byte> bytes(static_cast<std::size_t>(entry.mSize));
+        std::lock_guard lock(mPackReadMutex);
+        if (!mPackReader.is_open())
+        {
+            mPackReader.open(mDirectory / PackName, std::ios::binary);
+            if (!mPackReader)
+                return std::nullopt;
+        }
+        // Appends since the last read lie past the previous end of file.
+        mPackReader.clear();
+        mPackReader.seekg(static_cast<std::streamoff>(entry.mOffset));
+        if (!mPackReader.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())))
+        {
+            mPackReader.clear();
+            return std::nullopt;
+        }
+        return bytes;
+    }
+
     void MeshDiskCache::write(Job& job)
     {
+        if (job.mBytes.size() < mPackedEntryBytes && writePack(job))
+            return;
         const auto target = path(job.mKey);
         auto temporary = target;
         temporary += ".";
@@ -372,10 +542,12 @@ namespace RenderAssets
         std::uint64_t target;
         {
             std::lock_guard lock(mMutex);
-            if (mBytes <= mCapacity)
+            // Single files get whatever the pack does not use.
+            const std::uint64_t capacity = mCapacity - std::min(mPackBytes, mCapacity);
+            if (mBytes <= capacity)
                 return;
             // Hysteresis: one sort frees a tenth of the capacity.
-            target = mCapacity - mCapacity / 10;
+            target = capacity - capacity / 10;
             order.reserve(mIndex.size());
             for (const auto& [key, entry] : mIndex)
                 order.emplace_back(entry.mStamp, key);
@@ -446,6 +618,7 @@ namespace RenderAssets
                             mBytes -= it->second.mSize;
                             mIndex.erase(it);
                         }
+                        mPackIndex.erase(job.mKey);
                         break;
                     }
                 }

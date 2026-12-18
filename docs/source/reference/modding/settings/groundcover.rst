@@ -13,6 +13,13 @@ Groundcover Settings
    not via "content". These objects are assumed to have no collision and cannot be interacted with,
    allowing them to be merged and animated efficiently regardless of player distance.
 
+   Both renderers draw each grass page with hardware instancing, animate it with the same wind
+   and trampling, fade it out over the last tenth of the ``rendering distance``, and never let
+   it cast shadows. Both also light groundcover per vertex from both sides, because legacy
+   grass is authored for vertex lighting. The Vulkan renderer keeps doing so with ``native pbr``
+   under either ``pbr lighting model``: only grass with its own normal, specular or PBR maps is
+   shaded per pixel, as OpenGL does for grass with a normal map.
+
 .. omw-setting::
    :title: density
    :type: float32
@@ -99,3 +106,6 @@ Groundcover Settings
    
 
    When enabled, groundcover will receive lighting from point light sources.
+
+   The Vulkan renderer honours this setting with ``vulkan clustered lighting`` as well. OpenGL's
+   clustered lighting always lights groundcover from the clusters.

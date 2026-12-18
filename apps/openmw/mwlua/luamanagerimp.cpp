@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 
@@ -346,6 +347,23 @@ namespace MWLua
     void LuaManager::synchronizedUpdate()
     {
         mLua.protectedCall([&](LuaUtil::LuaView&) { synchronizedUpdateUnsafe(); });
+        // Developer aid: OPENMW_LUA_STATS_LOG=<seconds> writes the profiler's
+        // per-script usage table (needs [Lua] lua profiler = true) to the log,
+        // for headless runs without the in-game Lua profiler window. Note the
+        // profiler's count hook keeps LuaJIT in its interpreter while enabled.
+        static const double statsInterval = [] {
+            const char* value = std::getenv("OPENMW_LUA_STATS_LOG");
+            return value ? std::atof(value) : 0.0;
+        }();
+        if (statsInterval > 0 && LuaUtil::LuaState::isProfilerEnabled())
+        {
+            static auto next = std::chrono::steady_clock::now() + std::chrono::duration<double>(statsInterval);
+            if (std::chrono::steady_clock::now() >= next)
+            {
+                next = std::chrono::steady_clock::now() + std::chrono::duration<double>(statsInterval);
+                Log(Debug::Info) << "Lua usage stats:\n" << formatResourceUsageStats();
+            }
+        }
     }
 
     void LuaManager::synchronizedUpdateUnsafe()

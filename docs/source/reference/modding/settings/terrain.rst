@@ -227,10 +227,11 @@ Terrain Settings
    :title: terrain blending distance
    :type: float
    :range: 1 to 512
-   :default: 24
+   :default: 12
 
    Distance in world units over which an object fades into the terrain where
-   they meet. The fade needs both a small height above the terrain and terrain
+   they meet. The fade is strongest right at the contact line and never fully
+   replaces the object's colour (at most 75% terrain). The fade needs both a small height above the terrain and terrain
    close behind the surface along the line of sight. Upward-facing surfaces
    (platform tops, paving, floors) don't blend, so the terrain they cover never
    shows through; the effect is strongest on walls and rock sides.

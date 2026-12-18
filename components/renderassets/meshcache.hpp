@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -78,10 +79,13 @@ namespace RenderAssets
         bool mIndexed = false;
     };
 
-    // Persistent store of converted (and optionally optimised) static meshes:
-    // one file per entry, <directory>/<key>.omesh. Every entry carries a
+    // Persistent store of converted (and optionally optimised) static meshes.
+    // Large entries get one file each, <directory>/<key>.omesh; entries below
+    // PackedEntryBytes are appended to one pack file, <directory>/meshes.ompack,
+    // whose index is read once at startup, so a small mesh costs one read from
+    // an already open file instead of a file open. Every entry carries a
     // header with its key, format version and a checksum over header and
-    // payload; any mismatch is a miss and the file is removed.
+    // payload; any mismatch is a miss and the entry is dropped.
     //
     // load() reads synchronously on the calling thread (a mesh preparation
     // worker). Writes, LRU touches, deletions, the startup directory scan and
@@ -92,6 +96,9 @@ namespace RenderAssets
     {
     public:
         static constexpr const char* Extension = ".omesh";
+        static constexpr const char* PackName = "meshes.ompack";
+        // Encoded entries smaller than this go to the pack file.
+        static constexpr std::uint64_t PackedEntryBytes = 512ull << 10;
         // Queued write bytes above which store() drops (or blocks if asked).
         static constexpr std::uint64_t MaxPendingBytes = 64ull << 20;
 
@@ -99,7 +106,10 @@ namespace RenderAssets
         // driver and the startup pre-build. The capacity of the first opener wins.
         static std::shared_ptr<MeshDiskCache> open(const std::filesystem::path& directory, std::uint64_t capacity);
 
-        MeshDiskCache(std::filesystem::path directory, std::uint64_t capacity);
+        // packedEntryBytes: encoded entries below this size go to the pack
+        // file (0 stores every entry as its own file).
+        MeshDiskCache(std::filesystem::path directory, std::uint64_t capacity,
+            std::uint64_t packedEntryBytes = PackedEntryBytes);
         ~MeshDiskCache();
         MeshDiskCache(const MeshDiskCache&) = delete;
         MeshDiskCache& operator=(const MeshDiskCache&) = delete;
@@ -141,16 +151,26 @@ namespace RenderAssets
             std::uint64_t mSize = 0;
             std::int64_t mStamp = 0;
         };
+        struct PackEntry
+        {
+            std::uint64_t mOffset = 0;
+            std::uint64_t mSize = 0;
+        };
 
         std::filesystem::path path(const MeshCacheKey& key) const;
         void run();
         void scan();
         void write(Job& job);
+        void scanPack();
+        bool writePack(Job& job);
+        std::optional<std::vector<std::byte>> readPack(const PackEntry& entry);
+        std::uint64_t packCapacity() const { return mCapacity / 4 * 3; }
         void evict();
         void push(Job job);
 
         const std::filesystem::path mDirectory;
         const std::uint64_t mCapacity;
+        const std::uint64_t mPackedEntryBytes;
 
         mutable std::mutex mMutex;
         std::condition_variable mWake;
@@ -158,6 +178,13 @@ namespace RenderAssets
         std::deque<Job> mJobs;
         std::unordered_set<MeshCacheKey, MeshCacheKeyHash> mPendingWrites;
         std::unordered_map<MeshCacheKey, Entry, MeshCacheKeyHash> mIndex;
+        std::unordered_map<MeshCacheKey, PackEntry, MeshCacheKeyHash> mPackIndex;
+        std::uint64_t mPackBytes = 0; // Pack file size, including dead records.
+        bool mPackFull = false;
+        // Reads may come from any mesh worker; writes only from the cache thread.
+        std::mutex mPackReadMutex;
+        std::ifstream mPackReader;
+        std::ofstream mPackWriter;
         std::uint64_t mBytes = 0;
         std::uint64_t mPendingBytes = 0;
         bool mIndexed = false;
