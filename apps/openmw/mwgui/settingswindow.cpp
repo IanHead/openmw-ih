@@ -72,6 +72,9 @@ namespace
 
     const std::string_view checkButtonType = "CheckButton";
     const std::string_view sliderType = "Slider";
+    // Generic combo box bound to a string or integer setting. The layout supplies the item captions with AddItem and
+    // the matching setting values, in the same order, with UserString SettingValues ("a|b|c").
+    const std::string_view comboBoxType = "ComboBox";
 
     std::string_view getSettingType(MyGUI::Widget* widget)
     {
@@ -104,6 +107,72 @@ namespace
             min = MyGUI::utility::parseValue<T>(widget->getUserString(settingMin));
         if (!widget->getUserString(settingMax).empty())
             max = MyGUI::utility::parseValue<T>(widget->getUserString(settingMax));
+    }
+
+    std::vector<std::string_view> getSettingValues(MyGUI::Widget* widget)
+    {
+        std::vector<std::string_view> result;
+        std::string_view values = widget->getUserString("SettingValues");
+        while (!values.empty())
+        {
+            const std::size_t separator = values.find('|');
+            result.push_back(values.substr(0, separator));
+            if (separator == std::string_view::npos)
+                break;
+            values.remove_prefix(separator + 1);
+        }
+        return result;
+    }
+
+    // Looks up the setting a widget is bound to without throwing. Settings added by other branches may be absent from
+    // this build (or have a different type); such widgets are hidden instead of aborting the window construction.
+    template <class T>
+    Settings::SettingValue<T>* findSetting(MyGUI::Widget* widget)
+    {
+        try
+        {
+            return Settings::find<T>(getSettingCategory(widget), getSettingName(widget));
+        }
+        catch (const std::exception& e)
+        {
+            Log(Debug::Warning) << "Settings window: " << e.what();
+            return nullptr;
+        }
+    }
+
+    bool hasBoundSetting(MyGUI::Widget* widget)
+    {
+        const std::string_view type = getSettingType(widget);
+        if (type == checkButtonType)
+            return findSetting<bool>(widget) != nullptr;
+        if (type == sliderType)
+        {
+            const std::string_view valueType = getSettingValueType(widget);
+            if (valueType == "Float" || valueType == "Cell")
+                return findSetting<float>(widget) != nullptr;
+            return findSetting<int>(widget) != nullptr;
+        }
+        if (type == comboBoxType)
+        {
+            if (getSettingValueType(widget) == "Integer")
+                return findSetting<int>(widget) != nullptr;
+            return findSetting<std::string>(widget) != nullptr;
+        }
+        return true;
+    }
+
+    void hideInBox(MyGUI::Widget* widget)
+    {
+        // Box layouts skip children flagged Hidden; re-align the parent so the gap closes.
+        widget->setUserString("Hidden", "true");
+        widget->setVisible(false);
+        if (MyGUI::Widget* parent = widget->getParent())
+            parent->setSize(parent->getSize());
+    }
+
+    bool isVulkanRenderer()
+    {
+        return Settings::video().mRenderer.get() == "vulkan";
     }
 
     void updateMaxLightsComboBox(MyGUI::ComboBox* box)
@@ -175,6 +244,47 @@ namespace MWGui
             MyGUI::Widget* current = widgets.current();
 
             std::string_view type = getSettingType(current);
+            if (!type.empty() && !hasBoundSetting(current))
+            {
+                // Hide the enclosing optional group (or just the widget) rather than crash on an unknown setting.
+                if (init)
+                {
+                    Log(Debug::Warning) << "Settings window: hiding control for unavailable setting ["
+                                        << getSettingCategory(current) << "] " << getSettingName(current);
+                    MyGUI::Widget* toHide = current;
+                    for (MyGUI::Widget* w = current; w != nullptr; w = w->getParent())
+                    {
+                        if (w->getUserString("OptionalGroup") == "true")
+                        {
+                            toHide = w;
+                            break;
+                        }
+                    }
+                    hideInBox(toHide);
+                }
+                continue;
+            }
+            if (type == comboBoxType)
+            {
+                MyGUI::ComboBox* box = current->castType<MyGUI::ComboBox>();
+                const std::vector<std::string_view> values = getSettingValues(current);
+                std::string currentValue;
+                if (getSettingValueType(current) == "Integer")
+                    currentValue = std::to_string(findSetting<int>(current)->get());
+                else
+                    currentValue = findSetting<std::string>(current)->get();
+                const auto it = std::find(values.begin(), values.end(), currentValue);
+                if (it != values.end() && static_cast<std::size_t>(it - values.begin()) < box->getItemCount())
+                    box->setIndexSelected(static_cast<std::size_t>(it - values.begin()));
+                else
+                {
+                    // Value set by hand in settings.cfg that the list does not offer: show it verbatim.
+                    box->setIndexSelected(MyGUI::ITEM_NONE);
+                    box->setCaption(MyGUI::UString(currentValue));
+                }
+                if (init)
+                    box->eventComboChangePosition += MyGUI::newDelegate(this, &SettingsWindow::onComboBoxChanged);
+            }
             if (type == checkButtonType)
             {
                 std::string_view initialValue
@@ -277,6 +387,8 @@ namespace MWGui
         unusedSlider->setVisible(false);
 
         configureWidgets(mMainWidget, true);
+        // The renderer is chosen at launch (launcher / settings.cfg), so this only needs evaluating once.
+        updateRendererDependentWidgets(mMainWidget, isVulkanRenderer());
 
         setTitle("#{OMWEngine:SettingsWindow}");
 
@@ -709,7 +821,58 @@ namespace MWGui
         {
             Settings::get<bool>(getSettingCategory(sender), getSettingName(sender)).set(newState);
             apply();
+            notifyIfRestartRequired(sender);
             return;
+        }
+    }
+
+    void SettingsWindow::onComboBoxChanged(MyGUI::ComboBox* sender, size_t pos)
+    {
+        if (pos == MyGUI::ITEM_NONE)
+            return;
+
+        const std::vector<std::string_view> values = getSettingValues(sender);
+        if (pos >= values.size())
+        {
+            Log(Debug::Warning) << "Unexpected position " << pos << " for [" << getSettingCategory(sender) << "] "
+                                << getSettingName(sender);
+            return;
+        }
+
+        if (getSettingValueType(sender) == "Integer")
+        {
+            const std::string value(values[pos]);
+            findSetting<int>(sender)->set(MyGUI::utility::parseValue<int>(value));
+        }
+        else
+            findSetting<std::string>(sender)->set(std::string(values[pos]));
+
+        apply();
+        notifyIfRestartRequired(sender);
+    }
+
+    void SettingsWindow::notifyIfRestartRequired(MyGUI::Widget* sender)
+    {
+        if (sender->getUserString("RequiresRestart") == "true")
+            MWBase::Environment::get().getWindowManager()->interactiveMessageBox(
+                "#{OMWEngine:ChangeRequiresRestart}", { "#{Interface:OK}" }, true);
+    }
+
+    void SettingsWindow::updateRendererDependentWidgets(MyGUI::Widget* widget, bool vulkan)
+    {
+        MyGUI::EnumeratorWidgetPtr widgets = widget->getEnumerator();
+        while (widgets.next())
+        {
+            MyGUI::Widget* current = widgets.current();
+            if (current->getUserString("VulkanOnly") == "true")
+                current->setEnabled(vulkan);
+            else if (current->getUserString("VulkanHint") == "true")
+            {
+                // Shown only when the Vulkan-only controls are inert.
+                if (vulkan)
+                    hideInBox(current);
+            }
+            updateRendererDependentWidgets(current, vulkan);
         }
     }
 
