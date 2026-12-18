@@ -867,6 +867,8 @@ namespace
         auto* colors = static_cast<osg::Vec4Array*>(geometry->getColorArray());
         (*colors)[0] = osg::Vec4f(0, 0, 1, .75f);
         (*colors)[1] = osg::Vec4f(1, 1, 0, 1);
+        // In-place edits must be published; unchanged revisions keep packed channels.
+        colors->dirty();
         importer.updateMeshStream(*geometry, stream);
         EXPECT_EQ(stream.mVertices[0].mColor, (std::array<std::uint8_t, 4>{ 0, 0, 255, 191 }));
         EXPECT_FLOAT_EQ(stream.mVertices[0].mAlpha, .75f);
@@ -887,6 +889,8 @@ namespace
         auto stream = importer.importMeshStream(*geometry, 1);
         (*diffuse)[0] = osg::Vec2f(4, 5);
         (*blend)[0] = osg::Vec2f(.5f, .5f);
+        diffuse->dirty();
+        blend->dirty();
         importer.updateMeshStream(*geometry, stream);
         EXPECT_EQ(stream.mVertices[0].mUV, (std::array<float, 2>{ 4, 5 }));
         EXPECT_EQ(stream.mVertices[0].mMaskUV, (std::array<float, 2>{ .5f, .5f }));
