@@ -180,7 +180,18 @@ namespace
             EXPECT_EQ(rasterizer->TestRect(-0.1f, -0.1f, 0.1f, 0.1f, 5), MaskedOcclusionCulling::VISIBLE);
             std::vector<float> depth(512 * 256);
             rasterizer->ComputePixelDepthBuffer(depth.data(), false);
-            EXPECT_TRUE(std::all_of(depth.begin(), depth.end(), [](float z) { return std::isfinite(z) && z >= 0; }));
+            // Depth is 1/w: 0 is infinitely far and 1/near the closest. Pixels
+            // no occluder touched keep MOC's clear value -1 ("beyond infinity",
+            // never merged; every zMax >= -1 test passes, so they hide nothing).
+            // Anything else must be a real, finite depth in front of the camera.
+            constexpr float Cleared = -1.0f;
+            EXPECT_TRUE(std::all_of(depth.begin(), depth.end(), [](float z) {
+                return std::isfinite(z) && (z == Cleared || (z >= 0 && z <= 1.0f + 1e-5f));
+            }));
+            // The wall at w = 10, away from the thin diagonal triangles at w = 30.
+            EXPECT_NEAR(depth[128 * 512 + 384], 0.1f, 1e-3f);
+            // Left screen edge: outside the wall, the diagonals and the near-crossing triangle.
+            EXPECT_EQ(depth[128 * 512 + 2], Cleared);
             rasterizer->ClearBuffer();
             EXPECT_EQ(rasterizer->TestRect(-0.1f, -0.1f, 0.1f, 0.1f, 20), MaskedOcclusionCulling::VISIBLE);
         }

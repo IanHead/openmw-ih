@@ -1,6 +1,7 @@
 #include "imagemanager.hpp"
 
 #include <cassert>
+#include <osg/Texture> // BPTC enums
 #include <osgDB/Registry>
 
 #include <components/debug/debuglog.hpp>
@@ -50,6 +51,21 @@ namespace
             case GL_COMPRESSED_RGBA_S3TC_DXT1_EXT:
             case GL_COMPRESSED_RGBA_S3TC_DXT3_EXT:
             case GL_COMPRESSED_RGBA_S3TC_DXT5_EXT:
+                return true;
+        }
+        return false;
+    }
+
+    // osg::Image::isCompressed() does not report BPTC; osg::Image::isBPTC()
+    // only exists in some OSG builds, so test the formats directly.
+    bool isBPTC(osg::Image* image)
+    {
+        switch (image->getPixelFormat())
+        {
+            case GL_COMPRESSED_RGBA_BPTC_UNORM:
+            case GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM:
+            case GL_COMPRESSED_RGB_BPTC_SIGNED_FLOAT:
+            case GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT:
                 return true;
         }
         return false;
@@ -197,7 +213,9 @@ namespace Resource
             // Convert the image to the convention we expect
             if (image->getOrigin() == osg::Image::BOTTOM_LEFT && !disableFlip)
             {
-                if (image->isCompressed() && !isS3TC(image))
+                // isCompressed() misses BPTC (BC6H/BC7); flipping their blocks
+                // as raw rows would corrupt them.
+                if ((image->isCompressed() || isBPTC(image)) && !isS3TC(image))
                 {
                     // This is most likely a KTX texture that OSG can't flip
                     // We don't want it to be corrupted or displayed incorrectly, so bail

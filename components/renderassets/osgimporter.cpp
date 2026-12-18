@@ -512,6 +512,14 @@ namespace RenderAssets
             }
         }
 
+        // osg::Image::isCompressed() (OSG 3.6, including OpenMW's fork) does
+        // not list the BPTC formats, although sizes and isBPTC() handle them.
+        // Treat every block format this importer understands as compressed.
+        bool compressedImage(const osg::Image& image)
+        {
+            return image.isCompressed() || compression(image.getPixelFormat()).has_value();
+        }
+
         std::optional<Render::TextureFormat> pixelLayout(GLenum format)
         {
             using F = Render::TextureFormat;
@@ -562,16 +570,16 @@ namespace RenderAssets
             if (source.s() <= 0 || source.t() <= 0 || source.r() != 1 || !source.data())
                 throw std::invalid_argument("Model texture must contain a nonempty 2D image");
             const auto compressed = compression(source.getPixelFormat());
-            if (source.isCompressed() && !compressed)
+            if (compressedImage(source) && !compressed)
                 throw std::invalid_argument("Model texture uses an unsupported compression format");
             const bool cpuBlockDecode = compressed && *compressed >= Render::TextureFormat::BC1RGB
                 && *compressed <= Render::TextureFormat::BC3;
             if (decode && compressed && !cpuBlockDecode)
                 throw std::invalid_argument("Texture compression requires native device support");
-            if (source.isCompressed() && !preserveRows && source.getOrigin() != osg::Image::TOP_LEFT)
+            if (compressedImage(source) && !preserveRows && source.getOrigin() != osg::Image::TOP_LEFT)
                 throw std::invalid_argument(
                     "Compressed model textures must be normalized to top-left origin by the image loader");
-            if (!source.isCompressed())
+            if (!compressedImage(source))
                 switch (source.getDataType())
                 {
                     case GL_UNSIGNED_BYTE:
@@ -588,7 +596,7 @@ namespace RenderAssets
                 }
             const bool scalarConversion = !compressed && source.getDataType() != GL_UNSIGNED_BYTE;
             const bool floating = scalarConversion && !srgb(source.getInternalTextureFormat());
-            if (!source.isCompressed())
+            if (!compressedImage(source))
                 switch (source.getPixelFormat())
                 {
                     case GL_RGB:
@@ -881,7 +889,7 @@ namespace RenderAssets
         // Only builtin immutable images: stream/custom const accessors
         // may update private caches or pixels. The owner retains those paths.
         return typeid(source) == typeid(osg::Image) && source.getDataVariance() != osg::Object::DYNAMIC
-            && (source.getDataType() == GL_UNSIGNED_BYTE || source.getDataType() == GL_FLOAT) && !source.isCompressed()
+            && (source.getDataType() == GL_UNSIGNED_BYTE || source.getDataType() == GL_FLOAT) && !compressedImage(source)
             && pixelLayout(source.getPixelFormat()).has_value();
     }
 
@@ -904,7 +912,7 @@ namespace RenderAssets
         }
         if (!layout
             || (!compressed
-                && (source.isCompressed()
+                && (compressedImage(source)
                     || (source.getDataType() != GL_UNSIGNED_BYTE && source.getDataType() != GL_FLOAT)
                     || !source.isDataContiguous())))
             return {};
