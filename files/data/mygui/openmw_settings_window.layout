@@ -194,6 +194,35 @@
                         <Property key="TextAlign" value="Right"/>
                     </Widget>
                 </Widget>
+                <!-- Attack Wind-up Easing -->
+                <Widget type="Widget" position="300 344 290 54" align="Left Top">
+                    <Widget type="TextBox" skin="NormalText" position="0 0 290 16" align="Left Top" name="AnimationHoldEasingText">
+                        <UserString key="ToolTipType" value="Layout"/>
+                        <UserString key="ToolTipLayout" value="TextToolTip"/>
+                        <UserString key="Caption_Text" value="#{OMWEngine:AnimationHoldEasingTooltip}"/>
+                    </Widget>
+                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 20 290 14" align="Left Top">
+                        <Property key="Range" value="51"/>
+                        <Property key="Page" value="1"/>
+                        <Property key="WheelPage" value="1"/>
+                        <UserString key="SettingType" value="Slider"/>
+                        <UserString key="SettingCategory" value="Game"/>
+                        <UserString key="SettingName" value="animation hold easing"/>
+                        <UserString key="SettingValueType" value="Float"/>
+                        <UserString key="SettingMin" value="0"/>
+                        <UserString key="SettingMax" value="0.5"/>
+                        <UserString key="SettingLabelWidget" value="AnimationHoldEasingText"/>
+                        <UserString key="SettingLabelCaption" value="AnimationHoldEasingValue"/>
+                    </Widget>
+                    <Widget type="TextBox" skin="SandText" position="0 38 290 16" align="Left Top">
+                        <Property key="Caption" value="#{OMWEngine:AnimationHoldEasingLow}"/>
+                        <Property key="TextAlign" value="Left"/>
+                    </Widget>
+                    <Widget type="TextBox" skin="SandText" position="0 38 290 16" align="Left Top">
+                        <Property key="Caption" value="#{OMWEngine:SmoothSteppingTimeHigh}"/>
+                        <Property key="TextAlign" value="Right"/>
+                    </Widget>
+                </Widget>
             </Widget>
             <Widget type="TabItem">
                 <Property key="Caption" value=" #{OMWEngine:Audio} "/>
@@ -1437,8 +1466,7 @@
                                         </Widget>
                                     </Widget>
 
-                                    <!-- Mesh processing; settings come from the wip-meshes branch. The group hides itself
-                                         when this build does not define them. -->
+                                    <!-- Mesh processing. OptionalGroup: hides itself if a build lacks these settings. -->
                                     <Widget type="VBox" align="Stretch">
                                         <UserString key="HStretch" value="true"/>
                                         <UserString key="VStretch" value="false"/>
@@ -1475,6 +1503,7 @@
                                                 <UserString key="SettingCategory" value="Shaders"/>
                                                 <UserString key="SettingName" value="vulkan mesh prebuild"/>
                                                 <UserString key="SettingType" value="CheckButton"/>
+                                                <UserString key="RequiresRestart" value="true"/>
                                             </Widget>
                                             <Widget type="AutoSizedTextBox" skin="SandText">
                                                 <Property key="Caption" value="#{OMWEngine:VulkanMeshPrebuild}"/>
@@ -1515,14 +1544,14 @@
                                             </Widget>
                                             <Widget type="ScrollBar" skin="MW_HScroll" position="0 0 0 18" align="HStretch Top">
                                                 <UserString key="HStretch" value="true"/>
-                                                <Property key="Range" value="4033"/>
+                                                <Property key="Range" value="4081"/>
                                                 <Property key="Page" value="64"/>
                                                 <Property key="WheelPage" value="64"/>
                                                 <UserString key="SettingType" value="Slider"/>
                                                 <UserString key="SettingCategory" value="Shaders"/>
                                                 <UserString key="SettingName" value="vulkan mesh cache size"/>
                                                 <UserString key="SettingValueType" value="Integer"/>
-                                                <UserString key="SettingMin" value="64"/>
+                                                <UserString key="SettingMin" value="16"/>
                                                 <UserString key="SettingMax" value="4096"/>
                                                 <UserString key="SettingLabelWidget" value="VulkanMeshCacheSizeText"/>
                                                 <UserString key="SettingLabelCaption" value="VulkanMeshCacheSizeValue"/>
@@ -1567,6 +1596,24 @@
                                                 <UserString key="ToolTipType" value="Layout"/>
                                                 <UserString key="ToolTipLayout" value="TextToolTip"/>
                                                 <UserString key="Caption_Text" value="#{OMWEngine:NativePbrTooltip}"/>
+                                            </Widget>
+                                        </Widget>
+
+                                        <!-- Vulkan Precompile Shaders -->
+                                        <Widget type="HBox" align="Stretch">
+                                            <UserString key="HStretch" value="true"/>
+                                            <UserString key="VStretch" value="false"/>
+                                            <Widget type="AutoSizedButton" skin="MW_Button">
+                                                <UserString key="SettingCategory" value="Video"/>
+                                                <UserString key="SettingName" value="vulkan precompile shaders"/>
+                                                <UserString key="SettingType" value="CheckButton"/>
+                                                <UserString key="RequiresRestart" value="true"/>
+                                            </Widget>
+                                            <Widget type="AutoSizedTextBox" skin="SandText">
+                                                <Property key="Caption" value="#{OMWEngine:VulkanPrecompileShaders}"/>
+                                                <UserString key="ToolTipType" value="Layout"/>
+                                                <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                                <UserString key="Caption_Text" value="#{OMWEngine:VulkanPrecompileShadersTooltip}"/>
                                             </Widget>
                                         </Widget>
 
@@ -1663,6 +1710,30 @@
                                             <UserString key="SettingLabelWidget" value="LightFlickerSpeedText"/>
                                             <UserString key="SettingLabelCaption" value="LightFlickerSpeedValue"/>
                                         </Widget>
+
+                                        <!-- Light Flicker Strength (both renderers) -->
+                                        <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">
+                                            <UserString key="HStretch" value="true"/>
+                                            <Widget type="TextBox" skin="SandText" position_real="0 0 1 1" align="Stretch" name="LightFlickerStrengthText">
+                                                <UserString key="ToolTipType" value="Layout"/>
+                                                <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                                <UserString key="Caption_Text" value="#{OMWEngine:LightFlickerStrengthTooltip}"/>
+                                            </Widget>
+                                        </Widget>
+                                        <Widget type="ScrollBar" skin="MW_HScroll" position="0 0 0 18" align="HStretch Top">
+                                            <UserString key="HStretch" value="true"/>
+                                            <Property key="Range" value="101"/>
+                                            <Property key="Page" value="5"/>
+                                            <Property key="WheelPage" value="5"/>
+                                            <UserString key="SettingType" value="Slider"/>
+                                            <UserString key="SettingCategory" value="Shaders"/>
+                                            <UserString key="SettingName" value="light flicker strength"/>
+                                            <UserString key="SettingValueType" value="Float"/>
+                                            <UserString key="SettingMin" value="0"/>
+                                            <UserString key="SettingMax" value="1"/>
+                                            <UserString key="SettingLabelWidget" value="LightFlickerStrengthText"/>
+                                            <UserString key="SettingLabelCaption" value="LightFlickerStrengthValue"/>
+                                        </Widget>
                                     </Widget>
 
                                     <!-- Flame Movement (Vulkan); own group so it hides independently of the speed -->
@@ -1682,7 +1753,7 @@
                                         </Widget>
                                         <Widget type="ScrollBar" skin="MW_HScroll" position="0 0 0 18" align="HStretch Top">
                                             <UserString key="HStretch" value="true"/>
-                                            <Property key="Range" value="161"/>
+                                            <Property key="Range" value="401"/>
                                             <Property key="Page" value="5"/>
                                             <Property key="WheelPage" value="5"/>
                                             <UserString key="SettingType" value="Slider"/>
@@ -1690,7 +1761,7 @@
                                             <UserString key="SettingName" value="light flicker movement"/>
                                             <UserString key="SettingValueType" value="Float"/>
                                             <UserString key="SettingMin" value="0"/>
-                                            <UserString key="SettingMax" value="16"/>
+                                            <UserString key="SettingMax" value="4"/>
                                             <UserString key="SettingLabelWidget" value="LightFlickerMovementText"/>
                                             <UserString key="SettingLabelCaption" value="LightFlickerMovementValue"/>
                                         </Widget>
