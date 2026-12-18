@@ -129,6 +129,8 @@ list(APPEND OPENMW_FILES
     mwrender/vulkan/effects.hpp
     mwrender/vulkan/gpuskinning.cpp
     mwrender/vulkan/gpuskinning.hpp
+    mwrender/vulkan/meshprebuild.cpp
+    mwrender/vulkan/meshprebuild.hpp
     mwrender/vulkan/statsoverlay.cpp
     mwrender/vulkan/statsoverlay.hpp
 )

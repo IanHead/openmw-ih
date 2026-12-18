@@ -20,26 +20,22 @@ OpenMW builds and AppImage packaging are very I/O heavy. Keep tool usage scoped 
 - Exclude generated and cache directories from searches and file listings.
 - Read only the relevant slice of large files or logs. Prefer targeted `sed`, `tail`, or exact-pattern searches over dumping full files.
 - Do not rebuild the AppImage just to check a small source edit unless the user asked for a build or runtime verification requires it.
-- When a build is needed, ask the user to run the existing cached Docker/AppImage build scripts and avoid cleaning `.build/`.
+- When building, reuse the existing cached build directories and avoid cleaning `.build/`.
 - Keep command output short with `max_output_tokens` or equivalent limits, especially for builds and logs.
 - If I/O quota errors appear, stop broad inspection, summarize current state, and ask whether to continue in a fresh session.
 
 ## Build
 
-Agents must not run builds, Docker image builds, makepkg package builds, AppImage packaging, or runtime
-verification. Ask the user to run build and runtime checks and report the results.
-Static source checks are allowed.
-
 - Configure fork remote: `./enhanced/scripts/setup-openmw-fork.sh --fork-url <fork-url>`
 - Fetch upstream: `./enhanced/scripts/sync-openmw-upstream.sh`
 - Merge upstream into current fork branch: `./enhanced/scripts/sync-openmw-upstream.sh --merge`
-- Build AppImage: `./enhanced/scripts/build-appimage.sh`
-- Build Arch package as a normal user: `./enhanced/scripts/build-archlinux.sh`
-- Switch Bullet threading: `./enhanced/scripts/build-appimage.sh --bullet-threading off`
+- Build the shipping AppImage (Ubuntu 24.04 toolchain, LTO on by default): `./enhanced/scripts/build-appimage-ubuntu.sh`
+- Switch Bullet threading: `./enhanced/scripts/build-appimage-ubuntu.sh --bullet-threading off`
+- Legacy Arch Linux builds: `./enhanced/scripts/build-appimage.sh` (AppImage) and `./enhanced/scripts/build-archlinux.sh` (package, run as a normal user). Arch builds can fail to load COLLADA (`.dae`) models because of libxml2 2.15, so don't ship them.
 
 Docker builds must keep host-mounted caches under `.build/` so rebuilds stay fast.
-The toolchain is Arch Linux; active caches live under `.build/archlinux/`.
-Only the explicit migration cleanup script may remove legacy Ubuntu caches.
+The shipping toolchain is Ubuntu 24.04: its caches and output live under `.build/ubuntu2404/` (AppImage at `.build/ubuntu2404/dist/OpenMW-Enhanced-x86_64.AppImage`). The AppImage must run on Ubuntu 24.04 and newer.
+Legacy Arch caches live under `.build/archlinux/`; don't delete either cache tree.
 
 ## Compatibility Rules
 
@@ -50,10 +46,10 @@ Only the explicit migration cleanup script may remove legacy Ubuntu caches.
 
 ## Verification
 
-After packaging, ask the user to run:
+After packaging, run:
 
 ```bash
-APPIMAGE_EXTRACT_AND_RUN=1 .build/dist/OpenMW-Enhanced-x86_64.AppImage --openmw --version
+APPIMAGE_EXTRACT_AND_RUN=1 .build/ubuntu2404/dist/OpenMW-Enhanced-x86_64.AppImage --openmw --version
 ```
 
 For config regressions, confirm logs show bundled defaults plus user config, for example:

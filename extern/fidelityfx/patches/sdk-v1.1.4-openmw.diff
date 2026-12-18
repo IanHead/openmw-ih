@@ -1,6 +1,6 @@
 diff -ruN a/sdk/include/FidelityFX/gpu/fsr1/ffx_fsr1.h b/sdk/include/FidelityFX/gpu/fsr1/ffx_fsr1.h
---- a/sdk/include/FidelityFX/gpu/fsr1/ffx_fsr1.h	2026-12-18 13:21:43.832438540 +1100
-+++ b/sdk/include/FidelityFX/gpu/fsr1/ffx_fsr1.h	2026-12-18 13:21:43.844438484 +1100
+--- a/sdk/include/FidelityFX/gpu/fsr1/ffx_fsr1.h	2026-12-18 17:07:52.506976400 +1100
++++ b/sdk/include/FidelityFX/gpu/fsr1/ffx_fsr1.h	2026-12-18 17:01:24.089779700 +1100
 @@ -748,9 +748,10 @@
       // Immediate constants for peak range.
       FfxFloat32x2 peakC = FfxFloat32x2(1.0, -1.0 * 4.0);
@@ -44,8 +44,8 @@ diff -ruN a/sdk/include/FidelityFX/gpu/fsr1/ffx_fsr1.h b/sdk/include/FidelityFX/
    FfxFloat16x2 hitMaxG=(peakC.x-mx4G)*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mn4G+peakC.y);
    FfxFloat16x2 hitMaxB=(peakC.x-mx4B)*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mn4B+peakC.y);
 diff -ruN a/sdk/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h b/sdk/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h
---- a/sdk/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h	2026-12-18 13:21:43.936438051 +1100
-+++ b/sdk/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h	2026-12-18 13:21:43.951784149 +1100
+--- a/sdk/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h	2026-12-18 17:07:52.512490500 +1100
++++ b/sdk/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h	2026-12-18 17:01:24.093796400 +1100
 @@ -395,7 +395,10 @@
  #endif
  
@@ -59,9 +59,9 @@ diff -ruN a/sdk/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_g
  void StoreLumaHistory(FfxInt32x2 iPxPos, FfxFloat32x4 fLumaHistory)
  {
 diff -ruN a/sdk/include/FidelityFX/host/backends/vk/ffx_vk.h b/sdk/include/FidelityFX/host/backends/vk/ffx_vk.h
---- a/sdk/include/FidelityFX/host/backends/vk/ffx_vk.h	2026-12-18 13:21:45.356431343 +1100
-+++ b/sdk/include/FidelityFX/host/backends/vk/ffx_vk.h	2026-12-18 13:21:45.372431264 +1100
-@@ -102,6 +102,27 @@
+--- a/sdk/include/FidelityFX/host/backends/vk/ffx_vk.h	2026-12-18 17:07:52.517491100 +1100
++++ b/sdk/include/FidelityFX/host/backends/vk/ffx_vk.h	2026-12-18 17:07:58.090361700 +1100
+@@ -102,6 +102,34 @@
  /// @ingroup VKBackend
  FFX_API FfxDevice ffxGetDeviceVK(VkDeviceContext* vkDeviceContext);
  
@@ -86,12 +86,19 @@ diff -ruN a/sdk/include/FidelityFX/host/backends/vk/ffx_vk.h b/sdk/include/Fidel
 +/// call before creating any effect context. Passing NULL restores the conservative all-false default.
 +FFX_API void ffxSetEnabledFeaturesVKOMW(const FfxVkEnabledFeaturesOMW* enabledFeatures);
 +
++/// OpenMW addition: the VkPipelineCache for every compute pipeline the backend creates from now on
++/// (VK_NULL_HANDLE, the default, creates them without a cache, as upstream does). Process-global, like
++/// <c><i>ffxSetEnabledFeaturesVKOMW</i></c>; call before creating any effect context. The cache must outlive
++/// the contexts created while it is set, and must be internally synchronized (not created with
++/// VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT), because the host may use it on other threads.
++FFX_API void ffxSetPipelineCacheVKOMW(VkPipelineCache pipelineCache);
++
  /// Populate an interface with pointers for the VK backend.
  ///
  /// @param [out] backendInterface           A pointer to a <c><i>FfxInterface</i></c> structure to populate with pointers.
 diff -ruN a/sdk/include/FidelityFX/host/ffx_fsr3upscaler.h b/sdk/include/FidelityFX/host/ffx_fsr3upscaler.h
---- a/sdk/include/FidelityFX/host/ffx_fsr3upscaler.h	2026-12-18 13:21:45.548430436 +1100
-+++ b/sdk/include/FidelityFX/host/ffx_fsr3upscaler.h	2026-12-18 13:21:45.560430378 +1100
+--- a/sdk/include/FidelityFX/host/ffx_fsr3upscaler.h	2026-12-18 17:07:52.521491100 +1100
++++ b/sdk/include/FidelityFX/host/ffx_fsr3upscaler.h	2026-12-18 17:01:24.151279800 +1100
 @@ -43,7 +43,7 @@
  /// FidelityFX Super Resolution 3 patch version.
  ///
@@ -102,8 +109,8 @@ diff -ruN a/sdk/include/FidelityFX/host/ffx_fsr3upscaler.h b/sdk/include/Fidelit
  /// FidelityFX Super Resolution 3 context count
  /// 
 diff -ruN a/sdk/include/FidelityFX/host/ffx_types.h b/sdk/include/FidelityFX/host/ffx_types.h
---- a/sdk/include/FidelityFX/host/ffx_types.h	2026-12-18 13:21:45.776429358 +1100
-+++ b/sdk/include/FidelityFX/host/ffx_types.h	2026-12-18 13:21:45.789838168 +1100
+--- a/sdk/include/FidelityFX/host/ffx_types.h	2026-12-18 17:07:52.535499200 +1100
++++ b/sdk/include/FidelityFX/host/ffx_types.h	2026-12-18 17:01:24.160696300 +1100
 @@ -77,7 +77,15 @@
  #define FFX_API __declspec(dllexport)
  #endif // #if defined (FFX_GCC)
@@ -121,8 +128,8 @@ diff -ruN a/sdk/include/FidelityFX/host/ffx_types.h b/sdk/include/FidelityFX/hos
  /// Maximum supported number of simultaneously bound SRVs.
  ///
 diff -ruN a/sdk/include/FidelityFX/host/ffx_util.h b/sdk/include/FidelityFX/host/ffx_util.h
---- a/sdk/include/FidelityFX/host/ffx_util.h	2026-12-18 13:21:45.846887672 +1100
-+++ b/sdk/include/FidelityFX/host/ffx_util.h	2026-12-18 13:21:45.864428942 +1100
+--- a/sdk/include/FidelityFX/host/ffx_util.h	2026-12-18 17:07:52.540014600 +1100
++++ b/sdk/include/FidelityFX/host/ffx_util.h	2026-12-18 17:01:24.160696300 +1100
 @@ -22,6 +22,11 @@
  
  #pragma once
@@ -136,8 +143,8 @@ diff -ruN a/sdk/include/FidelityFX/host/ffx_util.h b/sdk/include/FidelityFX/host
  
  /// @defgroup Utils Utilities
 diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
---- a/sdk/src/backends/vk/ffx_vk.cpp	2026-12-18 13:21:46.764424688 +1100
-+++ b/sdk/src/backends/vk/ffx_vk.cpp	2026-12-18 13:21:46.784424596 +1100
+--- a/sdk/src/backends/vk/ffx_vk.cpp	2026-12-18 17:07:52.545016300 +1100
++++ b/sdk/src/backends/vk/ffx_vk.cpp	2026-12-18 17:08:03.013252300 +1100
 @@ -35,6 +35,18 @@
  
  #include <vulkan/vulkan.h>
@@ -157,7 +164,7 @@ diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
  // prototypes for functions in the interface
  FfxVersionNumber       GetSDKVersionVK(FfxInterface* backendInterface);
  FfxErrorCode           GetEffectGpuMemoryUsageVK(FfxInterface* backendInterface, FfxUInt32 effectContextId, FfxEffectMemoryUsage* outVramUsage);
-@@ -64,7 +76,19 @@
+@@ -64,7 +76,27 @@
  
  static VkDeviceContext sVkDeviceContext = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE };
  
@@ -169,6 +176,14 @@ diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
 +    s_enabledFeaturesOMW = enabledFeatures ? *enabledFeatures : FfxVkEnabledFeaturesOMW{};
 +}
 +
++// OpenMW: the host's pipeline cache for CreatePipelineVK; VK_NULL_HANDLE (no cache) until ffxSetPipelineCacheVKOMW.
++static VkPipelineCache s_pipelineCacheOMW = VK_NULL_HANDLE;
++
++FFX_API void ffxSetPipelineCacheVKOMW(VkPipelineCache pipelineCache)
++{
++    s_pipelineCacheOMW = pipelineCache;
++}
++
  #define MAX_PIPELINE_USAGE_PER_FRAME      (10) // Required to make sure passes that are called more than once per-frame don't have their descriptors overwritten.
 +// FidelityFX-SDK-Linux (ychwch) fix: dynamic image views are destroyed FFX_VK_VIEW_QUEUED_FRAMES unregisters after
 +// creation. Frame interpolation unregisters twice per frame (prepare and dispatch), so a ring of FFX_MAX_QUEUED_FRAMES
@@ -177,7 +192,7 @@ diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
  #define MAX_DESCRIPTOR_SET_LAYOUTS        (64)
  #define FFX_MAX_BINDLESS_DESCRIPTOR_COUNT (65536)
  
-@@ -211,7 +235,7 @@
+@@ -211,7 +243,7 @@
  
          // UAV offsets
          uint32_t              nextStaticResourceView;
@@ -186,7 +201,7 @@ diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
  
          // Bindless descriptors
          uint32_t              bindlessTextureSrvHeapStart;
-@@ -280,14 +304,14 @@
+@@ -280,14 +312,14 @@
          vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &numExtensions, nullptr);
  
      uint32_t extensionPropArraySize = sizeof(VkExtensionProperties) * numExtensions;
@@ -208,7 +223,7 @@ diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
                              pipelineArraySize + resourceArraySize + contextArraySize,
                          sizeof(uint64_t));
  }
-@@ -410,6 +434,11 @@
+@@ -410,6 +442,11 @@
              if (requestedProperties == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT && (memProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
                  continue;
  
@@ -220,7 +235,7 @@ diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
              bestCandidate = i;
              outProperties = memProperties.memoryTypes[i].propertyFlags;
  
-@@ -419,6 +448,21 @@
+@@ -419,6 +456,21 @@
          }
      }
  
@@ -242,7 +257,7 @@ diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
      return bestCandidate;
  }
  
-@@ -960,7 +1004,7 @@
+@@ -960,7 +1012,7 @@
  uint32_t getDynamicResourceViewsStartIndex(uint32_t effectContextId, uint32_t frameIndex)
  {
      // dynamic resource views are tracked from the max index
@@ -251,7 +266,7 @@ diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
  }
  
  void destroyDynamicViews(BackendContext_VK* backendContext, uint32_t effectContextId, uint32_t frameIndex)
-@@ -1402,13 +1446,13 @@
+@@ -1402,13 +1454,13 @@
          new (&backendContext->uniformBufferMutex) std::mutex();
  
          // Map all of our pointers
@@ -272,7 +287,7 @@ diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
  
          // Map gpu job array
          backendContext->pGpuJobs = (FfxGpuJobDescription*)pMem;
-@@ -1485,6 +1529,10 @@
+@@ -1485,6 +1537,10 @@
          backendContext->vkFunctionTable.vkDestroyShaderModule = (PFN_vkDestroyShaderModule)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkDestroyShaderModule");
          backendContext->vkFunctionTable.vkGetBufferMemoryRequirements = (PFN_vkGetBufferMemoryRequirements)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkGetBufferMemoryRequirements");
          backendContext->vkFunctionTable.vkGetBufferMemoryRequirements2KHR = (PFN_vkGetBufferMemoryRequirements2KHR)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkGetBufferMemoryRequirements2KHR");
@@ -283,7 +298,7 @@ diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
          backendContext->vkFunctionTable.vkGetImageMemoryRequirements = (PFN_vkGetImageMemoryRequirements)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkGetImageMemoryRequirements");
          backendContext->vkFunctionTable.vkAllocateDescriptorSets = (PFN_vkAllocateDescriptorSets)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkAllocateDescriptorSets");
          backendContext->vkFunctionTable.vkFreeDescriptorSets = (PFN_vkFreeDescriptorSets)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkFreeDescriptorSets");
-@@ -1518,18 +1566,18 @@
+@@ -1518,18 +1574,18 @@
          // create a global descriptor pool to hold all descriptors we'll need
          VkDescriptorPoolCreateInfo descriptorPoolCreateInfo = {};
          VkDescriptorPoolSize poolSizes[] = {
@@ -309,7 +324,7 @@ diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
          descriptorPoolCreateInfo.pPoolSizes = poolSizes;
          descriptorPoolCreateInfo.maxSets = backendContext->maxEffectContexts * FFX_MAX_PASS_COUNT * MAX_PIPELINE_USAGE_PER_FRAME * FFX_MAX_QUEUED_FRAMES;
  
-@@ -1538,7 +1586,7 @@
+@@ -1538,7 +1594,7 @@
          }
  
          // set bindless resource view to base
@@ -318,7 +333,7 @@ diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
  
          // allocate dynamic uniform buffer
          {
-@@ -1735,8 +1783,8 @@
+@@ -1735,8 +1791,8 @@
  
              effectContext.nextStaticResource = (i * FFX_MAX_RESOURCE_COUNT) + 1;
              effectContext.nextDynamicResource = getDynamicResourcesStartIndex(i);
@@ -329,7 +344,7 @@ diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
              {
                  effectContext.nextDynamicResourceView[frameIndex] = getDynamicResourceViewsStartIndex(i, frameIndex);
              }
-@@ -2087,6 +2135,22 @@
+@@ -2087,6 +2143,22 @@
          }
      }
  
@@ -352,7 +367,7 @@ diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
      return FFX_OK;
  }
  
-@@ -2107,7 +2171,7 @@
+@@ -2107,7 +2179,7 @@
          }
      }
  
@@ -361,7 +376,7 @@ diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
          destroyDynamicViews(backendContext, effectContextId, frameIndex);
  
      // clean up descriptor set layouts
-@@ -2843,7 +2907,7 @@
+@@ -2843,7 +2915,7 @@
      effectContext.nextDynamicResource = dynamicResourceIndexStart;
  
      // destroy the views of the next frame
@@ -370,9 +385,19 @@ diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
      destroyDynamicViews(backendContext, effectContextId, effectContext.frameIndex);
  
      return FFX_OK;
+@@ -3639,7 +3711,8 @@
+     pipelineCreateInfo.layout = pPipelineLayout->pipelineLayout;
+ 
+     VkPipeline computePipeline = VK_NULL_HANDLE;
+-    if (backendContext->vkFunctionTable.vkCreateComputePipelines(backendContext->device, nullptr, 1, &pipelineCreateInfo, nullptr, &computePipeline) != VK_SUCCESS) {
++    // OpenMW: use the host's pipeline cache (ffxSetPipelineCacheVKOMW) so warm starts skip the driver compile.
++    if (backendContext->vkFunctionTable.vkCreateComputePipelines(backendContext->device, s_pipelineCacheOMW, 1, &pipelineCreateInfo, nullptr, &computePipeline) != VK_SUCCESS) {
+         return FFX_ERROR_BACKEND_API_ERROR;
+     }
+ 
 diff -ruN a/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp b/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp
---- a/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp	2026-12-18 13:21:49.024414011 +1100
-+++ b/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp	2026-12-18 13:21:49.066140540 +1100
+--- a/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp	2026-12-18 17:07:52.550532000 +1100
++++ b/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp	2026-12-18 17:01:24.230988400 +1100
 @@ -423,6 +423,13 @@
          canForceWave64 = false;
      }

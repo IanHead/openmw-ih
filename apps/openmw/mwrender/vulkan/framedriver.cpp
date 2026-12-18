@@ -28,6 +28,7 @@
 #include <components/render/texture.hpp>
 #include <components/renderassets/imagebinding.hpp>
 #include <components/renderassets/imagevariants.hpp>
+#include <components/renderassets/meshbuild.hpp>
 #include <components/renderassets/meshkey.hpp>
 #include <components/renderassets/osgimporter.hpp>
 #include <components/renderassets/osgstate.hpp>
@@ -226,6 +227,8 @@ namespace MWRender
             bool mWorkDone = false;
             osg::ref_ptr<const osg::Geometry> mPreparedSource;
             RenderAssets::MeshBuffers mPreparedBuffers;
+            RenderAssets::StaticMeshTraits mTraits;
+            RenderAssets::StaticMeshBuilder* mBuilder = nullptr;
             std::exception_ptr mPreparationError;
             GpuMesh* mPreparedOwner = nullptr;
             SharedMesh* mCanonical = nullptr;
@@ -425,6 +428,10 @@ namespace MWRender
             const std::array<std::byte, 4> transparent{};
             mTransparent = backend().createTexture(1, 1, transparent, false, false);
             mSkinning = std::make_unique<Vulkan::GpuSkinning>(backend());
+            if (Settings::shaders().mVulkanMeshCache && !options.mPipelineCachePath.empty())
+                mMeshBuilder.setCache(RenderAssets::MeshDiskCache::open(
+                    options.mPipelineCachePath.parent_path() / RenderAssets::MeshCacheDirectoryName,
+                    std::uint64_t(Settings::shaders().mVulkanMeshCacheSize) * MiB));
             Log(Debug::Info) << "Vulkan Renderer: " << backend().deviceInfo().mName;
             SDL_SetWindowTitle(options.mWindow, "OpenMW — Vulkan (experimental)");
             // Publish the callback only after construction can no longer fail
@@ -446,6 +453,43 @@ namespace MWRender
             mTextures.clear();
             mTargets.clear();
             backend().releaseTexture(mTransparent);
+            logMeshConversion(Debug::Info, false);
+        }
+
+        // "Mesh builds" counts conversions planned per frame; this adds what
+        // they cost: importer conversion, meshoptimizer and disk cache use.
+        void logMeshConversion(Debug::Level level, bool sinceLastReport)
+        {
+            const auto now = mMeshBuilder.stats();
+            const auto& base = sinceLastReport ? mReportedMeshStats : RenderAssets::StaticMeshBuildStats{};
+            const auto ms = [](std::uint64_t ns) { return ns / 1e6; };
+            Log log(level);
+            log << "Vulkan mesh conversion (" << (sinceLastReport ? "since last report" : "session total")
+                << "): converted=" << now.mBuilt - base.mBuilt << " in "
+                << ms(now.mConvertNanoseconds - base.mConvertNanoseconds)
+                << "ms, optimised=" << now.mOptimized - base.mOptimized << " in "
+                << ms(now.mOptimizeNanoseconds - base.mOptimizeNanoseconds)
+                << "ms, cache hits=" << now.mCacheHits - base.mCacheHits << " in "
+                << ms(now.mCacheLoadNanoseconds - base.mCacheLoadNanoseconds)
+                << "ms, cache stores=" << now.mCacheStores - base.mCacheStores;
+            if (const auto triangles = now.mOptimizedTriangles - base.mOptimizedTriangles)
+            {
+                // Post-transform cache misses per triangle over all optimised
+                // triangles: proportional to vertex shader invocations.
+                const double before = double(now.mAcmrBeforeMilli - base.mAcmrBeforeMilli) / 1000 / triangles;
+                const double after = double(now.mAcmrAfterMilli - base.mAcmrAfterMilli) / 1000 / triangles;
+                log << ", ACMR " << before << " -> " << after << " over " << triangles << " triangles";
+            }
+            if (const auto& cache = mMeshBuilder.cache())
+            {
+                const auto disk = cache->stats();
+                log << "; disk cache " << disk.mEntries << " entries, " << disk.mBytes / 1048576.0
+                    << " MiB, hits=" << disk.mHits << " misses=" << disk.mMisses << " corrupt=" << disk.mCorrupt
+                    << " written=" << disk.mWrites << " (" << disk.mWriteBytes / 1048576.0
+                    << " MiB) dropped=" << disk.mDropped << " evicted=" << disk.mEvictions;
+            }
+            if (sinceLastReport)
+                mReportedMeshStats = now;
         }
 
         bool mShadowCasting = false;
@@ -971,7 +1015,11 @@ namespace MWRender
                 mesh.mWork = MeshWork::BuildStream;
             else
             {
+                auto traits = RenderAssets::classifyStaticMesh(geometry);
+                traits.mOptimize
+                    = traits.mOptimizable && traits.mAsset && Settings::shaders().mVulkanMeshOptimization;
                 auto key = RenderAssets::meshKey(geometry, uvUnit);
+                key.mWords.push_back(traits.bits());
                 auto& shared = mSharedMeshes[key.mWords];
                 if (shared.mKey.current() && shared.mStorage)
                 {
@@ -995,6 +1043,8 @@ namespace MWRender
                 shared.mPendingFrame = mSerial;
                 shared.mPendingOwner = &mesh;
                 mesh.mCanonical = &shared;
+                mesh.mTraits = traits;
+                mesh.mBuilder = &mMeshBuilder;
                 mesh.mWork = MeshWork::Static;
             }
             if (mesh.mWork == MeshWork::UpdateStream)
@@ -1022,7 +1072,7 @@ namespace MWRender
                 {
                     case MeshWork::Static:
                         mesh.mPreparedBuffers
-                            = RenderAssets::OsgImporter::importMeshBuffers(*mesh.mPreparedSource, mesh.mPreparedUV);
+                            = mesh.mBuilder->build(*mesh.mPreparedSource, mesh.mPreparedUV, mesh.mTraits);
                         break;
                     case MeshWork::BuildStream:
                         mesh.mStream = std::make_unique<RenderAssets::MeshStream>(
@@ -3339,6 +3389,7 @@ namespace MWRender
                                     << "ms geometry plan=" << mPrepare.mGeometryPlan
                                     << "ms assembly=" << mPrepare.mAssembly << "ms material=" << mPrepare.mMaterials
                                     << "ms transform=" << mPrepare.mTransformWork << "ms";
+                logMeshConversion(Debug::Warning, true);
                 const auto submission = backend().drawDiagnostics();
                 Log(Debug::Warning) << "Vulkan draw submission: logical draws=" << submission.mLogicalDraws
                                     << ", draw calls=" << submission.mDrawCalls
@@ -3747,6 +3798,9 @@ namespace MWRender
         std::unique_ptr<Vulkan::Effects> mEffects;
         std::unique_ptr<Vulkan::StatsOverlay> mStats;
         std::unique_ptr<Vulkan::GpuSkinning> mSkinning;
+        // Static mesh conversion: meshoptimizer and the converted-mesh disk cache.
+        RenderAssets::StaticMeshBuilder mMeshBuilder;
+        RenderAssets::StaticMeshBuildStats mReportedMeshStats;
         std::chrono::steady_clock::time_point mStatsLastSubmit{};
         osg::observer_ptr<MWRender::PingPongCanvas> mEffectCanvas;
         RenderAssets::OsgStateView mEffectState;
@@ -3853,6 +3907,60 @@ namespace MWRender
             return result;
         }
 
+        // FSR render size for a display size, from the quality setting.
+        static std::pair<unsigned, unsigned> upscaleRenderSize(unsigned displayWidth, unsigned displayHeight)
+        {
+            const std::string& quality = Settings::video().mFsrQuality.get();
+            const double ratio = quality == "native aa" ? 1.0
+                : quality == "balanced"                 ? 1.7
+                : quality == "performance"              ? 2.0
+                : quality == "ultra performance"        ? 3.0
+                                                        : 1.5;
+            return { std::max(1u, static_cast<unsigned>(std::lround(displayWidth / ratio))),
+                std::max(1u, static_cast<unsigned>(std::lround(displayHeight / ratio))) };
+        }
+
+        // Everything the current settings can render, compiled before the
+        // first frame needs it. Formats not listed still compile on first use.
+        Render::PrecompileResult precompile(const Render::PrecompileProgress& progress)
+        {
+            Render::PrecompileRequest request;
+            // Reflection, refraction, local map and preview targets; shadow
+            // maps (directional and point lights).
+            request.mTargets = { Render::TargetFormat::RGBA8, Render::TargetFormat::ShadowMap };
+            if (Settings::postProcessing().mEnabled)
+            {
+                // HDR render-to-texture, the effect scene with normals and the
+                // distortion field (effects.cpp).
+                for (const auto format : { Render::TargetFormat::RGBA16F, Render::TargetFormat::SceneRGBA8,
+                         Render::TargetFormat::SceneRGBA16F, Render::TargetFormat::ColorRGBA16F })
+                    request.mTargets.push_back(format);
+            }
+            request.mSkinning = Settings::shaders().mGpuSkinning;
+            request.mClusteredLights = Settings::shaders().mVulkanClusteredLighting;
+            request.mOcclusion = SceneUtil::Enhanced::occlusionCulling();
+            const auto& info = backend().deviceInfo();
+            if (Settings::video().mFsrUpscaling && info.mUpscaling)
+            {
+                // The window viewport the first frame will use (beginUpscaleFrame).
+                int width = 0, height = 0;
+                if (const auto* viewport = mViewer.getCamera()->getViewport())
+                {
+                    width = static_cast<int>(std::max(0., viewport->width()));
+                    height = static_cast<int>(std::max(0., viewport->height()));
+                }
+                if (width > 0 && height > 0)
+                {
+                    const auto [renderWidth, renderHeight]
+                        = upscaleRenderSize(static_cast<unsigned>(width), static_cast<unsigned>(height));
+                    request.mUpscaleWidth = renderWidth;
+                    request.mUpscaleHeight = renderHeight;
+                    request.mFrameGeneration = Settings::video().mFsrFrameGeneration && info.mFrameGeneration;
+                }
+            }
+            return backend().precompile(request, progress);
+        }
+
         // Decide render size and this frame's jitter before any view is assembled.
         void beginUpscaleFrame()
         {
@@ -3868,14 +3976,7 @@ namespace MWRender
             const auto displayHeight = static_cast<unsigned>(std::max(0., viewport->height()));
             if (!displayWidth || !displayHeight)
                 return;
-            const std::string& quality = Settings::video().mFsrQuality.get();
-            const double ratio = quality == "native aa" ? 1.0
-                : quality == "balanced"                 ? 1.7
-                : quality == "performance"              ? 2.0
-                : quality == "ultra performance"        ? 3.0
-                                                        : 1.5;
-            const auto width = std::max(1u, static_cast<unsigned>(std::lround(displayWidth / ratio)));
-            const auto height = std::max(1u, static_cast<unsigned>(std::lround(displayHeight / ratio)));
+            const auto [width, height] = upscaleRenderSize(displayWidth, displayHeight);
             if (width != mRenderWidth || height != mRenderHeight)
                 mUpscaleHistory = false;
             mRenderWidth = width;
@@ -4091,6 +4192,10 @@ namespace MWRender
     void VulkanFrameDriver::renderFrame()
     {
         mImpl->mViewer.renderingTraversals();
+    }
+    Render::PrecompileResult VulkanFrameDriver::precompile(const Render::PrecompileProgress& progress)
+    {
+        return mImpl->precompile(progress);
     }
     void VulkanFrameDriver::stop()
     {

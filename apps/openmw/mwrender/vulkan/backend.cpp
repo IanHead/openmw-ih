@@ -32,9 +32,13 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
+#include <condition_variable>
 #include <future>
+#include <mutex>
+#include <thread>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -662,6 +666,41 @@ namespace MWRender::Vulkan
             return result;
         }
 
+        // Material pipelines being compiled by VulkanBackend::precompile. The
+        // job list is immutable while workers run. Workers own a job only
+        // between claiming it (Pending -> Compiling) and publishing its
+        // result (Compiled, under mMutex); they never touch mPipelines. Only
+        // the rendering owner thread moves results into mPipelines, either
+        // while precompile waits or when it needs one of these pipelines
+        // earlier: it then takes a pending job itself (Pending -> Taken) or
+        // waits for the worker compiling it. A slot is created exactly once.
+        struct PrecompileJobs
+        {
+            enum State : std::uint8_t
+            {
+                Pending,
+                Compiling,
+                Compiled,
+                Taken,
+            };
+            std::vector<std::size_t> mIndices;
+            // Render pass for each job, chosen before workers start.
+            std::vector<VkRenderPass> mPasses;
+            std::vector<VkPipeline> mResults;
+            std::vector<VkResult> mCodes;
+            std::unique_ptr<std::atomic<std::uint8_t>[]> mStates;
+            std::unordered_map<std::size_t, std::size_t> mJobOf;
+            std::atomic<std::size_t> mNext{ 0 };
+            std::mutex mMutex;
+            std::condition_variable mChanged;
+            // Jobs in the Compiled or Taken state; guarded by mMutex.
+            std::size_t mFinished = 0;
+            // Rendering owner thread only.
+            std::vector<bool> mPublished;
+            std::size_t mCreated = 0;
+            std::size_t mFailed = 0;
+        };
+
         class VulkanBackend final : public Render::Backend
         {
         public:
@@ -791,6 +830,24 @@ namespace MWRender::Vulkan
             void writeWaterSet(VkDescriptorSet set, const Image& depth, const Image& color);
             void copyDepth(VkCommandBuffer commands, const Image& source, Image& destination, bool& initialized);
             void createPipeline(std::size_t index);
+            // Shader modules must exist; thread-safe otherwise (reads only
+            // state fixed after initialization).
+            VkResult compileMaterialPipeline(std::size_t index, VkRenderPass pass, VkPipeline& result) const noexcept;
+            void ensureMaterialModules(bool pbr);
+            VkRenderPass materialPass(std::size_t index) const;
+            std::vector<std::size_t> precompileList(const Render::PrecompileRequest& request) const;
+            bool takePrecompiled(std::size_t index);
+            bool awaitPrecompiled(PrecompileJobs& jobs, std::size_t job);
+            bool publishPrecompiled(PrecompileJobs& jobs, std::size_t job);
+            void settleWindowPrecompile();
+            std::shared_ptr<PrecompileJobs> mPrecompileJobs;
+            bool mPrecompiled = false;
+
+        public:
+            Render::PrecompileResult precompile(
+                const Render::PrecompileRequest& request, const Render::PrecompileProgress& progress) override;
+
+        private:
             void warmPipelines(std::size_t target);
             void loadPipelineCache();
             void keepResponsive() noexcept;
@@ -3144,6 +3201,8 @@ namespace MWRender::Vulkan
             u.mPrepareLayout = VK_NULL_HANDLE;
             u.mScratch.clear();
             u.mInterfaceReady = false;
+            // The process-global FFX cache must not outlive mPipelineCache.
+            ffxSetPipelineCacheVKOMW(VK_NULL_HANDLE);
         }
 
         bool VulkanBackend::ensureUpscaler(VkExtent2D render, VkExtent2D display, bool frameGeneration)
@@ -3167,6 +3226,8 @@ namespace MWRender::Vulkan
                     FfxVkEnabledFeaturesOMW features{};
                     features.shaderFloat16AndInt16 = mFsrHalfPrecision;
                     ffxSetEnabledFeaturesVKOMW(&features);
+                    // FFX pipelines persist with ours (extern/fidelityfx PATCHES.md #13).
+                    ffxSetPipelineCacheVKOMW(mPipelineCache);
                     const std::size_t maxContexts = FFX_FSR3UPSCALER_CONTEXT_COUNT + FFX_OPTICALFLOW_CONTEXT_COUNT
                         + FFX_FRAMEINTERPOLATION_CONTEXT_COUNT + 1;
                     const auto size = ffxGetScratchMemorySizeVK(mPhysicalDevice, maxContexts);
@@ -4268,6 +4329,7 @@ namespace MWRender::Vulkan
         {
             if (mPipelineWorker)
                 mPipelineWorker->finish();
+            settleWindowPrecompile();
             for (auto& pipeline : std::span(mPipelines).first(PipelinesPerTarget))
             {
                 vkDestroyPipeline(mDevice, pipeline, nullptr);
@@ -4592,6 +4654,8 @@ namespace MWRender::Vulkan
         {
             if (!mDynamicRaster)
                 return; // The Vulkan 1.1 fallback has many baked raster states.
+            if (mOptions.mPrecompile && !mPrecompiled)
+                return; // precompile() covers these, in parallel.
             // Prepare common scene variants when their render target appears,
             // instead of compiling them on a later camera rotation. Persistent
             // driver pipeline-cache data is shared with ordinary creation.
@@ -4648,7 +4712,48 @@ namespace MWRender::Vulkan
             }
         }
 
+        void VulkanBackend::ensureMaterialModules(bool pbr)
+        {
+            auto& modules = pbr ? mPbrShaderModules : mShaderModules;
+            const auto names = mBindless
+                ? (pbr ? std::array{ "pbr_bindless.vert.spv", "pbr_bindless.frag.spv" }
+                       : std::array{ "basic_bindless.vert.spv", "basic_bindless.frag.spv" })
+                : (pbr ? std::array{ "pbr.vert.spv", "pbr.frag.spv" } : std::array{ "basic.vert.spv", "basic.frag.spv" });
+            for (std::size_t i = 0; i < modules.size(); ++i)
+            {
+                if (modules[i])
+                    continue;
+                const auto words = readShader(mOptions.mShaderPath / names[i]);
+                auto module = vkInfo<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
+                module.codeSize = words.size() * sizeof(std::uint32_t);
+                module.pCode = words.data();
+                check(vkCreateShaderModule(mDevice, &module, nullptr, &modules[i]), "Create Vulkan shader module");
+            }
+        }
+
+        VkRenderPass VulkanBackend::materialPass(std::size_t pipelineIndex) const
+        {
+            return pipelineIndex >= PipelinesPerTarget ? mTargetPasses[pipelineIndex / PipelinesPerTarget - 1].mClear
+                                                       : mRenderPass;
+        }
+
         void VulkanBackend::createPipeline(std::size_t pipelineIndex)
+        {
+            // A precompile job for this slot: take it over, or wait for it.
+            if (mPrecompileJobs && takePrecompiled(pipelineIndex))
+                return;
+            const auto material = static_cast<MaterialShader>((pipelineIndex % PipelinesPerTarget) / RasterKeys);
+            ensureMaterialModules(isPbr(material));
+            keepResponsive();
+            VkPipeline pipeline = VK_NULL_HANDLE;
+            check(compileMaterialPipeline(pipelineIndex, materialPass(pipelineIndex), pipeline),
+                "Create Vulkan material pipeline");
+            mPipelines[pipelineIndex] = pipeline;
+            notePipelineCreated();
+        }
+
+        VkResult VulkanBackend::compileMaterialPipeline(
+            std::size_t pipelineIndex, VkRenderPass renderPass, VkPipeline& result) const noexcept
         {
             const auto rasterKey = pipelineIndex % RasterKeys;
             const auto material = static_cast<std::uint32_t>((pipelineIndex % PipelinesPerTarget) / RasterKeys);
@@ -4664,22 +4769,12 @@ namespace MWRender::Vulkan
             const VkSpecializationInfo specialization{ static_cast<std::uint32_t>(entries.size()), entries.data(),
                 sizeof(constants), constants.data() };
             const bool pbr = isPbr(static_cast<MaterialShader>(material));
-            auto& modules = pbr ? mPbrShaderModules : mShaderModules;
+            const auto& modules = pbr ? mPbrShaderModules : mShaderModules;
+            if (!modules[0] || !modules[1] || !renderPass)
+                return VK_ERROR_INITIALIZATION_FAILED;
             std::array<VkPipelineShaderStageCreateInfo, 2> shaders{};
-            const auto names = mBindless
-                ? (pbr ? std::array{ "pbr_bindless.vert.spv", "pbr_bindless.frag.spv" }
-                       : std::array{ "basic_bindless.vert.spv", "basic_bindless.frag.spv" })
-                : (pbr ? std::array{ "pbr.vert.spv", "pbr.frag.spv" } : std::array{ "basic.vert.spv", "basic.frag.spv" });
             for (std::size_t i = 0; i < modules.size(); ++i)
             {
-                if (!modules[i])
-                {
-                    const auto words = readShader(mOptions.mShaderPath / names[i]);
-                    auto module = vkInfo<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
-                    module.codeSize = words.size() * sizeof(std::uint32_t);
-                    module.pCode = words.data();
-                    check(vkCreateShaderModule(mDevice, &module, nullptr, &modules[i]), "Create Vulkan shader module");
-                }
                 shaders[i]
                     = vkInfo<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
                 shaders[i].stage = i == 0 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -4756,9 +4851,7 @@ namespace MWRender::Vulkan
             pipeline.pDynamicState = &dynamic;
             // Bindless PBR maps need no set 3 layout of their own.
             pipeline.layout = pbr && !mBindless ? mPbrPipelineLayout : mPipelineLayout;
-            pipeline.renderPass = pipelineIndex >= PipelinesPerTarget
-                ? mTargetPasses[pipelineIndex / PipelinesPerTarget - 1].mClear
-                : mRenderPass;
+            pipeline.renderPass = renderPass;
             const std::size_t mode = (rasterKey / 4) % BlendCount;
             raster.cullMode = (rasterKey / 2) % 2 ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
             // Vulkan's signed-area definition already accounts for framebuffer
@@ -4794,10 +4887,378 @@ namespace MWRender::Vulkan
                 blending.attachmentCount = 2;
                 blending.pAttachments = blendAttachments.data();
             }
-            keepResponsive();
-            check(vkCreateGraphicsPipelines(mDevice, mPipelineCache, 1, &pipeline, nullptr, &mPipelines[pipelineIndex]),
-                "Create Vulkan material pipeline");
-            notePipelineCreated();
+            result = VK_NULL_HANDLE;
+            // mPipelineCache is internally synchronized (created without
+            // VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT).
+            return vkCreateGraphicsPipelines(mDevice, mPipelineCache, 1, &pipeline, nullptr, &result);
+        }
+
+        // Deterministic and bounded: the material/blend variants renderFrame
+        // can select for each requested target (see its material choice and
+        // warmPipelines), times the raster keys bakedRasterKey keeps.
+        std::vector<std::size_t> VulkanBackend::precompileList(const Render::PrecompileRequest& request) const
+        {
+            using Render::BlendMode;
+            constexpr std::array allBlends{ BlendMode::Opaque, BlendMode::Alpha, BlendMode::Additive,
+                BlendMode::WeightedReplace, BlendMode::PremultipliedAlpha };
+            // Matches the warm list: PBR materials never premultiply.
+            constexpr std::array pbrBlends{ BlendMode::Opaque, BlendMode::Alpha, BlendMode::Additive,
+                BlendMode::WeightedReplace };
+            std::vector<std::size_t> result;
+            const auto add = [&](std::size_t target, MaterialShader shader, BlendMode blend) {
+                const auto base = target * PipelinesPerTarget + static_cast<std::size_t>(shader) * RasterKeys
+                    + 4 * static_cast<std::size_t>(blend);
+                if (mDynamicRaster)
+                {
+                    result.push_back(base);
+                    return;
+                }
+                // Vulkan 1.1 fallback: cull, winding, depth test/write and
+                // compare are baked in. Take the common subset: either cull
+                // mode, source winding, opaque draws testing and writing depth,
+                // blended ones testing (with or without writing), sky and
+                // overlay without depth writes, and both depth directions.
+                const bool opaque = blend == BlendMode::Opaque || blend == BlendMode::WeightedReplace;
+                for (const std::size_t cull : { 0, 2 })
+                    for (const std::size_t depth : { 0, 1, 2 })
+                    {
+                        const bool wanted = shader == MaterialShader::Shadow ? depth == 2
+                            : shader == MaterialShader::Overlay              ? depth == 0
+                            : shader == MaterialShader::Sky                  ? depth != 2
+                            : opaque                                         ? depth == 2
+                                                                             : depth != 0;
+                        if (!wanted)
+                            continue;
+                        for (const auto compare : { Render::AlphaCompare::LessEqual, Render::AlphaCompare::GreaterEqual })
+                            result.push_back(
+                                base + cull + DepthStride * depth + CompareStride * static_cast<std::size_t>(compare));
+                    }
+            };
+
+            std::vector<Render::TargetFormat> formats = request.mTargets;
+            if (formats.empty())
+                for (std::size_t slot = 0; slot < TargetFormats; ++slot)
+                    if (Render::targetHasDepth(static_cast<Render::TargetFormat>(slot)))
+                        formats.push_back(static_cast<Render::TargetFormat>(slot));
+            if (mOptions.mPbr)
+                formats.push_back(Render::TargetFormat::ColorRGBA8); // PBR map baking
+            std::sort(formats.begin(), formats.end());
+            formats.erase(std::unique(formats.begin(), formats.end()), formats.end());
+            std::vector<std::size_t> targets;
+            if (mRenderPass)
+                targets.push_back(0);
+            for (const auto format : formats)
+            {
+                const auto slot = static_cast<std::size_t>(format);
+                if (slot < TargetFormats && mTargetPasses[slot].mClear)
+                    targets.push_back(slot + 1);
+            }
+
+            for (const auto target : targets)
+            {
+                const auto format = target ? static_cast<Render::TargetFormat>(target - 1) : Render::TargetFormat::Count;
+                if (target && format == Render::TargetFormat::ShadowMap)
+                {
+                    // Every shadow-view draw is an opaque caster.
+                    add(target, MaterialShader::Shadow, BlendMode::Opaque);
+                    continue;
+                }
+                if (target && !Render::targetHasDepth(format))
+                {
+                    for (const auto blend : allBlends)
+                        add(target, MaterialShader::Distortion, blend);
+                    if (mOptions.mPbr && format == Render::TargetFormat::ColorRGBA8)
+                        for (const auto blend : pbrBlends)
+                            add(target, MaterialShader::PbrBake, blend);
+                    continue;
+                }
+                for (const auto shader : { MaterialShader::Surface, MaterialShader::SolidSurface,
+                         MaterialShader::SurfaceShadowed, MaterialShader::SolidSurfaceShadowed, MaterialShader::Sky })
+                    for (const auto blend : allBlends)
+                        add(target, shader, blend);
+                add(target, MaterialShader::Water, BlendMode::Alpha);
+                if (mOptions.mPbr)
+                    for (const auto shader : { MaterialShader::PbrSurface, MaterialShader::PbrSolidSurface,
+                             MaterialShader::PbrSurfaceShadowed, MaterialShader::PbrSolidSurfaceShadowed })
+                        for (const auto blend : pbrBlends)
+                            add(target, shader, blend);
+                // Overlay (interface) draws are window-only.
+                if (!target)
+                    for (const auto blend : allBlends)
+                        add(target, MaterialShader::Overlay, blend);
+            }
+            return result;
+        }
+
+        // Rendering owner thread. True once the job's pipeline is compiled
+        // and can be published; false if this thread has taken the job over
+        // (now or before), in which case the caller compiles it itself.
+        bool VulkanBackend::awaitPrecompiled(PrecompileJobs& jobs, std::size_t job)
+        {
+            std::uint8_t state = PrecompileJobs::Pending;
+            if (jobs.mStates[job].compare_exchange_strong(state, PrecompileJobs::Taken))
+            {
+                {
+                    const std::lock_guard lock(jobs.mMutex);
+                    ++jobs.mFinished;
+                }
+                jobs.mChanged.notify_all();
+                jobs.mPublished[job] = true;
+                return false;
+            }
+            if (state == PrecompileJobs::Taken)
+                return false;
+            std::unique_lock lock(jobs.mMutex);
+            while (!jobs.mChanged.wait_for(lock, std::chrono::milliseconds(50),
+                [&] { return jobs.mStates[job].load() == PrecompileJobs::Compiled; }))
+            {
+                lock.unlock();
+                keepResponsive();
+                lock.lock();
+            }
+            return true;
+        }
+
+        // Rendering owner thread, for a Compiled job.
+        bool VulkanBackend::publishPrecompiled(PrecompileJobs& jobs, std::size_t job)
+        {
+            if (jobs.mPublished[job])
+                return false;
+            jobs.mPublished[job] = true;
+            const auto pipeline = std::exchange(jobs.mResults[job], VK_NULL_HANDLE);
+            auto& slot = mPipelines[jobs.mIndices[job]];
+            if (jobs.mCodes[job] != VK_SUCCESS || !pipeline || slot)
+            {
+                jobs.mFailed += jobs.mCodes[job] != VK_SUCCESS || !pipeline;
+                vkDestroyPipeline(mDevice, pipeline, nullptr);
+                return false;
+            }
+            slot = pipeline;
+            ++jobs.mCreated;
+            return true;
+        }
+
+        bool VulkanBackend::takePrecompiled(std::size_t index)
+        {
+            auto& jobs = *mPrecompileJobs;
+            const auto found = jobs.mJobOf.find(index);
+            if (found == jobs.mJobOf.end() || !awaitPrecompiled(jobs, found->second))
+                return false;
+            // A failed job falls back to compiling here, which reports the error.
+            return publishPrecompiled(jobs, found->second);
+        }
+
+        // Before window pipelines and render passes are destroyed: no worker
+        // may still use the old window render pass.
+        void VulkanBackend::settleWindowPrecompile()
+        {
+            if (!mPrecompileJobs)
+                return;
+            auto& jobs = *mPrecompileJobs;
+            for (std::size_t job = 0; job < jobs.mIndices.size(); ++job)
+                if (jobs.mIndices[job] < PipelinesPerTarget && awaitPrecompiled(jobs, job))
+                    publishPrecompiled(jobs, job); // destroyed with the other window pipelines
+        }
+
+        Render::PrecompileResult VulkanBackend::precompile(
+            const Render::PrecompileRequest& request, const Render::PrecompileProgress& progress)
+        {
+            Render::PrecompileResult result;
+            if (mPrecompileJobs || mFailed || !mDevice)
+                return result;
+            // Warm-ups resume afterwards, even after a failure.
+            struct Finish
+            {
+                bool& mDone;
+                ~Finish() { mDone = true; }
+            } finish{ mPrecompiled };
+            const auto start = std::chrono::steady_clock::now();
+            // Window pipelines need the surface format.
+            if (!mSwapchain)
+                createSwapchain();
+            ensureMaterialModules(false);
+            if (mOptions.mPbr)
+                ensureMaterialModules(true);
+
+            auto jobs = std::make_shared<PrecompileJobs>();
+            const auto list = precompileList(request);
+            for (const auto index : list)
+                if (!mPipelines[index])
+                    jobs->mIndices.push_back(index);
+            const std::size_t count = jobs->mIndices.size();
+            jobs->mPasses.reserve(count);
+            for (std::size_t job = 0; job < count; ++job)
+            {
+                jobs->mPasses.push_back(materialPass(jobs->mIndices[job]));
+                jobs->mJobOf.emplace(jobs->mIndices[job], job);
+            }
+            jobs->mResults.assign(count, VK_NULL_HANDLE);
+            jobs->mCodes.assign(count, VK_SUCCESS);
+            jobs->mStates = std::make_unique<std::atomic<std::uint8_t>[]>(count);
+            for (std::size_t job = 0; job < count; ++job)
+                jobs->mStates[job].store(PrecompileJobs::Pending);
+            jobs->mPublished.assign(count, false);
+
+            const std::size_t computeTotal = std::size_t{ request.mOcclusion } + std::size_t{ request.mSkinning }
+                + std::size_t{ request.mClusteredLights };
+            std::size_t upscalerTotal = 0;
+#ifdef OPENMW_VULKAN_FSR
+            const VkExtent2D upscaleRender{ request.mUpscaleWidth, request.mUpscaleHeight };
+            const bool frameGeneration = request.mFrameGeneration && mInfo.mFrameGeneration;
+            if (upscaleRender.width && upscaleRender.height && mInfo.mUpscaling && mSwapchain
+                && upscaleRender.width <= mExtent.width && upscaleRender.height <= mExtent.height)
+                upscalerTotal = frameGeneration ? 3 : 1; // upscaler, optical flow, interpolation
+#endif
+            const std::size_t existing = list.size() - count;
+            const std::size_t total = list.size() + computeTotal + upscalerTotal;
+            std::size_t computeDone = 0, upscalerDone = 0, computeCreated = 0, upscalerCreated = 0;
+
+            const unsigned hardware = std::thread::hardware_concurrency();
+            const auto threads = static_cast<unsigned>(
+                std::min<std::size_t>(count, std::clamp(hardware > 1 ? hardware - 1 : 1u, 1u, 8u)));
+            std::vector<std::jthread> workers;
+            mPrecompileJobs = jobs;
+            // Also on exceptions (including from progress): stop handing out
+            // jobs, join, and keep whatever compiled.
+            struct Stop
+            {
+                VulkanBackend& mBackend;
+                PrecompileJobs& mJobs;
+                std::vector<std::jthread>& mWorkers;
+                ~Stop()
+                {
+                    mJobs.mNext.store(mJobs.mIndices.size());
+                    mWorkers.clear();
+                    for (std::size_t job = 0; job < mJobs.mIndices.size(); ++job)
+                        if (mJobs.mStates[job].load() == PrecompileJobs::Compiled)
+                            mBackend.publishPrecompiled(mJobs, job);
+                    mBackend.mPrecompileJobs.reset();
+                }
+            } stop{ *this, *jobs, workers };
+            workers.reserve(threads);
+            for (unsigned i = 0; i < threads; ++i)
+                workers.emplace_back([this, jobs] {
+                    const auto size = jobs->mIndices.size();
+                    for (;;)
+                    {
+                        const auto job = jobs->mNext.fetch_add(1);
+                        if (job >= size)
+                            return;
+                        std::uint8_t state = PrecompileJobs::Pending;
+                        if (!jobs->mStates[job].compare_exchange_strong(state, PrecompileJobs::Compiling))
+                            continue; // taken over by the rendering thread
+                        VkPipeline pipeline = VK_NULL_HANDLE;
+                        const auto code = compileMaterialPipeline(jobs->mIndices[job], jobs->mPasses[job], pipeline);
+                        {
+                            const std::lock_guard lock(jobs->mMutex);
+                            jobs->mResults[job] = pipeline;
+                            jobs->mCodes[job] = code;
+                            jobs->mStates[job].store(PrecompileJobs::Compiled);
+                            ++jobs->mFinished;
+                        }
+                        jobs->mChanged.notify_all();
+                    }
+                });
+
+            const auto publishReady = [&] {
+                for (std::size_t job = 0; job < count; ++job)
+                    if (!jobs->mPublished[job] && jobs->mStates[job].load() == PrecompileJobs::Compiled)
+                        publishPrecompiled(*jobs, job);
+            };
+            const auto report = [&] {
+                publishReady();
+                keepResponsive();
+                if (!progress)
+                    return;
+                std::size_t finished = 0;
+                {
+                    const std::lock_guard lock(jobs->mMutex);
+                    finished = jobs->mFinished;
+                }
+                progress(existing + finished + computeDone + upscalerDone, total);
+            };
+            report();
+
+            // Compute pipelines on this thread meanwhile; they share the
+            // internally synchronized pipeline cache with the workers.
+            if (request.mOcclusion)
+            {
+                const bool had = mOcclusion.mPipeline;
+                ensureOcclusionPipeline();
+                computeCreated += !had && mOcclusion.mPipeline;
+                ++computeDone;
+                report();
+            }
+            if (request.mSkinning)
+            {
+                const bool had = mSkinning && mSkinning->mPipeline;
+                supportsSkinning();
+                computeCreated += !had && mSkinning && mSkinning->mPipeline;
+                ++computeDone;
+                report();
+            }
+            if (request.mClusteredLights)
+            {
+                if (!mClusterPipeline)
+                    mClusterPipeline = std::make_unique<ClusterPipeline>(mDevice);
+                const bool had = mClusterPipeline->ready();
+                mClusterPipeline->ensure(mPipelineCache, FramesInFlight,
+                    [&] { return readShader(mOptions.mShaderPath / "clusterlights.comp.spv"); });
+                computeCreated += !had && mClusterPipeline->ready();
+                ++computeDone;
+                report();
+            }
+
+            for (;;)
+            {
+                {
+                    std::unique_lock lock(jobs->mMutex);
+                    if (jobs->mFinished == count)
+                        break;
+                    const auto seen = jobs->mFinished;
+                    jobs->mChanged.wait_for(
+                        lock, std::chrono::milliseconds(50), [&] { return jobs->mFinished != seen; });
+                }
+                report();
+            }
+            jobs->mNext.store(count);
+            workers.clear();
+            publishReady();
+
+#ifdef OPENMW_VULKAN_FSR
+            if (upscalerTotal)
+            {
+                // The first frame's contexts: ensureUpscaler then finds them.
+                report();
+                const auto& u = mUpscaler;
+                const bool had = u.mContext && u.mRender.width == upscaleRender.width
+                    && u.mRender.height == upscaleRender.height && u.mDisplay.width == mExtent.width
+                    && u.mDisplay.height == mExtent.height && static_cast<bool>(u.mInterpolation) == frameGeneration;
+                if (ensureUpscaler(upscaleRender, mExtent, frameGeneration) && !had)
+                    upscalerCreated = upscalerTotal;
+                upscalerDone = upscalerTotal;
+            }
+#endif
+            report();
+
+            // Persist now: the next start is fast even if this session crashes.
+            savePipelineCache();
+            mLastCacheSave = std::chrono::steady_clock::now();
+            mPipelinesSinceSave = 0;
+
+            result.mTotal = total;
+            result.mGraphics = list.size();
+            result.mCompute = computeTotal;
+            result.mUpscaler = upscalerTotal;
+            result.mCreated = jobs->mCreated + computeCreated + upscalerCreated;
+            result.mThreads = threads;
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start);
+            std::fprintf(stderr,
+                "Vulkan precompile: %zu graphics (%zu new, %zu failed), %zu compute, %zu FSR, %u threads, %lld ms\n",
+                list.size(), jobs->mCreated, jobs->mFailed, computeTotal, upscalerTotal, threads,
+                static_cast<long long>(elapsed.count()));
+            return result;
         }
 
         bool VulkanBackend::groupCompatible(const PreparedDraw& first, const PreparedDraw& next) const

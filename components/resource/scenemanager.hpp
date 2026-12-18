@@ -126,6 +126,12 @@ namespace Resource
         /// @note Thread safe.
         osg::ref_ptr<const osg::Node> getTemplate(VFS::Path::NormalizedView path, bool compile = true);
 
+        /// Load and process a model exactly like getTemplate, without filling the template or NIF file caches
+        /// (an already cached template is returned as is). Throws on failure instead of substituting the error
+        /// marker. For bulk CPU-side processing such as the Vulkan mesh pre-build.
+        /// @note Thread safe.
+        osg::ref_ptr<const osg::Node> loadTemplateUncached(VFS::Path::NormalizedView path);
+
         // CPU loader output before GL shader generation, state rewriting or
         // compilation. The supplied image manager owns API capability policy.
         osg::ref_ptr<osg::Node> readModel(VFS::Path::NormalizedView path, ImageManager& images) const;
@@ -202,6 +208,8 @@ namespace Resource
 
     private:
         osg::ref_ptr<Shader::ShaderVisitor> createShaderVisitor(const std::string& shaderPrefix = "objects");
+        // Filter settings, shader visitor and optimizer: everything getTemplate does after loading.
+        void processTemplate(osg::Node& loaded, VFS::Path::NormalizedView path);
         osg::ref_ptr<osg::Node> loadErrorMarker();
         osg::ref_ptr<osg::Node> cloneErrorMarker();
 

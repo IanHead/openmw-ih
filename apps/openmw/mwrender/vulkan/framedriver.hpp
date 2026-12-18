@@ -27,6 +27,7 @@ namespace MWRender
         void updateScene() override;
         void renderFrame() override;
         void stop() override;
+        Render::PrecompileResult precompile(const Render::PrecompileProgress& progress) override;
 
     private:
         class Impl;
