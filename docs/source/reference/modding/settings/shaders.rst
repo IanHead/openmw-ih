@@ -75,6 +75,68 @@ Shaders Settings
    OpenGL renderer ignores this setting. Applies immediately.
 
 .. omw-setting::
+   :title: vulkan mesh optimization
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan only. When a static model mesh (one loaded from a NIF or other model
+   file) is converted for the GPU, reorder it with meshoptimizer: triangles for
+   the post-transform vertex cache, then for overdraw (allowing at most 5%
+   worse cache efficiency), then vertices for fetch locality. The result is
+   deterministic. Meshes with blending enabled keep their authored triangle
+   order, since their appearance depends on it; only their vertices are
+   reordered. Skinned and morphed meshes, particles, terrain, streamed or
+   dynamic geometry and generated meshes (such as merged distant statics) are
+   never reordered. Applies to meshes converted after the change; restart to
+   apply it to everything.
+
+.. omw-setting::
+   :title: vulkan mesh cache
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan only. Store converted static model meshes in a disk cache, the
+   ``vulkan-meshes`` directory next to ``vulkan-pipelines.bin`` in the user
+   cache directory, and load them from there on later runs instead of
+   converting and optimising again. Entries are keyed by a hash of the source
+   geometry, the conversion parameters (including ``vulkan mesh optimization``)
+   and a format version, and carry a checksum; corrupted or outdated entries
+   are ignored and deleted. Writes happen on a background thread. Only meshes
+   loaded from model files are cached. The directory may be deleted at any
+   time. Takes effect after a restart.
+
+.. omw-setting::
+   :title: vulkan mesh cache size
+   :type: int
+   :range: 16 to 65536
+   :default: 512
+
+   Size limit of the ``vulkan mesh cache`` in MiB. When it is exceeded, the
+   least recently used entries are deleted until the cache is 10% below the
+   limit. Takes effect after a restart.
+
+.. omw-setting::
+   :title: vulkan mesh prebuild
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan only, requires ``vulkan mesh cache``. During startup loading, after
+   the content files are read, convert and cache the static meshes of every
+   model the loaded content references (statics, activators, containers,
+   doors, lights, items, body parts and so on) that is not cached yet. The
+   loading screen shows "Optimizing Meshes" while it runs. A small manifest
+   (``prebuild.manifest`` in the cache directory) records which models are
+   done; when everything is already cached, as on every run after the first,
+   the step only reads that manifest and takes a fraction of a second without
+   showing a bar. Changing data directories, archives, content files or
+   ``vulkan mesh optimization`` makes it check every model once more. Press
+   Escape to skip the rest; skipped meshes are converted when first drawn, as
+   without this setting.
+
+.. omw-setting::
    :title: native hemisphere lighting strength
    :type: float
    :range: 0.0 to 1.0
