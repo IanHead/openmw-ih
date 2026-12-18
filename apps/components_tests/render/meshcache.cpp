@@ -103,13 +103,13 @@ namespace
         return path;
     }
 
-    osg::ref_ptr<osg::Geometry> assetGeometry(osg::ref_ptr<osg::Group>& root, unsigned seed = 1)
+    osg::ref_ptr<osg::Geometry> assetGeometry(osg::ref_ptr<osg::Group>& root, unsigned seed = 1, unsigned size = 8)
     {
         osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry;
         osg::ref_ptr<osg::Vec3Array> positions = new osg::Vec3Array;
         osg::ref_ptr<osg::Vec2Array> uvs = new osg::Vec2Array;
         osg::ref_ptr<osg::DrawElementsUShort> indices = new osg::DrawElementsUShort(GL_TRIANGLES);
-        const auto grid = shuffledGrid(8, seed);
+        const auto grid = shuffledGrid(size, seed);
         for (const auto& vertex : grid.mVertices)
         {
             positions->push_back({ vertex.mPosition[0], vertex.mPosition[1], vertex.mPosition[2] });
@@ -303,7 +303,9 @@ namespace
     {
         const auto directory = temporaryDirectory("build");
         osg::ref_ptr<osg::Group> root;
-        auto geometry = assetGeometry(root);
+        // 48 x 48 quads: 4608 triangles, above MinCachedTriangles.
+        auto geometry = assetGeometry(root, 1, 48);
+        ASSERT_GE(RenderAssets::estimatedTriangles(*geometry), RenderAssets::MinCachedTriangles);
         auto traits = RenderAssets::classifyStaticMesh(*geometry);
         traits.mOptimize = true;
         RenderAssets::MeshBuffers first;
@@ -330,6 +332,26 @@ namespace
         const auto plain = RenderAssets::OsgImporter::importMeshBuffers(*geometry, 0);
         EXPECT_EQ(canonicalTriangles(second), canonicalTriangles(plain));
         builder.cache()->flush();
+        std::filesystem::remove_all(directory);
+    }
+
+    TEST(RenderMeshBuild, SmallMeshesAreOptimisedButNotCached)
+    {
+        const auto directory = temporaryDirectory("small");
+        osg::ref_ptr<osg::Group> root;
+        auto geometry = assetGeometry(root);
+        ASSERT_LT(RenderAssets::estimatedTriangles(*geometry), RenderAssets::MinCachedTriangles);
+        auto traits = RenderAssets::classifyStaticMesh(*geometry);
+        traits.mOptimize = true;
+        RenderAssets::StaticMeshBuilder builder;
+        builder.setCache(std::make_shared<RenderAssets::MeshDiskCache>(directory, 1 << 20));
+        builder.build(*geometry, 0, traits);
+        EXPECT_FALSE(builder.prebuild(*geometry, 0, traits));
+        builder.cache()->flush();
+        EXPECT_EQ(builder.stats().mOptimized, 1u);
+        EXPECT_EQ(builder.stats().mCacheStores, 0u);
+        EXPECT_EQ(builder.cache()->stats().mWrites, 0u);
+        builder.setCache(nullptr);
         std::filesystem::remove_all(directory);
     }
 }

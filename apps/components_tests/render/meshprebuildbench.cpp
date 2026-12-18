@@ -7,6 +7,7 @@
 // and SceneUtil::Optimizer passes of SceneManager are not included.
 #include <components/nifosg/nifloader.hpp>
 #include <components/renderassets/meshbuild.hpp>
+#include <components/renderassets/meshoptimize.hpp>
 #include <components/resource/bgsmfilemanager.hpp>
 #include <components/resource/imagemanager.hpp>
 #include <components/resource/niffilemanager.hpp>
@@ -22,6 +23,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
+#include <map>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -75,6 +78,12 @@ namespace
 
         std::atomic<std::size_t> next{ 0 }, failed{ 0 }, geometries{ 0 }, eligible{ 0 };
         std::atomic<std::uint64_t> loadNs{ 0 };
+        struct Bucket
+        {
+            std::uint64_t mMeshes = 0, mTriangles = 0, mConvertNs = 0, mOptimiseNs = 0, mLoadNs = 0, mLoads = 0;
+        };
+        std::mutex histogramMutex;
+        std::map<std::size_t, Bucket> histogram;
         const auto worker = [&] {
             while (true)
             {
@@ -97,6 +106,26 @@ namespace
                         if (!traits.mAsset || !traits.mOptimizable)
                             continue;
                         traits.mOptimize = true;
+                        try
+                        {
+                            // The runtime converts and optimises every mesh;
+                            // the pre-build only writes the large ones.
+                            const auto meshStart = std::chrono::steady_clock::now();
+                            auto mesh = RenderAssets::OsgImporter::importMeshBuffers(*geometry, traits.mUVUnit);
+                            const auto converted = std::chrono::steady_clock::now();
+                            RenderAssets::optimizeMesh(mesh, traits.mPreserveTriangleOrder);
+                            const auto optimised = std::chrono::steady_clock::now();
+                            const std::size_t triangles = mesh.mIndices.size() / 3;
+                            std::lock_guard lock(histogramMutex);
+                            auto& bucket = histogram[std::min<std::size_t>(std::bit_width(triangles), 20)];
+                            ++bucket.mMeshes;
+                            bucket.mTriangles += triangles;
+                            bucket.mConvertNs += std::chrono::duration_cast<std::chrono::nanoseconds>(converted - meshStart).count();
+                            bucket.mOptimiseNs += std::chrono::duration_cast<std::chrono::nanoseconds>(optimised - converted).count();
+                        }
+                        catch (const std::exception&)
+                        {
+                        }
                         try
                         {
                             if (builder.prebuild(*geometry, traits.mUVUnit, traits))
@@ -130,7 +159,7 @@ namespace
         reader.setCache(builder.cache());
         std::size_t hits = 0;
         const auto hitStart = std::chrono::steady_clock::now();
-        for (std::size_t i = 0; i < models.size() && i < 500; ++i)
+        for (std::size_t i = 0; i < models.size(); ++i)
         {
             try
             {
@@ -143,9 +172,17 @@ namespace
                     if (!traits.mAsset || !traits.mOptimizable)
                         continue;
                     traits.mOptimize = true;
+                    if (RenderAssets::estimatedTriangles(*geometry) < RenderAssets::MinCachedTriangles)
+                        continue;
                     try
                     {
-                        reader.build(*geometry, traits.mUVUnit, traits);
+                        const auto loadStart = std::chrono::steady_clock::now();
+                        const auto mesh = reader.build(*geometry, traits.mUVUnit, traits);
+                        const auto loadEnd = std::chrono::steady_clock::now();
+                        auto& bucket = histogram[std::min<std::size_t>(std::bit_width(mesh.mIndices.size() / 3), 20)];
+                        bucket.mLoadNs
+                            += std::chrono::duration_cast<std::chrono::nanoseconds>(loadEnd - loadStart).count();
+                        ++bucket.mLoads;
                         ++hits;
                     }
                     catch (const std::exception&)
@@ -158,6 +195,12 @@ namespace
             }
         }
         const auto readerStats = reader.stats();
+        std::cout << "triangles<2^k  meshes  triangles  convert_us/mesh  optimise_us/mesh  cacheload_us/mesh\n";
+        for (const auto& [bits, bucket] : histogram)
+            std::cout << "2^" << bits << "  " << bucket.mMeshes << "  " << bucket.mTriangles << "  "
+                      << (bucket.mMeshes ? bucket.mConvertNs / 1e3 / bucket.mMeshes : 0) << "  "
+                      << (bucket.mMeshes ? bucket.mOptimiseNs / 1e3 / bucket.mMeshes : 0) << "  "
+                      << (bucket.mLoads ? bucket.mLoadNs / 1e3 / bucket.mLoads : 0) << "\n";
         std::cout << "models=" << models.size() << " failed=" << failed << " geometries=" << geometries
                   << " cacheable=" << eligible << " threads=" << threads << "\n"
                   << "wall=" << wall << "s loadCPU=" << loadNs / 1e9 << "s convertCPU="
@@ -170,7 +213,7 @@ namespace
                   << "MiB writes=" << disk.mWrites << " dropped=" << disk.mDropped << "\n"
                   << "hit pass: meshes=" << hits << " cacheHits=" << readerStats.mCacheHits << " loadFromCache="
                   << readerStats.mCacheLoadNanoseconds / 1e6 << "ms converted=" << readerStats.mBuilt
-                  << " convertCPU=" << readerStats.mConvertNanoseconds / 1e6 << "ms (first 500 models)\n";
+                  << " convertCPU=" << readerStats.mConvertNanoseconds / 1e6 << "ms\n";
         EXPECT_EQ(disk.mDropped, 0u);
         EXPECT_EQ(readerStats.mBuilt, 0u);
         reader.setCache(nullptr);

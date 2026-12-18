@@ -54,8 +54,9 @@ namespace RenderAssets
                 return;
             }
             const std::array<std::uint32_t, 7> layout{ 1, static_cast<std::uint32_t>(array->getType()),
-                array->getDataSize(), array->getDataType(), static_cast<std::uint32_t>(array->getBinding()),
-                array->getNormalize() ? 1u : 0u, array->getNumElements() };
+                static_cast<std::uint32_t>(array->getDataSize()), static_cast<std::uint32_t>(array->getDataType()),
+                static_cast<std::uint32_t>(array->getBinding()), array->getNormalize() ? 1u : 0u,
+                static_cast<std::uint32_t>(array->getNumElements()) };
             hasher.addValue(layout);
             if (array->getTotalDataSize() > 0)
                 hasher.add(array->getDataPointer(), array->getTotalDataSize());
@@ -157,6 +158,45 @@ namespace RenderAssets
         return hasher.key();
     }
 
+    std::size_t estimatedTriangles(const osg::Geometry& geometry)
+    {
+        std::size_t result = 0;
+        for (const auto& primitive : geometry.getPrimitiveSetList())
+        {
+            if (!primitive)
+                continue;
+            const std::size_t count = primitive->getNumIndices();
+            switch (primitive->getMode())
+            {
+                case GL_TRIANGLES:
+                    result += count / 3;
+                    break;
+                case GL_TRIANGLE_STRIP:
+                case GL_TRIANGLE_FAN:
+                case GL_POLYGON:
+                    result += count > 2 ? count - 2 : 0;
+                    break;
+                case GL_QUADS:
+                    result += count / 2;
+                    break;
+                case GL_QUAD_STRIP:
+                    result += count > 2 ? count - 2 : 0;
+                    break;
+                default:
+                    break;
+            }
+        }
+        return result;
+    }
+
+    namespace
+    {
+        bool worthCaching(const osg::Geometry& geometry, const StaticMeshTraits& traits)
+        {
+            return traits.mAsset && estimatedTriangles(geometry) >= MinCachedTriangles;
+        }
+    }
+
     MeshBuffers StaticMeshBuilder::convert(
         const osg::Geometry& geometry, unsigned uvUnit, const StaticMeshTraits& traits)
     {
@@ -190,7 +230,7 @@ namespace RenderAssets
     MeshBuffers StaticMeshBuilder::build(const osg::Geometry& geometry, unsigned uvUnit, const StaticMeshTraits& traits)
     {
         std::optional<MeshCacheKey> key;
-        if (mCache && traits.mAsset)
+        if (mCache && worthCaching(geometry, traits))
             key = staticMeshKey(geometry, uvUnit, traits.bits());
         if (key)
         {
@@ -214,25 +254,24 @@ namespace RenderAssets
 
     bool StaticMeshBuilder::cached(const osg::Geometry& geometry, unsigned uvUnit, const StaticMeshTraits& traits) const
     {
-        if (!mCache || !traits.mAsset)
+        if (!mCache || !worthCaching(geometry, traits))
             return true;
         const auto key = staticMeshKey(geometry, uvUnit, traits.bits());
         return !key || mCache->contains(*key);
     }
 
-    bool StaticMeshBuilder::prebuild(const osg::Geometry& geometry, unsigned uvUnit, const StaticMeshTraits& traits)
+    std::optional<MeshCacheKey> StaticMeshBuilder::prebuild(
+        const osg::Geometry& geometry, unsigned uvUnit, const StaticMeshTraits& traits)
     {
-        if (!mCache || !traits.mAsset)
-            return false;
+        if (!mCache || !worthCaching(geometry, traits))
+            return std::nullopt;
         const auto key = staticMeshKey(geometry, uvUnit, traits.bits());
-        if (!key)
-            return false;
-        if (mCache->contains(*key))
-            return true;
+        if (!key || mCache->contains(*key))
+            return key;
         const auto mesh = convert(geometry, uvUnit, traits);
         mCache->store(*key, mesh, true);
         ++mCounters.mCacheStores;
-        return true;
+        return key;
     }
 
     StaticMeshBuildStats StaticMeshBuilder::stats() const

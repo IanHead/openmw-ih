@@ -104,8 +104,10 @@ Shaders Settings
    geometry, the conversion parameters (including ``vulkan mesh optimization``)
    and a format version, and carry a checksum; corrupted or outdated entries
    are ignored and deleted. Writes happen on a background thread. Only meshes
-   loaded from model files are cached. The directory may be deleted at any
-   time. Takes effect after a restart.
+   loaded from model files, with at least 4096 triangles, are cached: smaller
+   meshes convert and optimise faster than a cache file can be opened, so
+   they are always rebuilt. The directory may be deleted at any time. Takes
+   effect after a restart.
 
 .. omw-setting::
    :title: vulkan mesh cache size

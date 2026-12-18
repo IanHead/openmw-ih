@@ -52,6 +52,15 @@ namespace RenderAssets
     // array/primitive types, whose bytes cannot be read generically.
     std::optional<MeshCacheKey> staticMeshKey(const osg::Geometry& geometry, unsigned uvUnit, std::uint32_t traitBits);
 
+    // Converting and optimising costs about 0.4 us per triangle; a cache
+    // hit costs a file open (about 0.5-1 ms on Windows with real-time
+    // scanning) plus the read. Smaller meshes are faster to rebuild than to
+    // load, so only meshes at least this large are written to the disk cache.
+    inline constexpr std::size_t MinCachedTriangles = 4096;
+    // Triangle count implied by the primitive sets, before degenerate
+    // triangles are dropped; deterministic for the same source geometry.
+    std::size_t estimatedTriangles(const osg::Geometry& geometry);
+
     struct StaticMeshBuildStats
     {
         std::uint64_t mBuilt = 0;
@@ -84,9 +93,11 @@ namespace RenderAssets
         MeshBuffers build(const osg::Geometry& geometry, unsigned uvUnit, const StaticMeshTraits& traits);
         // Pre-build: whether build() would hit the cache (or the mesh is not cacheable).
         bool cached(const osg::Geometry& geometry, unsigned uvUnit, const StaticMeshTraits& traits) const;
-        // Pre-build: convert, optimise and write synchronously-queued (waits
-        // for queue space instead of dropping). Returns false if not cacheable.
-        bool prebuild(const osg::Geometry& geometry, unsigned uvUnit, const StaticMeshTraits& traits);
+        // Pre-build: if the mesh is cacheable and missing, convert, optimise
+        // and queue its write (waiting for queue space instead of dropping).
+        // Returns the entry key, or nothing if the mesh is not cacheable.
+        std::optional<MeshCacheKey> prebuild(
+            const osg::Geometry& geometry, unsigned uvUnit, const StaticMeshTraits& traits);
 
         StaticMeshBuildStats stats() const;
 

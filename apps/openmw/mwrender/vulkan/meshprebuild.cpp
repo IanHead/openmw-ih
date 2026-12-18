@@ -285,13 +285,12 @@ namespace MWRender
                         if (!traits.mAsset || !traits.mOptimizable)
                             continue;
                         traits.mOptimize = optimize;
-                        const auto key = RenderAssets::staticMeshKey(*geometry, traits.mUVUnit, traits.bits());
-                        if (!key)
-                            continue;
                         try
                         {
-                            builder.prebuild(*geometry, traits.mUVUnit, traits);
-                            keys.push_back(*key);
+                            // Meshes below MinCachedTriangles are not cached:
+                            // rebuilding them is faster than loading them.
+                            if (const auto key = builder.prebuild(*geometry, traits.mUVUnit, traits))
+                                keys.push_back(*key);
                         }
                         catch (const std::exception&)
                         {
@@ -318,6 +317,8 @@ namespace MWRender
             pool.emplace_back(worker);
 
         Loading::Listener& listener = inputs.mListener;
+        // Only shown when there is work; an up-to-date cache never opens it.
+        Loading::ScopedLoad load(&listener);
         listener.setLabel("#{OMWEngine:OptimizingMeshes}");
         listener.setProgressRange(work.size());
         listener.setProgress(0);
