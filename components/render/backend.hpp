@@ -429,6 +429,9 @@ namespace Render
         // it fades continuously to clear at the shoreline and opaque at depth.
         float mOpacity = 1;
         bool mReflection = false;
+        // Water traces reflected rays through the pass's opaque colour/depth
+        // snapshot first; misses use mMaskTexture when mReflection, else fog.
+        bool mScreenSpaceReflection = false;
         std::array<float, 4> mClipPlane{};
         bool mClip = false;
         std::array<float, 4> mFogColor{};

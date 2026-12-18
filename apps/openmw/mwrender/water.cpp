@@ -61,8 +61,10 @@ namespace MWRender
         {
         public:
             /// @param cullPlane The culling plane (in world space).
-            PlaneCullCallback(const osg::Plane* cullPlane)
+            /// @param farDistance Eye-space cull distance; zero keeps the camera's own far plane.
+            PlaneCullCallback(const osg::Plane* cullPlane, const double* farDistance)
                 : mCullPlane(cullPlane)
+                , mFarDistance(farDistance)
             {
             }
 
@@ -79,6 +81,9 @@ namespace MWRender
                     plane.flip();
 
                 cv->getProjectionCullingStack().back().getFrustum().add(plane);
+                // The frustum is in eye space, looking down -Z: keep z >= -distance.
+                if (*mFarDistance > 0)
+                    cv->getProjectionCullingStack().back().getFrustum().add(osg::Plane(0, 0, 1, *mFarDistance));
 
                 traverse(node, cv);
 
@@ -88,6 +93,7 @@ namespace MWRender
 
         private:
             const osg::Plane* mCullPlane;
+            const double* mFarDistance;
         };
 
         class FlipCallback : public SceneUtil::NodeCallback<FlipCallback, osg::Node*, osgUtil::CullVisitor*>
@@ -135,7 +141,7 @@ namespace MWRender
     public:
         ClipCullNode()
         {
-            addCullCallback(new PlaneCullCallback(&mPlane));
+            addCullCallback(new PlaneCullCallback(&mPlane, &mFarDistance));
 
             mClipNodeTransform = new osg::Group;
             mClipNodeTransform->addCullCallback(new FlipCallback(&mPlane));
@@ -159,11 +165,15 @@ namespace MWRender
             mClipNode->setCullingActive(false);
         }
 
+        /// Culls everything farther than this eye-space distance; zero disables it.
+        void setFarDistance(double distance) { mFarDistance = distance; }
+
     private:
         osg::ref_ptr<osg::Group> mClipNodeTransform;
         osg::ref_ptr<osg::ClipNode> mClipNode;
 
         osg::Plane mPlane;
+        double mFarDistance = 0;
     };
 
     /// This callback on the Camera has the effect of a RELATIVE_RF_INHERIT_VIEWPOINT transform mode (which does not
@@ -236,15 +246,48 @@ namespace MWRender
         float mRainIntensity{ 0.f };
     };
 
+    namespace
+    {
+        enum class ReflectionMethod
+        {
+            Planar,
+            ScreenSpace,
+            Hybrid,
+        };
+
+        // Screen-space reflections are implemented only by the native Vulkan water shader.
+        ReflectionMethod reflectionMethod()
+        {
+            if (Settings::video().mRenderer.get() != "vulkan")
+                return ReflectionMethod::Planar;
+            const std::string& method = Settings::water().mReflectionMethod.get();
+            if (method == "ssr")
+                return ReflectionMethod::ScreenSpace;
+            if (method == "hybrid")
+                return ReflectionMethod::Hybrid;
+            return ReflectionMethod::Planar;
+        }
+
+        // The hybrid fallback only fills what screen-space rays miss: mostly
+        // nearby geometry above the top of the screen, and the sky.
+        constexpr double HybridReflectionDistance = 3 * Constants::CellSizeInUnits;
+        constexpr int HybridReflectionDetail = 2; // Terrain and statics.
+    }
+
     class Reflection : public SceneUtil::RTTNode
     {
     public:
-        Reflection(uint32_t rttSize, bool isInterior)
+        /// @param reduced Cheap fallback for screen-space reflections: limited detail and
+        /// distance, refreshed every other frame while the camera is nearly still.
+        Reflection(uint32_t rttSize, bool isInterior, bool reduced = false)
             : RTTNode(rttSize, rttSize, 0, false, 0, StereoAwareness::Aware, shouldAddMSAAIntermediateTarget())
+            , mReduced(reduced)
         {
-            setInterior(isInterior);
             setDepthBufferInternalFormat(GL_DEPTH32F_STENCIL8);
             mClipCullNode = new ClipCullNode;
+            if (mReduced)
+                mClipCullNode->setFarDistance(HybridReflectionDistance);
+            setInterior(isInterior);
         }
 
         void setDefaults(osg::Camera* camera) override
@@ -307,12 +350,36 @@ namespace MWRender
     private:
         bool needsRender(osgUtil::CullVisitor& view) const override
         {
-            return !mVisibility || mVisibility->isVisible(view);
+            if (mVisibility && !mVisibility->isVisible(view))
+                return false;
+            if (!mReduced)
+                return true;
+            // Skip every other frame while the camera is nearly still. The
+            // previous image stays in the render target; it is only a fallback
+            // for missed screen-space rays, so one frame of lag is hidden.
+            const unsigned int frame = view.getFrameStamp()->getFrameNumber();
+            if (mRendered && frame == mLastFrame)
+                return true; // Further views (stereo) of a frame already rendered.
+            const osg::Vec3f eye = view.getEyePoint();
+            const osg::Vec3f look = view.getLookVectorLocal();
+            constexpr float maxMove = 16.f;
+            constexpr float minLookCosine = 0.9995f; // About 1.8 degrees.
+            const bool still
+                = mRendered && (eye - mLastEye).length2() < maxMove * maxMove && look * mLastLook > minLookCosine;
+            if (still && frame == mLastFrame + 1)
+                return false;
+            mRendered = true;
+            mLastFrame = frame;
+            mLastEye = eye;
+            mLastLook = look;
+            return true;
         }
 
         unsigned int calcNodeMask()
         {
             int reflectionDetail = Settings::water().mReflectionDetail;
+            if (mReduced)
+                reflectionDetail = std::min(reflectionDetail, HybridReflectionDetail);
             reflectionDetail = std::clamp(reflectionDetail, mInterior ? 2 : 0, 5);
             unsigned int extraMask = 0;
             if (reflectionDetail >= 1)
@@ -334,6 +401,11 @@ namespace MWRender
         osg::Node::NodeMask mNodeMask;
         osg::Matrix mViewMatrix{ osg::Matrix::identity() };
         bool mInterior;
+        bool mReduced;
+        mutable bool mRendered = false;
+        mutable unsigned int mLastFrame = 0;
+        mutable osg::Vec3f mLastEye;
+        mutable osg::Vec3f mLastLook;
     };
 
     /// DepthClampCallback enables GL_DEPTH_CLAMP for the current draw, if supported.
@@ -443,11 +515,18 @@ namespace MWRender
         {
             const unsigned int rttSize = Settings::water().mRttSize;
 
-            mReflection = new Reflection(rttSize, mInterior);
-            mReflection->setWaterLevel(mTop);
-            mReflection->setScene(mSceneRoot);
-            mReflection->setWaterVisibility(mCullCallback.get());
-            mParent->addChild(mReflection);
+            // Screen-space reflections need no reflection camera at all; the
+            // hybrid method keeps a reduced one for rays that leave the screen.
+            const ReflectionMethod method = reflectionMethod();
+            if (method != ReflectionMethod::ScreenSpace)
+            {
+                const bool reduced = method == ReflectionMethod::Hybrid;
+                mReflection = new Reflection(reduced ? std::max(rttSize / 2, 64u) : rttSize, mInterior, reduced);
+                mReflection->setWaterLevel(mTop);
+                mReflection->setScene(mSceneRoot);
+                mReflection->setWaterVisibility(mCullCallback.get());
+                mParent->addChild(mReflection);
+            }
 
             mRipples = new Ripples(mResourceSystem);
             mSimulation->setRipples(mRipples);
@@ -563,7 +642,8 @@ namespace MWRender
         void apply(osg::StateSet* stateset, osg::NodeVisitor* nv) override
         {
             osgUtil::CullVisitor* cv = static_cast<osgUtil::CullVisitor*>(nv);
-            stateset->setTextureAttribute(1, mReflection->getColorTexture(cv), osg::StateAttribute::ON);
+            if (mReflection)
+                stateset->setTextureAttribute(1, mReflection->getColorTexture(cv), osg::StateAttribute::ON);
             stateset->setTextureAttribute(mOpaqueColorTextureUnit,
                 mResourceSystem->getSceneManager()->getOpaqueColorTex(cv->getTraversalNumber()),
                 osg::StateAttribute::ON);

@@ -1612,6 +1612,9 @@ namespace MWRender
                         false);
                     draw.mReflection = static_cast<bool>(draw.mMaskTexture);
                 }
+                // "ssr" has no reflection camera (water.cpp), so mReflection stays
+                // false; "hybrid" traces first and falls back to the planar image.
+                draw.mScreenSpaceReflection = Settings::water().mReflectionMethod.get() != "planar";
             }
             const auto diffuseUnit = textures.mDiffuse;
             if (diffuseUnit)

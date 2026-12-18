@@ -34,6 +34,9 @@ layout(set = 1, binding = 0) uniform sampler2D blendMap;
 #include "sceneinstance.glsl"
 #else
 layout(set = 3, binding = 0) uniform sampler2D opaqueWaterDepth;
+// Scene colour before water (screen-space reflections); 1x1 white when absent.
+layout(set = 3, binding = 1) uniform sampler2D waterSceneColor;
+#include "waterssr.glsl"
 #endif
 layout(push_constant) uniform SceneState
 {
@@ -278,11 +281,14 @@ void main()
         vec3 field = normalize(vec3(-(a.xy + b.xy + c.xy) * .5, max(a.z + b.z + c.z, .01)));
         vec3 dx = dFdx(viewPosition), dy = dFdy(viewPosition);
         vec2 tx = dFdx(uv), ty = dFdy(uv);
+        // Screen mapping for reflection tracing; derivatives need uniform control flow.
+        WaterSsrFrame ssrFrame = waterSsrFrame(viewPosition, screenPosition);
         float orientation = tx.x * ty.y - tx.y * ty.x < 0.0 ? -1.0 : 1.0;
         vec3 tangent = dx * ty.y - dy * tx.y;
         vec3 bitangent = dy * tx.x - dx * ty.x;
         tangent *= orientation * inversesqrt(max(dot(tangent, tangent), 1e-20));
         bitangent *= orientation * inversesqrt(max(dot(bitangent, bitangent), 1e-20));
+        vec3 flatNormal = surfaceNormal;
         surfaceNormal = normalize(tangent * field.x + bitangent * field.y + surfaceNormal * field.z);
         vec3 eyeDirection = -viewPosition * inversesqrt(max(dot(viewPosition, viewPosition), 1e-12));
         // Read the opaque depth snapshot at the exact framebuffer pixel. This
@@ -304,10 +310,16 @@ void main()
         // rather than leaving an actor-height column about 90% transparent.
         // Zero optical thickness remains clear, without a hard shoreline edge.
         float transmission = hasBottom ? exp2(-thickness * opacity) : 0.0;
-        if (dot(viewNormal, -viewPosition) < 0.0)
+        bool underwater = dot(viewNormal, -viewPosition) < 0.0;
+        if (underwater)
             transmission = 1.0; // Underwater fog is applied by the scene path.
+        // materialKind: 2, +.25 with a planar reflection texture, +.5 with
+        // screen-space reflections (falling back to the planar texture or fog).
+        float reflectionKind = materialKind - 2.0;
+        bool planarReflection = fract(reflectionKind * 2.0) > .25;
+        bool screenReflection = reflectionKind > .375;
         vec3 reflected = fog.color.rgb;
-        if (materialKind > 2.125)
+        if (planarReflection)
         {
             vec2 projectedUV = screenPosition.xy / max(abs(screenPosition.w), 1e-6) * 0.5 + 0.5;
             // Reflection rows follow the same bottom-up convention as the
@@ -315,6 +327,21 @@ void main()
             vec2 reflectedUV = clamp(projectedUV + field.xy * .10 * clamp(thickness / 300.0, 0.0, 1.0),
                 vec2(.001), vec2(.999));
             reflected = texture(blendMap, reflectedUV).rgb;
+        }
+        if (screenReflection && !underwater)
+        {
+            // Waves bend the traced rays less than the shading normal, and not
+            // at all at the shoreline, like the planar refraction offset above.
+            float waves = .5 * clamp(thickness / 300.0, .2, 1.0);
+            vec3 rayNormal = normalize(mix(flatNormal, surfaceNormal, waves));
+            vec3 rayDirection = reflect(-eyeDirection, rayNormal);
+            // Keep perturbed rays above the water plane.
+            float below = dot(rayDirection, flatNormal);
+            if (below < 0.0)
+                rayDirection = normalize(rayDirection - 2.0 * below * flatNormal);
+            vec4 traced = waterScreenReflection(
+                ssrFrame, viewPosition, rayDirection, skyAtmosphere, reversedDepth, !planarReflection);
+            reflected = mix(reflected, traced.rgb, traced.a);
         }
         float facing = clamp(abs(dot(surfaceNormal, eyeDirection)), 0.0, 1.0);
         float fresnel = .02037 + .97963 * pow(1.0 - facing, 5.0);
