@@ -394,6 +394,10 @@ namespace MWRender::Vulkan
             std::unique_ptr<Buffer> mInstanceUpload;
             std::unique_ptr<Buffer> mInstances;
             std::size_t mInstanceCapacity = 0;
+            // Host-visible VkDrawIndexedIndirectCommand array for merged draws,
+            // filled while recording; at most one command per logical draw.
+            std::unique_ptr<Buffer> mIndirect;
+            std::size_t mIndirectCapacity = 0;
             std::unique_ptr<Buffer> mLightUpload;
             std::unique_ptr<Buffer> mLights;
             std::size_t mLightCapacity = 0;
@@ -846,6 +850,8 @@ namespace MWRender::Vulkan
             Staging stage(std::span<const std::byte> bytes);
             std::shared_ptr<GeometryBuffer> allocateGeometry(VkDeviceSize size, VkDeviceSize alignment);
             void allocateDescriptor(Image& image, bool bindless = true);
+            void sortOpaqueRuns(std::span<std::uint32_t> order, bool depthAttachment);
+            bool groupCompatible(const PreparedDraw& first, const PreparedDraw& next) const;
             Render::TextureHandle createTexture(const Render::TextureData&, const Render::SamplerState&, bool deferred);
             std::pair<std::shared_ptr<DescriptorPage>, VkDescriptorSet> allocateMaterialSet(
                 VkDescriptorSetLayout layout, std::uint32_t bindings,
@@ -970,7 +976,12 @@ namespace MWRender::Vulkan
             // Draw submission fast path (see BackendOptions); null/false when
             // disabled or unsupported, selecting the per-draw descriptor path.
             std::shared_ptr<BindlessTable> mBindless;
+            bool mGroupDraws = false;
+            bool mMultiDrawIndirect = false;
+            std::uint32_t mMaxDrawIndirectCount = 1;
             std::vector<std::uint32_t> mDrawOrder;
+            std::vector<std::pair<std::array<std::uint64_t, 21>, std::uint32_t>> mSortKeys;
+            std::vector<VkDrawIndexedIndirectCommand> mGroupCommands;
             Render::DrawDiagnostics mDrawStats, mLastDrawStats;
         };
 
@@ -1013,6 +1024,7 @@ namespace MWRender::Vulkan
                 {
                     frame.mResources.clear();
                     frame.mUploads.clear();
+                    frame.mIndirect.reset();
                     frame.mInstances.reset();
                     frame.mInstanceUpload.reset();
                     frame.mLightUpload.reset();
@@ -1295,9 +1307,10 @@ namespace MWRender::Vulkan
             mFeatures.textureCompressionBC = supported.textureCompressionBC;
             mFeatures.samplerAnisotropy = supported.samplerAnisotropy;
             mFeatures.depthClamp = supported.depthClamp;
-            // Optional bindless textures: Vulkan 1.2 descriptor indexing
-            // (SPIR-V 1.5 shaders with nonuniform sampler-array indexing) and
-            // update-after-bind limits for a large array.
+            // Optional draw submission fast path. Bindless textures need Vulkan
+            // 1.2 descriptor indexing (SPIR-V 1.5 shaders with nonuniform
+            // sampler-array indexing) and update-after-bind limits for a large
+            // array; merged draws need multi-draw indirect with firstInstance.
             auto indexing = vkInfo<VkPhysicalDeviceDescriptorIndexingFeatures>(
                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES);
             std::uint32_t bindlessCapacity = 0;
@@ -1347,6 +1360,19 @@ namespace MWRender::Vulkan
                     bindlessCapacity = 0;
                 }
             }
+            if (mOptions.mIndirectDraws)
+            {
+                // Grouping still saves binds when draws must stay direct.
+                mGroupDraws = true;
+                if (supported.multiDrawIndirect && supported.drawIndirectFirstInstance
+                    && mProperties.limits.maxDrawIndirectCount > 1)
+                {
+                    mFeatures.multiDrawIndirect = VK_TRUE;
+                    mFeatures.drawIndirectFirstInstance = VK_TRUE;
+                    mMultiDrawIndirect = true;
+                    mMaxDrawIndirectCount = mProperties.limits.maxDrawIndirectCount;
+                }
+            }
 #ifdef OPENMW_VULKAN_FSR
             {
                 // FSR 3.1 compute shaders: SPIR-V 1.5 (Vulkan 1.2), formatless
@@ -1383,6 +1409,7 @@ namespace MWRender::Vulkan
                 mBindless = std::make_shared<BindlessTable>(mDevice, bindlessCapacity, FramesInFlight + 1);
             mInfo.mBindless = mBindless != nullptr;
             mInfo.mBindlessCapacity = bindlessCapacity;
+            mInfo.mIndirectDraws = mGroupDraws && mMultiDrawIndirect;
             if (mDynamicRaster)
             {
                 mSetCullMode
@@ -1418,6 +1445,15 @@ namespace MWRender::Vulkan
                         mInfo.mLocalMemoryBudgetBytes, std::min(memory.memoryHeaps[i].size, budget.heapBudget[i]));
                 }
             mAllocator = std::make_unique<MemoryAllocator>(mDevice, memory);
+            if (mBindless || mGroupDraws)
+            {
+                // Unified geometry: meshes already share suballocated vertex/index
+                // pages; fewer, larger pages let consecutive draws keep the same
+                // bindings and merge. 1/32 of local memory, 16-128 MiB.
+                constexpr VkDeviceSize minimum = MemoryAllocator::blockSize(MemoryKind::Geometry);
+                constexpr VkDeviceSize maximum = 128 * 1024 * 1024;
+                mGeometryPages.setPageSize(std::clamp(mInfo.mLocalMemoryBytes / 32, minimum, maximum));
+            }
             // Format capabilities are immutable for the selected device.
             // Texture preparation must not query the driver repeatedly for
             // every material, conversion decision and upload.
@@ -4560,6 +4596,96 @@ namespace MWRender::Vulkan
                 "Create Vulkan material pipeline");
         }
 
+        bool VulkanBackend::groupCompatible(const PreparedDraw& first, const PreparedDraw& next) const
+        {
+            // Everything bound or pushed once per group must match. A depth
+            // clear, the first water draw (depth snapshot, set 3 change) and the
+            // first terrain-blended draw (terrain snapshot) start a new group.
+            return next.mPipeline == first.mPipeline && next.mRasterKey == first.mRasterKey
+                && next.mDepthBias == first.mDepthBias && next.mFog == first.mFog
+                && next.mDataDescriptor == first.mDataDescriptor && next.mPbrDescriptor == first.mPbrDescriptor
+                && next.mTerrainBlend == first.mTerrainBlend && next.mWater == first.mWater
+                && !next.mClearDepthBefore && next.mVertexBuffer == first.mVertexBuffer
+                && next.mVertexBinding == first.mVertexBinding && next.mIndexBuffer == first.mIndexBuffer
+                && next.mIndexBinding == first.mIndexBinding && next.mIndexType == first.mIndexType
+                && (mBindless || (next.mTexture == first.mTexture && next.mMask == first.mMask));
+        }
+
+        template <class T>
+        std::uint64_t handleBits(T handle)
+        {
+            if constexpr (std::is_pointer_v<T>)
+                return reinterpret_cast<std::uintptr_t>(handle);
+            else
+                return static_cast<std::uint64_t>(handle);
+        }
+
+        void VulkanBackend::sortOpaqueRuns(std::span<std::uint32_t> order, bool depthAttachment)
+        {
+            // Without depth testing, draw order decides visibility.
+            if (!depthAttachment)
+                return;
+            // Opaque, depth-tested and depth-writing ordinary surfaces resolve
+            // visibility by depth alone (up to exact depth ties), so they may
+            // be reordered among themselves. Every other draw is a boundary.
+            const auto reorderable = [](const PreparedDraw& draw) {
+                const auto blend = (draw.mRasterKey / 4) % BlendCount;
+                const auto depthMode = (draw.mRasterKey / DepthStride) % 3;
+                const auto compare = static_cast<Render::AlphaCompare>(draw.mRasterKey / CompareStride);
+                const auto material = static_cast<MaterialShader>((draw.mPipeline % PipelinesPerTarget) / RasterKeys);
+                const bool ordered = compare == Render::AlphaCompare::Less
+                    || compare == Render::AlphaCompare::LessEqual || compare == Render::AlphaCompare::Greater
+                    || compare == Render::AlphaCompare::GreaterEqual;
+                return blend == static_cast<std::size_t>(Render::BlendMode::Opaque) && depthMode == 2 && ordered
+                    && !draw.mClearDepthBefore && !draw.mWater && material != MaterialShader::Water
+                    && material != MaterialShader::Sky && material != MaterialShader::Distortion
+                    && material != MaterialShader::Overlay && material != MaterialShader::PbrBake;
+            };
+            for (std::size_t begin = 0; begin < order.size();)
+            {
+                const auto& head = mPrepared[order[begin]];
+                if (!reorderable(head))
+                {
+                    ++begin;
+                    continue;
+                }
+                // Runs also end where terrain blending starts, so the terrain
+                // snapshot still sees exactly the draws that preceded it.
+                std::size_t end = begin + 1;
+                while (end < order.size() && reorderable(mPrepared[order[end]])
+                    && mPrepared[order[end]].mTerrainBlend == head.mTerrainBlend)
+                    ++end;
+                if (end - begin > 2)
+                {
+                    // Sort by the group key; the original position breaks ties,
+                    // keeping each group's draws (and instance runs) in order.
+                    mSortKeys.clear();
+                    for (std::size_t i = begin; i < end; ++i)
+                    {
+                        const auto& draw = mPrepared[order[i]];
+                        std::array<std::uint64_t, 21> key{ draw.mPipeline, draw.mRasterKey,
+                            handleBits(draw.mDataDescriptor), handleBits(draw.mPbrDescriptor),
+                            handleBits(draw.mVertexBuffer), draw.mVertexBinding, handleBits(draw.mIndexBuffer),
+                            draw.mIndexBinding, static_cast<std::uint64_t>(draw.mIndexType),
+                            std::bit_cast<std::uint32_t>(draw.mDepthBias[0]),
+                            std::bit_cast<std::uint32_t>(draw.mDepthBias[1]) };
+                        for (std::size_t fog = 0; fog < draw.mFog.size(); ++fog)
+                            key[11 + fog] = std::bit_cast<std::uint32_t>(draw.mFog[fog]);
+                        if (!mBindless)
+                        {
+                            key[19] = handleBits(draw.mTexture);
+                            key[20] = handleBits(draw.mMask);
+                        }
+                        mSortKeys.emplace_back(key, order[i]);
+                    }
+                    std::sort(mSortKeys.begin(), mSortKeys.end());
+                    for (std::size_t i = begin; i < end; ++i)
+                        order[i] = mSortKeys[i - begin].second;
+                }
+                begin = end;
+            }
+        }
+
         void VulkanBackend::retainGeometry(Frame& frame, const std::shared_ptr<GeometryBuffer>& buffer)
         {
             if (buffer->mLastSubmission != mSubmission)
@@ -4938,6 +5064,7 @@ namespace MWRender::Vulkan
             mDrawStats = {};
             mDrawStats.mLogicalDraws = draws.size();
             mDrawStats.mBindless = mBindless != nullptr;
+            mDrawStats.mIndirect = mGroupDraws && mMultiDrawIndirect;
             if (mPassSamples.size() < mPreparedPasses.size())
                 mPassSamples.resize(mPreparedPasses.size());
             for (std::size_t i = 0; i < mPreparedPasses.size(); ++i)
@@ -5161,6 +5288,16 @@ namespace MWRender::Vulkan
                 frame.mInstances = std::move(instances);
                 frame.mInstanceCapacity = capacity;
             }
+            if (mGroupDraws && mMultiDrawIndirect && draws.size() > frame.mIndirectCapacity)
+            {
+                // Every logical draw is covered by exactly one command, so the
+                // logical draw count bounds this frame's indirect commands.
+                const auto capacity
+                    = std::max(draws.size(), std::max(std::size_t{ 256 }, frame.mIndirectCapacity * 2));
+                frame.mIndirect = createBuffer(capacity * sizeof(VkDrawIndexedIndirectCommand),
+                    VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, MemoryKind::Upload);
+                frame.mIndirectCapacity = capacity;
+            }
             mLightData.clear();
             // At most one entry per draw, with a load factor <= 1/2. A flat
             // frame-local table reuses its backing allocation instead of
@@ -5310,6 +5447,8 @@ namespace MWRender::Vulkan
             // The window depth image is left sampled once a compute pass reads it.
             bool windowDepthReadable = false;
             Render::CaptureBoundary capture(mCaptureRequested, mCaptureIncludesGui);
+            // Commands written to frame.mIndirect so far this frame.
+            std::size_t indirectCommands = 0;
             for (const auto& view : mPreparedPasses)
             {
                 if (capture.before(view.mGui, static_cast<bool>(view.mTarget)))
@@ -5467,10 +5606,13 @@ namespace MWRender::Vulkan
                         &mBindless->mSet, 0, nullptr);
                     ++mDrawStats.mStateBinds;
                 }
-                // Recording order; instance indices (firstInstance) are the
-                // positions in the frame's draw list.
+                // Recording order: submission order, except that grouping may
+                // reorder runs of opaque depth-tested draws (sortOpaqueRuns).
+                // Instance indices (firstInstance) always stay the original ones.
                 mDrawOrder.resize(view.mCount);
                 std::iota(mDrawOrder.begin(), mDrawOrder.end(), static_cast<std::uint32_t>(view.mFirst));
+                if (mGroupDraws && mOptions.mSortOpaqueDraws)
+                    sortOpaqueRuns(mDrawOrder, !view.mTarget || view.mTarget->mDepth);
                 bool savedWorldDepth = false;
                 bool savedWaterDepth = false;
                 bool savedTerrain = false;
@@ -5552,22 +5694,27 @@ namespace MWRender::Vulkan
                         resume(view.mTarget ? mTargetPasses[targetSlot].mResume : mMainResumePass);
                         savedWaterDepth = true;
                     }
-                    // [position, end): one run of instances of one mesh sharing
-                    // every bound state (bindless: textures may differ).
+                    // [position, end) shares every bound state. Grouped: any mesh
+                    // and (bindless) any texture, drawn by indirect commands.
+                    // Otherwise the original run of instances of one mesh.
                     std::size_t end = position + 1;
-                    while (end < mDrawOrder.size())
-                    {
-                        const auto& next = mPrepared[mDrawOrder[end]];
-                        if (next.mMesh != draw.mMesh || next.mPipeline != draw.mPipeline
-                            || next.mRasterKey != draw.mRasterKey || next.mIndexCount != draw.mIndexCount
-                            || next.mFog != draw.mFog || next.mDepthBias != draw.mDepthBias
-                            || next.mDataDescriptor != draw.mDataDescriptor
-                            || next.mPbrDescriptor != draw.mPbrDescriptor || next.mClearDepthBefore
-                            || next.mTerrainBlend != draw.mTerrainBlend
-                            || (!mBindless && (next.mTexture != draw.mTexture || next.mMask != draw.mMask)))
-                            break;
-                        ++end;
-                    }
+                    if (mGroupDraws)
+                        while (end < mDrawOrder.size() && groupCompatible(draw, mPrepared[mDrawOrder[end]]))
+                            ++end;
+                    else
+                        while (end < mDrawOrder.size())
+                        {
+                            const auto& next = mPrepared[mDrawOrder[end]];
+                            if (next.mMesh != draw.mMesh || next.mPipeline != draw.mPipeline
+                                || next.mRasterKey != draw.mRasterKey || next.mIndexCount != draw.mIndexCount
+                                || next.mFog != draw.mFog || next.mDepthBias != draw.mDepthBias
+                                || next.mDataDescriptor != draw.mDataDescriptor
+                                || next.mPbrDescriptor != draw.mPbrDescriptor || next.mClearDepthBefore
+                                || next.mTerrainBlend != draw.mTerrainBlend
+                                || (!mBindless && (next.mTexture != draw.mTexture || next.mMask != draw.mMask)))
+                                break;
+                            ++end;
+                        }
                     if (boundPipeline != mPipelines[draw.mPipeline])
                     {
                         boundPipeline = mPipelines[draw.mPipeline];
@@ -5647,9 +5794,59 @@ namespace MWRender::Vulkan
                         vkCmdBindIndexBuffer(frame.mCommands, boundIndices, boundIndexOffset, boundIndexType);
                         ++mDrawStats.mStateBinds;
                     }
-                    vkCmdDrawIndexed(frame.mCommands, draw.mIndexCount, static_cast<std::uint32_t>(end - position),
-                        draw.mFirstIndex, draw.mBaseVertex, static_cast<std::uint32_t>(first));
-                    ++mDrawStats.mDrawCalls;
+                    if (!mGroupDraws)
+                    {
+                        vkCmdDrawIndexed(frame.mCommands, draw.mIndexCount, static_cast<std::uint32_t>(end - position),
+                            draw.mFirstIndex, draw.mBaseVertex, static_cast<std::uint32_t>(first));
+                        ++mDrawStats.mDrawCalls;
+                        position = end;
+                        continue;
+                    }
+                    // One command per run of consecutive instances of one mesh;
+                    // instance ranges must be contiguous in the instance buffer.
+                    mGroupCommands.clear();
+                    for (std::size_t i = position; i < end;)
+                    {
+                        const auto index = mDrawOrder[i];
+                        const auto& command = mPrepared[index];
+                        std::size_t j = i + 1;
+                        while (j < end && mDrawOrder[j] == mDrawOrder[j - 1] + 1
+                            && mPrepared[mDrawOrder[j]].mMesh == command.mMesh
+                            && mPrepared[mDrawOrder[j]].mIndexCount == command.mIndexCount)
+                            ++j;
+                        mGroupCommands.push_back({ command.mIndexCount, static_cast<std::uint32_t>(j - i),
+                            command.mFirstIndex, command.mBaseVertex, index });
+                        i = j;
+                    }
+                    if (mGroupCommands.size() == 1 || !mMultiDrawIndirect)
+                    {
+                        // Without multi-draw indirect, grouping still skips rebinding.
+                        for (const auto& command : mGroupCommands)
+                            vkCmdDrawIndexed(frame.mCommands, command.indexCount, command.instanceCount,
+                                command.firstIndex, command.vertexOffset, command.firstInstance);
+                        mDrawStats.mDrawCalls += mGroupCommands.size();
+                    }
+                    else
+                    {
+                        if (indirectCommands + mGroupCommands.size() > frame.mIndirectCapacity)
+                            throw std::logic_error("Vulkan indirect commands exceed the logical draw count");
+                        std::memcpy(frame.mIndirect->mMemory.mapped()
+                                + indirectCommands * sizeof(VkDrawIndexedIndirectCommand),
+                            mGroupCommands.data(), mGroupCommands.size() * sizeof(VkDrawIndexedIndirectCommand));
+                        for (std::size_t done = 0; done < mGroupCommands.size();)
+                        {
+                            const auto count = static_cast<std::uint32_t>(
+                                std::min<std::size_t>(mGroupCommands.size() - done, mMaxDrawIndirectCount));
+                            vkCmdDrawIndexedIndirect(frame.mCommands, frame.mIndirect->mBuffer,
+                                (indirectCommands + done) * sizeof(VkDrawIndexedIndirectCommand), count,
+                                sizeof(VkDrawIndexedIndirectCommand));
+                            ++mDrawStats.mDrawCalls;
+                            ++mDrawStats.mIndirectCalls;
+                            done += count;
+                        }
+                        mDrawStats.mIndirectCommands += mGroupCommands.size();
+                        indirectCommands += mGroupCommands.size();
+                    }
                     position = end;
                 }
                 if (view.mEffect)
