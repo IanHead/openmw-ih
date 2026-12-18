@@ -1,5 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#ifdef BINDLESS
+#extension GL_EXT_nonuniform_qualifier : require
+#endif
 
 #include "heightfog.glsl"
 
@@ -13,8 +16,20 @@ const uint surfaceShader = materialShader == 7u ? 0u : materialShader == 8u ? 5u
 #endif
 layout(constant_id = 1) const bool writeNormals = true;
 
+#ifdef BINDLESS
+// One global array of every resident texture (descriptor indexing). Slots
+// differ between draws merged into one indirect call, so every access must
+// index the array directly with nonuniformEXT: glslang drops the qualifier
+// when a sampler is passed through a function parameter.
+layout(set = 0, binding = 0) uniform sampler2D bindlessTextures[];
+layout(location = 17) flat in uvec2 textureSlots;
+#define bindlessTexture(slot) bindlessTextures[nonuniformEXT(slot)]
+#define diffuseMap bindlessTexture(textureSlots.x)
+#define blendMap bindlessTexture(textureSlots.y)
+#else
 layout(set = 0, binding = 0) uniform sampler2D diffuseMap;
 layout(set = 1, binding = 0) uniform sampler2D blendMap;
+#endif
 #ifdef NATIVE_PBR
 #include "sceneinstance.glsl"
 #else

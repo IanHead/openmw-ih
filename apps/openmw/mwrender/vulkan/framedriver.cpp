@@ -3268,6 +3268,13 @@ namespace MWRender
                                     << "ms geometry plan=" << mPrepare.mGeometryPlan
                                     << "ms assembly=" << mPrepare.mAssembly << "ms material=" << mPrepare.mMaterials
                                     << "ms transform=" << mPrepare.mTransformWork << "ms";
+                const auto submission = backend().drawDiagnostics();
+                Log(Debug::Warning) << "Vulkan draw submission: logical draws=" << submission.mLogicalDraws
+                                    << ", draw calls=" << submission.mDrawCalls
+                                    << " (indirect=" << submission.mIndirectCalls << " covering "
+                                    << submission.mIndirectCommands << " commands), state binds="
+                                    << submission.mStateBinds << ", bindless=" << submission.mBindless
+                                    << ", indirect=" << submission.mIndirect;
                 mPointShadowRowsRendered = mPointShadowRowsCached = 0;
                 const auto diagnostics = backend().effectDiagnostics();
                 if (diagnostics.mGpuAvailable)

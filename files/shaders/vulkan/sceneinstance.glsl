@@ -19,6 +19,10 @@ struct InstanceData
     vec4 sunSpecular;
     uvec4 lighting;
     vec4 clipPlane;
+    // Bindless texture-array slots (zero selects the white fallback): x diffuse,
+    // y mask/reflection; pbrSlots: normal, specular, properties, emissive.
+    uvec4 textureSlots;
+    uvec4 pbrSlots;
 };
 struct PointLight
 {

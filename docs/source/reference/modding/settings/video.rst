@@ -211,3 +211,47 @@ Video Settings
    Vulkan only, with ``fsr upscaling``. Presents an interpolated frame between
    each pair of rendered frames, roughly doubling the displayed frame rate at
    the cost of about one frame of latency.
+
+.. omw-setting::
+   :title: vulkan bindless
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan only. Keep every resident texture in one descriptor-indexed array
+   (Vulkan 1.2 descriptor indexing) and let each draw select its textures by
+   index, instead of binding a texture descriptor set per draw. Requires
+   ``runtimeDescriptorArray``, ``shaderSampledImageArrayNonUniformIndexing``,
+   ``descriptorBindingPartiallyBound``,
+   ``descriptorBindingSampledImageUpdateAfterBind`` and
+   ``descriptorBindingUpdateUnusedWhilePending``; other devices use the
+   per-draw descriptor path. The log reports which path is active.
+   Changes take effect after restart.
+
+.. omw-setting::
+   :title: vulkan indirect draws
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan only. Merge consecutive draws that share a pipeline, raster state,
+   shadow data, fog and geometry buffers into ``vkCmdDrawIndexedIndirect``
+   calls with several draw commands, reducing CPU cost per draw. Draw order
+   is preserved, including for transparent objects. Without ``vulkan
+   bindless`` only draws with identical textures can merge. Requires the
+   ``multiDrawIndirect`` and ``drawIndirectFirstInstance`` device features.
+   Changes take effect after restart.
+
+.. omw-setting::
+   :title: vulkan sort opaque draws
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan only, with ``vulkan indirect draws``. Within each run of opaque,
+   depth-tested and depth-writing draws, reorder draws by pipeline and binding
+   state so more of them merge. Runs end at every ordering-sensitive draw
+   (blending, depth clears, water, sky, distortion, terrain blending), and
+   draws sharing a pipeline keep their relative order. Coplanar opaque surfaces
+   drawn by different pipelines may resolve depth ties differently. Changes
+   take effect after restart.

@@ -65,6 +65,13 @@ layout(location = 15) out vec3 sunSpecularColor;
 #ifdef NATIVE_PBR
 layout(location = 16) flat out uint pbrInstance;
 #endif
+#ifdef BINDLESS
+// Indices into the global texture array, constant per draw.
+layout(location = 17) flat out uvec2 textureSlots;
+#ifdef NATIVE_PBR
+layout(location = 18) flat out uvec4 pbrSlots;
+#endif
+#endif
 
 vec3 safeNormal(vec3 value)
 {
@@ -80,6 +87,12 @@ float specularTerm(vec3 normal, vec3 direction, vec3 eye, float shininess)
 void main()
 {
     InstanceData data = instances[gl_InstanceIndex];
+#ifdef BINDLESS
+    textureSlots = data.textureSlots.xy;
+#ifdef NATIVE_PBR
+    pbrSlots = data.pbrSlots;
+#endif
+#endif
     gl_Position = data.clipFromModel * vec4(inPosition, 1.0);
     bool reversedDepth = (data.lighting.z & 8u) != 0u;
     if (surfaceShader == 6u && !hardwareDepthClamp)

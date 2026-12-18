@@ -648,6 +648,9 @@ void OMW::Engine::createWindow()
         options.mShaderPath = mResDir / "shaders" / "vulkan";
         options.mPipelineCachePath = mCfgMgr.getCachePath() / "vulkan-pipelines.bin";
         options.mPbr = Settings::shaders().mNativePbr;
+        options.mBindless = Settings::video().mVulkanBindless;
+        options.mIndirectDraws = Settings::video().mVulkanIndirectDraws;
+        options.mSortOpaqueDraws = Settings::video().mVulkanSortOpaqueDraws;
         if (const char* selectedGpu = std::getenv("OPENMW_RENDER_GPU"))
             options.mDevicePciAddress = selectedGpu;
         options.mPresentMode = vsync == SDLUtil::VSyncMode::Disabled ? Render::PresentMode::Immediate
@@ -664,6 +667,15 @@ void OMW::Engine::createWindow()
         Log(Debug::Info) << "Vulkan scene texture units: " << mMaxTextureImageUnits
                          << " (hardware descriptor limit: " << descriptorLimit << ")";
         Log(Debug::Info) << "Vulkan native PBR: " << (options.mPbr ? "enabled" : "disabled");
+        {
+            const auto& info = *native->nativeDeviceInfo();
+            Log(Debug::Info) << "Vulkan bindless textures: "
+                             << (info.mBindless ? "enabled (" + std::to_string(info.mBindlessCapacity) + " slots)"
+                                     : options.mBindless ? "unsupported"
+                                                         : "disabled")
+                             << ", indirect draws: "
+                             << (info.mIndirectDraws ? "enabled" : options.mIndirectDraws ? "unsupported" : "disabled");
+        }
         Log(Debug::Info) << "Vulkan startup: native window and device capabilities; no OpenGL context";
         return;
     }

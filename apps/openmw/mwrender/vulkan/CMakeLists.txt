@@ -28,18 +28,25 @@ if(APPLE)
 else()
     set(vulkan_resource_root "${OPENMW_RESOURCES_ROOT}")
 endif()
-foreach(shader basic.vert basic.frag pbr.vert pbr.frag)
-    if(shader MATCHES "^pbr\\.(vert|frag)$")
-        set(source "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/basic.${CMAKE_MATCH_1}")
-        set(shader_defines -DNATIVE_PBR=1)
-    else()
-        set(source "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/${shader}")
-        set(shader_defines)
+# Scene shaders: basic/pbr variants, each also built with descriptor indexing
+# (-DBINDLESS=1, Vulkan 1.2 / SPIR-V 1.5) for the optional bindless fast path.
+foreach(shader basic.vert basic.frag pbr.vert pbr.frag
+        basic_bindless.vert basic_bindless.frag pbr_bindless.vert pbr_bindless.frag)
+    string(REGEX MATCH "(vert|frag)$" stage "${shader}")
+    set(source "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/basic.${stage}")
+    set(shader_defines)
+    set(shader_target vulkan1.1)
+    if(shader MATCHES "^pbr")
+        list(APPEND shader_defines -DNATIVE_PBR=1)
+    endif()
+    if(shader MATCHES "_bindless\\.")
+        list(APPEND shader_defines -DBINDLESS=1)
+        set(shader_target vulkan1.2)
     endif()
     set(output "${vulkan_resource_root}/resources/shaders/vulkan/${shader}.spv")
     add_custom_command(OUTPUT "${output}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${vulkan_resource_root}/resources/shaders/vulkan"
-        COMMAND "${OPENMW_GLSLANG_VALIDATOR}" --target-env vulkan1.1 -V ${shader_defines} "${source}" -o "${output}"
+        COMMAND "${OPENMW_GLSLANG_VALIDATOR}" --target-env ${shader_target} -V ${shader_defines} "${source}" -o "${output}"
         DEPENDS "${source}" "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/heightfog.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/sceneinstance.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/pbr.glsl"
