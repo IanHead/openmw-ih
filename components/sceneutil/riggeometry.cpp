@@ -11,9 +11,42 @@
 #include "util.hpp"
 
 #include <algorithm>
+#include <atomic>
 
 namespace SceneUtil
 {
+    namespace
+    {
+        std::atomic<bool> sGpuSkinning{ false };
+
+        RigGeometry::AffineRows affineRows(const osg::Matrixf& matrix)
+        {
+            // OSG multiplies row vectors (p * M): output j is column j of M.
+            RigGeometry::AffineRows rows;
+            for (int j = 0; j < 3; ++j)
+                for (int k = 0; k < 4; ++k)
+                    rows[j * 4 + k] = matrix(k, j);
+            return rows;
+        }
+    }
+
+    void RigGeometry::setGpuSkinningEnabled(bool enabled)
+    {
+        sGpuSkinning.store(enabled, std::memory_order_relaxed);
+    }
+
+    bool RigGeometry::getGpuSkinningEnabled()
+    {
+        return sGpuSkinning.load(std::memory_order_relaxed);
+    }
+
+    RigGeometry::~RigGeometry()
+    {
+        // Render leaves can briefly outlive the rig; they must not reach it.
+        for (auto& geometry : mGeometry)
+            if (geometry)
+                static_cast<RenderGeometry&>(*geometry).mRig = nullptr;
+    }
 
     RigGeometry::RigGeometry()
     {
@@ -32,10 +65,16 @@ namespace SceneUtil
     void RigGeometry::setSourceGeometry(osg::ref_ptr<osg::Geometry> sourceGeometry)
     {
         for (unsigned int i = 0; i < 2; ++i)
+        {
+            if (mGeometry[i])
+                static_cast<RenderGeometry&>(*mGeometry[i]).mRig = nullptr;
             mGeometry[i] = nullptr;
+        }
 
         mSourceGeometry = sourceGeometry;
         mPoseInitialized = false;
+        mCpuPoseStale = false;
+        ++mPoseRevision;
         mLastCullFrame.reset();
         mPoseSources = {};
 
@@ -49,7 +88,7 @@ namespace SceneUtil
             // outlive the cloned geometry regardless. (ensured by mSourceGeometry)
             // - Arrays that we add or replace in the cloned geometry must be explicitely forbidden from reusing
             // BufferObjects of the original geometry. (ensured by vbo below)
-            mGeometry[i] = new osg::Geometry(from, osg::CopyOp::SHALLOW_COPY);
+            mGeometry[i] = new RenderGeometry(from, this);
             mGeometry[i]->getOrCreateUserDataContainer()->addUserObject(mSourceGeometry.get());
 
             osg::Geometry& to = *mGeometry[i];
@@ -192,6 +231,21 @@ namespace SceneUtil
             mPoseSources[i] = sources[i];
             mPoseSourceRevisions[i] = revision;
         }
+        if (changed)
+            ++mPoseRevision;
+        if (mGpuSkinned && getGpuSkinningEnabled())
+        {
+            // The renderer skins the source mesh from the pose above. Leave
+            // the vertex arrays alone; skinOnCpu() refreshes them on demand.
+            if (changed)
+            {
+                mPoseInitialized = true;
+                mCpuPoseStale = true;
+            }
+            changed = false;
+        }
+        else
+            changed |= mCpuPoseStale;
         if (!changed)
         {
             osg::Geometry& previous = *getGeometry(mLastFrameNumber);
@@ -206,6 +260,29 @@ namespace SceneUtil
             ++mLastFrameNumber;
         mPoseInitialized = true;
         osg::Geometry& geom = *getGeometry(mLastFrameNumber);
+        skin(geom);
+
+        nv->pushOntoNodePath(&geom);
+        nv->apply(geom);
+        nv->popFromNodePath();
+    }
+
+    void RigGeometry::skinOnCpu()
+    {
+        if (!mCpuPoseStale || !mSourceGeometry || !mData)
+            return;
+        // Only reached with a native renderer, which never draws these arrays
+        // concurrently: update the current buffer in place.
+        skin(*getGeometry(mLastFrameNumber));
+    }
+
+    void RigGeometry::skin(osg::Geometry& geom)
+    {
+        mCpuPoseStale = false;
+        const osg::Vec3Array* positionSrc = static_cast<osg::Vec3Array*>(mSourceGeometry->getVertexArray());
+        const osg::Vec3Array* normalSrc = static_cast<osg::Vec3Array*>(mSourceGeometry->getNormalArray());
+        const osg::Vec4Array* tangentSrc = mSourceTangents;
+        const osg::Matrixf& transform = mPoseTransform;
         osg::Vec3Array* positionDst = static_cast<osg::Vec3Array*>(geom.getVertexArray());
         osg::Vec3Array* normalDst = static_cast<osg::Vec3Array*>(geom.getNormalArray());
         osg::Vec4Array* tangentDst = static_cast<osg::Vec4Array*>(geom.getTexCoordArray(7));
@@ -250,10 +327,50 @@ namespace SceneUtil
             tangentDst->dirty();
 
         geom.osg::Drawable::dirtyGLObjects();
+    }
 
-        nv->pushOntoNodePath(&geom);
-        nv->apply(geom);
-        nv->popFromNodePath();
+    bool RigGeometry::getInfluences(std::size_t vertexCount, std::vector<std::uint32_t>& offsets,
+        std::vector<std::pair<std::uint32_t, float>>& influences) const
+    {
+        offsets.assign(vertexCount + 1, 0);
+        influences.clear();
+        if (!mData)
+            return false;
+        // Count per vertex, prefix-sum into offsets, then scatter.
+        for (const auto& [weights, vertices] : mData->mInfluences)
+            for (const unsigned short vertex : vertices)
+            {
+                if (vertex >= vertexCount)
+                    return false;
+                offsets[vertex + 1] += static_cast<std::uint32_t>(weights.size());
+            }
+        for (std::size_t i = 0; i < vertexCount; ++i)
+            offsets[i + 1] += offsets[i];
+        influences.resize(offsets.back());
+        std::vector<std::uint32_t> cursor(offsets.begin(), offsets.end() - 1);
+        for (const auto& [weights, vertices] : mData->mInfluences)
+            for (const unsigned short vertex : vertices)
+                for (const auto& [bone, weight] : weights)
+                {
+                    if (bone >= mData->mBones.size())
+                        return false;
+                    influences[cursor[vertex]++] = { static_cast<std::uint32_t>(bone), weight };
+                }
+        return true;
+    }
+
+    bool RigGeometry::getGpuPose(std::vector<AffineRows>& bones, AffineRows& transform) const
+    {
+        if (!mData || !mPoseInitialized || mBoneMatrices.size() != mNodes.size()
+            || mNodes.size() != mData->mBones.size())
+            return false;
+        bones.assign(mNodes.size(), AffineRows{});
+        // The CPU path skips missing bones; zero rows contribute nothing.
+        for (const std::size_t i : mData->mUsedBones)
+            if (mNodes[i])
+                bones[i] = affineRows(mBoneMatrices[i]);
+        transform = affineRows(mPoseTransform);
+        return true;
     }
 
     void RigGeometry::updateBounds(osg::NodeVisitor* nv)
@@ -439,6 +556,9 @@ namespace SceneUtil
 
     void RigGeometry::accept(osg::PrimitiveFunctor& func) const
     {
+        // Intersection tests read vertices the GPU path did not update.
+        if (mCpuPoseStale)
+            const_cast<RigGeometry*>(this)->skinOnCpu();
         getGeometry(mLastFrameNumber)->accept(func);
     }
 
