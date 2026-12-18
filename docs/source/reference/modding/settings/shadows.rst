@@ -204,6 +204,18 @@ Shadows Settings
    outside the view. Lower values draw fewer casters; 0 removes the cap.
 
 .. omw-setting::
+   :title: shadow distribution fitting
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan only. Spreads the shadow cascades over the depth range the visible
+   scene actually occupies, measured from the previous frame's depth, instead of
+   the full maximum shadow map distance. Shadows get sharper when the view is
+   blocked by nearby geometry. The range grows immediately and shrinks over
+   about a second. Has no effect with OpenGL or when GPU depth is unavailable.
+
+.. omw-setting::
    :title: shadow small caster pixels
    :type: float
    :range: 0 to 8

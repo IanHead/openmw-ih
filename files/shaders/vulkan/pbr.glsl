@@ -141,8 +141,15 @@ layout(set = 2, binding = 14) uniform sampler2D terrainSnapshotDepth;
 // point behind this fragment lies on the same view ray, so view positions scale
 // with their view depths. Height above that point (along world up) drives the
 // blend; a horizontal gate rejects distant terrain seen past object silhouettes.
-vec4 terrainBlend(vec4 result, bool reversedDepth)
+vec4 terrainBlend(vec4 result, bool reversedDepth, vec3 normal)
 {
+    // Blending is for surfaces that meet the ground at an angle (rock sides,
+    // wall bases). Upward-facing tops of thin slabs (paving, plinths) sit just
+    // above the terrain they cover and must not let it show through.
+    float facingUp = dot(normal, fog.viewUp.xyz);
+    float slope = 1.0 - smoothstep(0.5, 0.85, facingUp);
+    if (slope <= 0.0)
+        return result;
     ivec2 limit = textureSize(terrainSnapshotDepth, 0) - 1;
     ivec2 pixel = clamp(ivec2(gl_FragCoord.xy), ivec2(0), limit);
     float depth = texelFetch(terrainSnapshotDepth, pixel, 0).r;
@@ -170,6 +177,7 @@ vec4 terrainBlend(vec4 result, bool reversedDepth)
     float weight = 1.0 - smoothstep(0.0, range, max(height, 0.0));
     weight *= 1.0 - smoothstep(0.25 * range, range, rayGap);
     weight *= 1.0 - smoothstep(4.0 * range, 8.0 * range, horizontal);
+    weight *= slope;
     // A little ordered noise breaks up the iso-height contour on flat ground.
     float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     weight = clamp(weight + (noise - 0.5) * 0.08 * weight * (1.0 - weight) * 4.0, 0.0, 1.0);

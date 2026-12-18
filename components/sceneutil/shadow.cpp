@@ -73,6 +73,7 @@ namespace SceneUtil
         mShadowTechnique->setSplitPointDeltaBias(settings.mSplitPointBias);
 
         mShadowTechnique->setCasterExtrusionLimit(settings.mShadowCasterExtrusionLimit);
+        mShadowTechnique->setDistributionFitting(settings.mShadowDistributionFitting);
 
         mShadowTechnique->setPolygonOffset(settings.mPolygonOffsetFactor, settings.mPolygonOffsetUnits);
 

@@ -409,7 +409,7 @@ void main()
     }
 #ifdef NATIVE_PBR
     if ((fog.features.x & 8u) != 0u && (flags & PbrFlagTerrainBlend) != 0u)
-        result = terrainBlend(result, (uint(alphaPolicy.z) & 8u) != 0u); // Reversed depth bit.
+        result = terrainBlend(result, (uint(alphaPolicy.z) & 8u) != 0u, surfaceNormal); // Reversed depth bit.
 #endif
     outColor = result;
     if (writeNormals)

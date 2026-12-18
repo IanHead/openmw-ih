@@ -25,11 +25,18 @@
 #include <osg/io_utils>
 #include <osg/Depth>
 #include <osg/ClipControl>
+#include <osg/FrameStamp>
 
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <sstream>
 #include <vector>
 
+#include <components/debug/debuglog.hpp>
+
 #include "glextensions.hpp"
+#include "occlusionculling.hpp"
 #include "shadowsbin.hpp"
 #include "lightmanager.hpp"
 
@@ -1065,6 +1072,248 @@ void MWShadowTechnique::update(osg::NodeVisitor& nv)
     _shadowedScene->osg::Group::traverse(nv);
 }
 
+namespace
+{
+    // Sample distribution fitting (SDSM-style) tunables. Distances are in world units.
+    constexpr double kFitFarMargin = 1.1; // relative margin on the farthest visible depth
+    constexpr double kFitFarPadding = 64.0; // absolute margin on the farthest visible depth
+    constexpr double kFitMinFar = 256.0; // never fit the far plane closer than this
+    constexpr double kFitMaxEyeMove = 512.0; // feed is stale beyond this camera movement
+    constexpr double kFitMaxRotationCos = 0.94; // ~20 degrees: feed is stale beyond this rotation
+    constexpr unsigned int kFitMaxFeedAgeFrames = 30; // feed is stale if not republished for this long
+    constexpr double kFitContractSeconds = 0.6; // time constant for shrinking the range
+    constexpr double kFitQuantStepsPerOctave = 16.0; // applied far snaps to 2^(1/16) (~4.4%) steps
+
+    bool debugShadowFit()
+    {
+        static const bool enabled = [] {
+            const char* value = std::getenv("OPENMW_DEBUG_SHADOW_FIT");
+            return value != nullptr && *value != '\0' && *value != '0';
+        }();
+        return enabled;
+    }
+
+    // Row-vector (OSG) convention: clip.w = dot(world, column 3) + m(3,3), i.e. the
+    // view depth for a perspective projection; column 1 is (scaled) camera up.
+    osg::Vec3d wColumn(const osg::Matrixd& m)
+    {
+        return osg::Vec3d(m(0, 3), m(1, 3), m(2, 3));
+    }
+    osg::Vec3d yColumn(const osg::Matrixd& m)
+    {
+        return osg::Vec3d(m(0, 1), m(1, 1), m(2, 1));
+    }
+
+    struct FeedMeasurement
+    {
+        const char* reject = nullptr; // set when the feed cannot be used this frame
+        double farthest = 0.0; // max finite view depth, reprojected into the current view
+        double nearPercentile = 0.0; // 2nd percentile of tile depths (diagnostic)
+        double eyeMove = 0.0;
+        double rotationDeg = 0.0;
+        std::size_t used = 0;
+        std::size_t total = 0;
+    };
+
+    FeedMeasurement measureFeed(const GpuOcclusionDepth& depth, const osg::Matrixd& currentViewProjection,
+        const osg::Vec3d& currentEye, bool wantPercentile)
+    {
+        FeedMeasurement out;
+        out.total = static_cast<std::size_t>(depth.mWidth) * depth.mHeight;
+        if (out.total == 0 || depth.mFarthest.size() != out.total)
+        {
+            out.reject = "malformed feed";
+            return out;
+        }
+
+        out.eyeMove = (currentEye - depth.mEye).length();
+        if (!std::isfinite(out.eyeMove) || out.eyeMove > kFitMaxEyeMove)
+        {
+            out.reject = "camera moved";
+            return out;
+        }
+
+        const osg::Vec3d feedW = wColumn(depth.mViewProjection);
+        const osg::Vec3d currentW = wColumn(currentViewProjection);
+        osg::Vec3d feedForward = feedW, currentForward = currentW;
+        osg::Vec3d feedUp = yColumn(depth.mViewProjection), currentUp = yColumn(currentViewProjection);
+        if (feedForward.normalize() <= 0.0 || currentForward.normalize() <= 0.0 || feedUp.normalize() <= 0.0
+            || currentUp.normalize() <= 0.0)
+        {
+            out.reject = "not a perspective view";
+            return out;
+        }
+        const double cosRotation = feedForward * currentForward;
+        out.rotationDeg = osg::RadiansToDegrees(std::acos(std::clamp(cosRotation, -1.0, 1.0)));
+        if (cosRotation < kFitMaxRotationCos)
+        {
+            out.reject = "camera rotated";
+            return out;
+        }
+        // Rejects views that only share a direction with the feed's, e.g. a
+        // mirrored (reflection) or rolled camera.
+        if (feedUp * currentUp < 0.5)
+        {
+            out.reject = "different view";
+            return out;
+        }
+
+        osg::Matrixd clipToWorld;
+        if (!clipToWorld.invert(depth.mViewProjection))
+        {
+            out.reject = "singular feed matrix";
+            return out;
+        }
+        // Points of equal NDC depth lie on a plane parallel to the image plane,
+        // so their positions are affine in NDC x/y; three unprojections give
+        // every tile's view ray.
+        bool unprojectOk = true;
+        const auto unproject = [&](double x, double y) {
+            const osg::Vec4d p = osg::Vec4d(x, y, 0.5, 1.0) * clipToWorld;
+            if (!(std::abs(p.w()) > 1e-12))
+            {
+                unprojectOk = false;
+                return osg::Vec3d();
+            }
+            return osg::Vec3d(p.x(), p.y(), p.z()) / p.w();
+        };
+        const osg::Vec3d corner = unproject(-1.0, -1.0);
+        const osg::Vec3d acrossX = unproject(1.0, -1.0) - corner;
+        const osg::Vec3d acrossY = unproject(-1.0, 1.0) - corner;
+        if (!unprojectOk)
+        {
+            out.reject = "singular feed matrix";
+            return out;
+        }
+        const double feedEyeW = depth.mEye * feedW + depth.mViewProjection(3, 3);
+
+        std::vector<float> samples;
+        if (wantPercentile)
+            samples.reserve(out.total);
+
+        const double invWidth = 1.0 / depth.mWidth;
+        const double invHeight = 1.0 / depth.mHeight;
+        for (unsigned int y = 0; y < depth.mHeight; ++y)
+        {
+            const float* row = depth.mFarthest.data() + static_cast<std::size_t>(y) * depth.mWidth;
+            const double v = (y + 0.5) * invHeight;
+            for (unsigned int x = 0; x < depth.mWidth; ++x)
+            {
+                const float tileDepth = row[x];
+                if (!std::isfinite(tileDepth) || tileDepth <= 0.f)
+                    continue; // sky or nothing rendered
+                const osg::Vec3d ray = corner + acrossX * ((x + 0.5) * invWidth) + acrossY * v - depth.mEye;
+                const double wPerUnit = ray * feedW;
+                if (!(wPerUnit > 1e-9))
+                    continue;
+                const osg::Vec3d world = depth.mEye + ray * ((tileDepth - feedEyeW) / wPerUnit);
+                const osg::Vec4d clip = osg::Vec4d(world, 1.0) * currentViewProjection;
+                // Drop what has left the current view; keep a little slack for jitter.
+                if (!(clip.w() > 0.0) || std::abs(clip.x()) > clip.w() * 1.05 || std::abs(clip.y()) > clip.w() * 1.05)
+                    continue;
+                out.farthest = std::max(out.farthest, clip.w());
+                ++out.used;
+                if (wantPercentile)
+                    samples.push_back(static_cast<float>(clip.w()));
+            }
+        }
+
+        if (wantPercentile && !samples.empty())
+        {
+            const std::size_t index = samples.size() * 2 / 100;
+            std::nth_element(samples.begin(), samples.begin() + index, samples.end());
+            out.nearPercentile = samples[index];
+        }
+        return out;
+    }
+}
+
+void MWShadowTechnique::fitShadowDistribution(osgUtil::CullVisitor& cv, ViewDependentData& vdd,
+    const Frustum& frustum, double reducedNear, double& reducedFar)
+{
+    DistributionFitState& state = vdd._distributionFit;
+
+    std::shared_ptr<const GpuOcclusionDepth> depth = GpuOcclusionFeed::latest();
+    if (!depth)
+    {
+        // OpenGL, or no readback yet: leave the existing behaviour untouched.
+        state = DistributionFitState();
+        return;
+    }
+
+    const osg::FrameStamp* frameStamp = cv.getFrameStamp();
+    const double time = frameStamp ? frameStamp->getReferenceTime() : 0.0;
+    const unsigned int frame = frameStamp ? frameStamp->getFrameNumber() : 0;
+    if (depth != state.feed)
+    {
+        state.feed = depth;
+        state.feedFrame = frame;
+    }
+
+    const bool debug = debugShadowFit();
+    const double unfittedFar = reducedFar;
+
+    FeedMeasurement measurement;
+    const char* status = nullptr;
+    if (frame - state.feedFrame > kFitMaxFeedAgeFrames)
+        status = "feed not updated";
+    else
+    {
+        measurement = measureFeed(*depth, frustum.modelViewMatrix * frustum.projectionMatrix, frustum.eye, debug);
+        status = measurement.reject;
+        if (!status && measurement.used == 0)
+            status = "no visible geometry";
+    }
+
+    // Target far plane: the farthest visible depth plus margins, else the unfitted range.
+    double target = unfittedFar;
+    if (!status)
+    {
+        const double fitted = measurement.farthest * kFitFarMargin + measurement.eyeMove + kFitFarPadding;
+        target = std::min(unfittedFar, std::max({ fitted, kFitMinFar, reducedNear * 4.0 }));
+    }
+
+    // Expand immediately (never miss newly visible receivers), contract slowly.
+    const double dt = state.valid ? std::clamp(time - state.lastTime, 0.0, 0.25) : 0.0;
+    if (!state.valid || target >= state.smoothedFar)
+        state.smoothedFar = target;
+    else
+        state.smoothedFar += (target - state.smoothedFar) * (1.0 - std::exp(-dt / kFitContractSeconds));
+    state.lastTime = time;
+    state.valid = true;
+
+    // Snap to coarse geometric steps with one step of hysteresis, so the cascade
+    // extents (and therefore texel sizes) stay bit-identical while the scene is
+    // steady; texel snapping only stabilizes the origin, not the range.
+    const double step = std::exp2(1.0 / kFitQuantStepsPerOctave);
+    if (state.smoothedFar > 0.0
+        && (state.quantizedFar <= 0.0 || state.smoothedFar > state.quantizedFar
+            || state.smoothedFar < state.quantizedFar / (step * step)))
+    {
+        state.quantizedFar
+            = std::exp2(std::ceil(std::log2(state.smoothedFar) * kFitQuantStepsPerOctave) / kFitQuantStepsPerOctave);
+    }
+
+    const double applied = std::min(unfittedFar, state.quantizedFar);
+    if (applied > reducedNear * 1.5 && std::isfinite(applied))
+        reducedFar = applied;
+
+    if (debug)
+    {
+        const char* shown = status ? status : "fitted";
+        if (shown != state.lastStatus || frame - state.logFrame >= 120)
+        {
+            state.lastStatus = shown;
+            state.logFrame = frame;
+            Log(Debug::Info) << "Shadow fit: " << shown << ", tiles " << measurement.used << "/" << measurement.total
+                             << ", p2 depth " << measurement.nearPercentile << ", farthest " << measurement.farthest
+                             << ", eye move " << measurement.eyeMove << ", rotation " << measurement.rotationDeg
+                             << " deg, target " << target << ", smoothed " << state.smoothedFar << ", far "
+                             << reducedFar << " (unfitted " << unfittedFar << "), near " << reducedNear;
+        }
+    }
+}
+
 void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
 {
 
@@ -1226,6 +1475,13 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
         reducedNear = minZNear;
         reducedFar = maxZFar;
     }
+
+    // Sample distribution fit: spread the cascades over the depth range the
+    // scene actually occupies (GPU depth feed, Vulkan only). No-op without a feed.
+    if (_distributionFitting && !orthographicViewFrustum)
+        fitShadowDistribution(cv, *vdd, frustum, reducedNear, reducedFar);
+    else
+        vdd->_distributionFit = DistributionFitState();
  
     // return compute near far mode back to it's original settings
     cv.setComputeNearFarMode(cachedNearFarMode);

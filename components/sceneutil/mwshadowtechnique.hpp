@@ -38,6 +38,7 @@
 namespace SceneUtil {
 
     class Light;
+    struct GpuOcclusionDepth;
 
     /** ViewDependentShadowMap provides an base implementation of view dependent shadow mapping techniques.*/
     class MWShadowTechnique : public osgShadow::ShadowTechnique
@@ -207,6 +208,18 @@ namespace SceneUtil {
 
         typedef std::list< osg::ref_ptr<ShadowData> > ShadowDataList;
 
+        /// Per-view temporal state of the sample distribution (depth range) fit.
+        struct DistributionFitState
+        {
+            bool valid = false;
+            double smoothedFar = 0.0;
+            double quantizedFar = 0.0;
+            double lastTime = 0.0;
+            std::shared_ptr<const GpuOcclusionDepth> feed;
+            unsigned int feedFrame = 0;
+            const char* lastStatus = nullptr;
+            unsigned int logFrame = 0;
+        };
 
         class ViewDependentData : public osg::Referenced
         {
@@ -240,6 +253,8 @@ namespace SceneUtil {
             std::array<Uniforms, 2>     _uniforms;
 
             unsigned int _numValidShadows;
+
+            DistributionFitState        _distributionFit;
         };
 
         virtual ViewDependentData* createViewDependentData(osgUtil::CullVisitor* cv);
@@ -278,6 +293,15 @@ namespace SceneUtil {
 
         /// Limit how far beyond the view frustum casters are gathered toward the sun. 0 = unlimited.
         void setCasterExtrusionLimit(double limit) { _casterExtrusionLimit = limit; }
+
+        /// Fit the cascade depth range to the visible scene using the GPU depth
+        /// feed (GpuOcclusionFeed). Without a feed the behaviour is unchanged.
+        void setDistributionFitting(bool enabled) { _distributionFitting = enabled; }
+        bool getDistributionFitting() const { return _distributionFitting; }
+
+        /// Tightens reducedFar to the fitted, smoothed range of the visible scene.
+        void fitShadowDistribution(osgUtil::CullVisitor& cv, ViewDependentData& vdd, const Frustum& frustum,
+            double reducedNear, double& reducedFar);
 
         osg::ref_ptr<osg::StateSet> getOrCreateShadowsBinStateSet();
 
@@ -318,6 +342,8 @@ namespace SceneUtil {
         unsigned int                            _worldMask = ~0u;
 
         double                                  _casterExtrusionLimit = 0.0;
+
+        bool                                    _distributionFitting = true;
 
         class DebugHUD final : public osg::Referenced
         {

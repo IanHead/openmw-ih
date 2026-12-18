@@ -2725,6 +2725,9 @@ namespace MWRender
             std::uint64_t mSignature = 0;
             std::uint64_t mRenderedSignature = 0;
             bool mReuse = false;
+            // A caster produced no draw yet (e.g. mesh still streaming): never
+            // cache that row, or it would freeze without the missing shadow.
+            bool mIncomplete = false;
         };
 
         static std::uint64_t mixSignature(std::uint64_t hash, std::uint64_t value)
@@ -3037,17 +3040,16 @@ namespace MWRender
                 mProjectionOutput = nullptr;
                 mShadowCasting = true;
                 Render::reserveFor(slot.mDraws, slot.mPlan.mLeaves.size());
+                slot.mIncomplete = false;
                 for (const auto& request : slot.mPlan.mLeaves)
                 {
                     const auto before = slot.mDraws.size();
                     leaf(request, slot.mDraws);
                     if (slot.mDraws.size() == before)
+                    {
+                        slot.mIncomplete = slot.mIncomplete || request.mGeometry != nullptr;
                         continue;
-                    // Point casters lack the directional technique's alpha-test
-                    // uniform; cutout foliage must still cast cutout shadows.
-                    auto& caster = slot.mDraws.back();
-                    caster.mShadowAlphaTest = caster.mShadowAlphaTest
-                        || caster.mAlphaCompare != Render::AlphaCompare::Always;
+                    }
                     osg::BoundingSphere bound;
                     if (request.mGeometry)
                     {
@@ -3057,7 +3059,16 @@ namespace MWRender
                             = std::sqrt(m(0, 0) * m(0, 0) + m(0, 1) * m(0, 1) + m(0, 2) * m(0, 2));
                         bound.set(osg::Vec3d(source.center()) * m, source.radius() * scale);
                     }
-                    slot.mCasters.emplace_back(request.mLeaf->_modelview.get(), bound);
+                    // One leaf may emit several draws: keep caster data per draw.
+                    for (auto k = before; k < slot.mDraws.size(); ++k)
+                    {
+                        // Point casters lack the directional technique's alpha-test
+                        // uniform; cutout foliage must still cast cutout shadows.
+                        auto& caster = slot.mDraws[k];
+                        caster.mShadowAlphaTest
+                            = caster.mShadowAlphaTest || caster.mAlphaCompare != Render::AlphaCompare::Always;
+                        slot.mCasters.emplace_back(request.mLeaf->_modelview.get(), bound);
+                    }
                 }
                 mShadowCasting = false;
                 const double far = std::max(slot.mRadius, PointShadowNear + 1);
@@ -3172,7 +3183,7 @@ namespace MWRender
                         { face * mPointAtlasFace, i * mPointAtlasFace, mPointAtlasFace, mPointAtlasFace } });
                     mPasses.back().mLabel = "Point light shadows";
                 }
-                slot.mRenderedSignature = slot.mSignature;
+                slot.mRenderedSignature = slot.mIncomplete ? 0 : slot.mSignature;
                 ++mPointShadowRowsRendered;
             }
         }

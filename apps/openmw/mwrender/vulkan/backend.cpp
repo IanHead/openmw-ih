@@ -5121,6 +5121,12 @@ namespace MWRender::Vulkan
                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
                         attachment->mReaders = 0;
                     }
+                // Depth that already holds rendered content (left read-only by an
+                // earlier pass). Sub-rectangle passes must load it: a CLEAR pass
+                // starts from UNDEFINED, letting drivers discard the whole image,
+                // e.g. every other face of the point-shadow atlas.
+                const bool depthHasContent
+                    = view.mTarget && view.mTarget->mDepth && view.mTarget->mDepth->mDepthReadOnly;
                 if (view.mTarget && view.mTarget->mDepth && view.mTarget->mDepth->mDepthReadOnly)
                 {
                     auto& depthImage = *view.mTarget->mDepth;
@@ -5154,7 +5160,10 @@ namespace MWRender::Vulkan
                     = view.mWater || view.mTerrainSnapshot || view.mUpscaleDepth || view.mOcclusionTag != 0;
                 const bool discardDepth = view.mDiscardDepthAfter && view.mTarget && view.mTarget->mDepth
                     && !storeDepth && !view.mPreserveWorldDepth;
-                pass.renderPass = discardDepth ? (view.mClear ? mTargetPasses[targetSlot].mDiscardDepthClear
+                const bool partialTarget = depthHasContent && !discardDepth && mTargetPasses[targetSlot].mResume
+                    && (x != 0 || y != 0 || viewWidth != extent.width || viewHeight != extent.height);
+                pass.renderPass = partialTarget ? mTargetPasses[targetSlot].mResume
+                    : discardDepth ? (view.mClear ? mTargetPasses[targetSlot].mDiscardDepthClear
                                                               : mTargetPasses[targetSlot].mDiscardDepthLoad)
                     : view.mTarget
                     ? (view.mClear              ? mTargetPasses[targetSlot].mClear
@@ -5172,6 +5181,26 @@ namespace MWRender::Vulkan
                                                                               : 2;
                 pass.pClearValues = clear.data();
                 vkCmdBeginRenderPass(frame.mCommands, &pass, VK_SUBPASS_CONTENTS_INLINE);
+                if (partialTarget && view.mClear)
+                {
+                    // The loading pass keeps the rest of the image; clear only
+                    // this pass's rectangle.
+                    std::array<VkClearAttachment, 3> clears{};
+                    std::uint32_t count = 0;
+                    clears[count].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                    clears[count].colorAttachment = 0;
+                    clears[count++].clearValue = clear[0];
+                    if (view.mTarget->mNormals)
+                    {
+                        clears[count].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                        clears[count].colorAttachment = 1;
+                        clears[count++].clearValue = clear[2];
+                    }
+                    clears[count].aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+                    clears[count++].clearValue = clear[1];
+                    const VkClearRect rect{ scissor, 0, 1 };
+                    vkCmdClearAttachments(frame.mCommands, count, clears.data(), 1, &rect);
+                }
                 vkCmdSetViewport(frame.mCommands, 0, 1, &viewport);
                 vkCmdSetScissor(frame.mCommands, 0, 1, &scissor);
                 VkPipeline boundPipeline = VK_NULL_HANDLE;

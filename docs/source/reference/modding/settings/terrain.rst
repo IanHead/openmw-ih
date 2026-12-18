@@ -231,5 +231,6 @@ Terrain Settings
 
    Distance in world units over which an object fades into the terrain where
    they meet. The fade needs both a small height above the terrain and terrain
-   close behind the surface along the line of sight, so flat surfaces lying
-   just above the ground (platforms, floors) keep their own colour.
+   close behind the surface along the line of sight. Upward-facing surfaces
+   (platform tops, paving, floors) don't blend, so the terrain they cover never
+   shows through; the effect is strongest on walls and rock sides.

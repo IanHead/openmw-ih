@@ -45,6 +45,8 @@ namespace Settings
         SettingValue<bool> mSoftShadows{ mIndex, "Shadows", "soft shadows" };
         SettingValue<float> mShadowCasterExtrusionLimit{ mIndex, "Shadows", "shadow caster extrusion limit",
             makeMaxSanitizerFloat(0) };
+        // Vulkan: fit cascade depth range to the visible scene using GPU depth readback.
+        SettingValue<bool> mShadowDistributionFitting{ mIndex, "Shadows", "shadow distribution fitting" };
         SettingValue<float> mShadowSmallCasterPixels{ mIndex, "Shadows", "shadow small caster pixels",
             makeClampSanitizerFloat(0, 8) };
         // Vulkan: soften and fade sun shadows with cloud cover.
