@@ -137,6 +137,22 @@ namespace Render
         bool mGpuAvailable = false;
     };
 
+    // CPU submission cost of the most recently recorded frame.
+    struct DrawDiagnostics
+    {
+        // Render::Draw entries submitted by the caller.
+        std::uint64_t mLogicalDraws = 0;
+        // Draw API calls recorded (direct plus indirect), excluding effects.
+        std::uint64_t mDrawCalls = 0;
+        // Indirect draw calls and the draw commands they executed.
+        std::uint64_t mIndirectCalls = 0;
+        std::uint64_t mIndirectCommands = 0;
+        // Pipeline, descriptor-set and vertex/index buffer bindings.
+        std::uint64_t mStateBinds = 0;
+        bool mBindless = false;
+        bool mIndirect = false;
+    };
+
     enum class TextureFormat : std::uint8_t
     {
         RGBA8,
@@ -557,6 +573,12 @@ namespace Render
         // AMD FSR 3.1 upscaling / frame generation are available on this device.
         bool mUpscaling = false;
         bool mFrameGeneration = false;
+        // Draw submission fast path actually in use (requested and supported):
+        // one global descriptor-indexed texture array (capacity in slots) and
+        // merged multi-draw indirect calls.
+        bool mBindless = false;
+        std::uint32_t mBindlessCapacity = 0;
+        bool mIndirectDraws = false;
     };
 
     enum class PresentMode
@@ -577,6 +599,14 @@ namespace Render
         std::string mDevicePciAddress;
         PresentMode mPresentMode = PresentMode::Fifo;
         bool mPbr = false;
+        // Optional draw submission fast path; each falls back when unsupported.
+        // Bindless: sample textures through one descriptor-indexed array.
+        bool mBindless = true;
+        // Merge consecutive compatible draws into multi-draw indirect calls.
+        bool mIndirectDraws = true;
+        // Within runs of opaque depth-tested draws, group draws by pipeline
+        // and binding state before merging (never across ordering boundaries).
+        bool mSortOpaqueDraws = true;
     };
 
     // Single producer contract: resource changes and rendering are called on
@@ -657,6 +687,7 @@ namespace Render
         virtual bool prepareEffect(EffectHandle, TextureHandle, const EffectBlend&) { return true; }
         virtual void setEffectDiagnostics(bool) {}
         virtual EffectDiagnostics effectDiagnostics() const { return {}; }
+        virtual DrawDiagnostics drawDiagnostics() const { return {}; }
         virtual void releaseEffect(EffectHandle) { throw std::runtime_error("Native effects are unavailable"); }
         TextureHandle createTexture(
             std::uint32_t width, std::uint32_t height, std::span<const std::byte> rgba, bool srgb, bool mipmaps = true)
@@ -681,7 +712,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 25;
+    inline constexpr std::uint32_t BackendAbi = 26;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

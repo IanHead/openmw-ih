@@ -27,6 +27,10 @@ namespace Settings
             makeEnumSanitizerString({ "native aa", "quality", "balanced", "performance", "ultra performance" }) };
         SettingValue<float> mFsrSharpness{ mIndex, "Video", "fsr sharpness", makeClampSanitizerFloat(0, 1) };
         SettingValue<bool> mFsrFrameGeneration{ mIndex, "Video", "fsr frame generation" };
+        // Vulkan draw submission fast path (restart required).
+        SettingValue<bool> mVulkanBindless{ mIndex, "Video", "vulkan bindless" };
+        SettingValue<bool> mVulkanIndirectDraws{ mIndex, "Video", "vulkan indirect draws" };
+        SettingValue<bool> mVulkanSortOpaqueDraws{ mIndex, "Video", "vulkan sort opaque draws" };
 
         SettingValue<int> mResolutionX{ mIndex, "Video", "resolution x", makeMaxSanitizerInt(1) };
         SettingValue<int> mResolutionY{ mIndex, "Video", "resolution y", makeMaxSanitizerInt(1) };

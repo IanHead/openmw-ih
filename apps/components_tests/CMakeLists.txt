@@ -40,6 +40,7 @@ file(GLOB UNITTEST_SRC_FILES
     render/particles.cpp
     render/uploadpages.cpp
     render/cachesweep.cpp
+    render/bindlessslots.cpp
     render/effectshader.cpp
 
     nifloader/testbulletnifloader.cpp

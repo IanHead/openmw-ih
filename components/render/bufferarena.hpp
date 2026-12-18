@@ -136,6 +136,14 @@ namespace Render
                 return true;
             });
         }
+        // Applies to pages created afterwards; existing pages keep their size.
+        void setPageSize(std::uint64_t pageSize)
+        {
+            if (!pageSize)
+                throw std::invalid_argument("Buffer arena capacity must be positive");
+            mPageSize = pageSize;
+        }
+        std::uint64_t pageSize() const { return mPageSize; }
         void beginShutdown()
         {
             for (const auto& block : mBlocks)
