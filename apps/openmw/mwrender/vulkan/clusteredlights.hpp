@@ -36,6 +36,7 @@ namespace MWRender::Vulkan
 
     private:
         std::shared_ptr<Render::ClusteredLightSet> mSet;
+        unsigned mMissedFrames = 0;
         std::vector<std::pair<double, Render::PointLight>> mSorted;
         osg::observer_ptr<SceneUtil::LightManager> mManager;
         bool mActive = false;

@@ -1,5 +1,6 @@
 #include "clusteredlights.hpp"
 
+#include <components/debug/debuglog.hpp>
 #include <components/misc/constants.hpp>
 
 #include <osg/BoundingSphere>
@@ -49,6 +50,20 @@ namespace MWRender::Vulkan
             clusterFar = Constants::CellSizeInUnits;
         clusterFar = std::max(clusterFar, zNear * 2);
 
+        // Lights are gathered (and distance-faded) by the light manager while
+        // culling this camera; see LightManager::setFrameWideLightingCamera.
+        const auto* lights = manager->getFrameLightsInViewSpace(&camera);
+        if (!lights)
+        {
+            // No list this frame (e.g. the cull didn't rebuild it): reuse the
+            // previous frame's lights. Returning an empty set made every point
+            // light in the view blink off for one frame.
+            if (++mMissedFrames % 600 == 1)
+                Log(Debug::Warning) << "Vulkan clustered lighting: no light list for the main view this frame ("
+                                    << mMissedFrames << " so far); reusing the previous frame's lights";
+            return mSet;
+        }
+
         if (!mSet)
             mSet = std::make_shared<Render::ClusteredLightSet>();
         auto& set = *mSet;
@@ -57,12 +72,6 @@ namespace MWRender::Vulkan
             set.mProjection[i] = static_cast<float>(projection.ptr()[i]);
         set.mNear = static_cast<float>(zNear);
         set.mFar = static_cast<float>(clusterFar);
-
-        // Lights are gathered (and distance-faded) by the light manager while
-        // culling this camera; see LightManager::setFrameWideLightingCamera.
-        const auto* lights = manager->getFrameLightsInViewSpace(&camera);
-        if (!lights)
-            return mSet;
         osg::Polytope frustum;
         frustum.setToUnitFrustum();
         frustum.transformProvidingInverse(projection);
