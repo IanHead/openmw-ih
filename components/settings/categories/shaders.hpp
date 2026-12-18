@@ -26,6 +26,8 @@ namespace Settings
         // vanilla, and flame movement in world units near the camera (0 = off).
         SettingValue<float> mLightFlickerSpeed{ mIndex, "Shaders", "light flicker speed",
             makeClampSanitizerFloat(0.25f, 8.f) };
+        SettingValue<float> mLightFlickerStrength{ mIndex, "Shaders", "light flicker strength",
+            makeClampSanitizerFloat(0.f, 1.f) };
         SettingValue<float> mLightFlickerMovement{ mIndex, "Shaders", "light flicker movement",
             makeClampSanitizerFloat(0.f, 16.f) };
         SettingValue<std::string> mPbrLightingModel{ mIndex, "Shaders", "pbr lighting model",

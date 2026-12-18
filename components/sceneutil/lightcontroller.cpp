@@ -87,7 +87,15 @@ namespace SceneUtil
                 mPhase = mPhase <= 0.5f ? 1.f : 0.25f;
         }
 
-        const float result = mBrightness * node->getActorFade();
+        float brightness = mBrightness;
+        if (flicker)
+        {
+            // Flicker targets span 0.25-1 (mean 0.625). Scale the swing about
+            // that mean so softer flicker keeps the same average brightness.
+            constexpr float mean = 0.625f;
+            brightness = mean + (brightness - mean) * Settings::shaders().mLightFlickerStrength.get();
+        }
+        const float result = brightness * node->getActorFade();
 
         light->setDiffuse(mDiffuseColor * result);
         light->setSpecular(mSpecularColor * result);
