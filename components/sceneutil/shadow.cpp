@@ -7,6 +7,7 @@
 
 #include <components/misc/strings/algorithm.hpp>
 #include <components/settings/categories/shadows.hpp>
+#include <components/settings/values.hpp>
 #include <components/stereo/stereomanager.hpp>
 
 #include "mwshadowtechnique.hpp"
@@ -228,7 +229,12 @@ namespace SceneUtil
 
     void ShadowManager::enableIndoorMode(const Settings::ShadowsCategory& settings)
     {
-        if (settings.mEnableIndoorShadows)
+        // Indoor "sun" shadows come from a fixed fake direction and ignore
+        // ceilings (upper floors shadow the rooms below). With Vulkan point-light
+        // shadows, the room's real lights cast instead.
+        const bool pointShadowsReplace
+            = Settings::video().mRenderer.get() == "vulkan" && settings.mPointLightShadowsInterior;
+        if (settings.mEnableIndoorShadows && !pointShadowsReplace)
             mShadowSettings->setCastsShadowTraversalMask(mIndoorShadowCastingMask);
         else
             mShadowTechnique->disableShadows(true);

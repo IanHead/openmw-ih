@@ -350,14 +350,15 @@ namespace Render
     // of six square cube-face tiles in a single depth atlas (+X,-X,+Y,-Y,+Z,-Z).
     struct PointShadowSet
     {
-        static constexpr unsigned MaxLights = 4;
+        // Must match pointshadows.glsl (lights[16], strength[4] as packed vec4s).
+        static constexpr unsigned MaxLights = 16;
         TextureHandle mAtlas;
         // Main-view view-space light position (matching LightSet positions) and radius.
         std::array<std::array<float, 4>, MaxLights> mLights{};
         // Column-major main-view view-to-world transform.
         std::array<float, 16> mViewToWorld = IdentityTransform;
         // Per-light shadow strength (0..1), fading shadows in and out on swaps.
-        std::array<float, MaxLights> mStrength{ 1, 1, 1, 1 };
+        std::array<float, MaxLights> mStrength{};
         unsigned mCount = 0;
         float mFaceSize = 0;
         float mNear = 1;
@@ -788,7 +789,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 28;
+    inline constexpr std::uint32_t BackendAbi = 29;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

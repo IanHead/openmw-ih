@@ -55,7 +55,7 @@ namespace Settings
         SettingValue<bool> mPointLightShadowsInterior{ mIndex, "Shadows", "point light shadows interior" };
         SettingValue<bool> mPointLightShadowsExterior{ mIndex, "Shadows", "point light shadows exterior" };
         SettingValue<int> mPointLightShadowCount{ mIndex, "Shadows", "point light shadow count",
-            makeClampSanitizerInt(1, 4) };
+            makeClampSanitizerInt(1, 16) };
         SettingValue<int> mPointLightShadowResolution{ mIndex, "Shadows", "point light shadow resolution",
             makeClampSanitizerInt(128, 1024) };
         // Vulkan sun-shadow sampling: contact-hardening, fixed soft filter, or bilinear.

@@ -2790,9 +2790,12 @@ namespace MWRender::Vulkan
                 std::array<float, 16> mViewToWorld = Render::IdentityTransform;
                 std::array<float, 4> mParameters{};
                 std::array<float, 4> mAtlas{};
-                std::array<float, 4> mStrength{};
+                // std140 vec4 strength[MaxLights / 4]: tightly packed floats.
+                std::array<float, Render::PointShadowSet::MaxLights> mStrength{};
             } data;
-            static_assert(sizeof(PointShadowData) == 176);
+            static_assert(Render::PointShadowSet::MaxLights % 4 == 0);
+            static_assert(sizeof(PointShadowData) == 16 * Render::PointShadowSet::MaxLights + 64 + 16 + 16
+                    + 4 * Render::PointShadowSet::MaxLights);
             frame.mPointShadowAtlas.reset();
             if (set && set->mCount && set->mAtlas && set->mAtlasSize[0] > 0 && set->mAtlasSize[1] > 0)
             {

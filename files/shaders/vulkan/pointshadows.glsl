@@ -5,11 +5,11 @@
 
 layout(std140, set = 2, binding = 12) uniform PointShadowState
 {
-    vec4 lights[4]; // main-view view-space position, radius (= far plane)
+    vec4 lights[16]; // main-view view-space position, radius (= far plane)
     mat4 viewToWorld;
     vec4 parameters; // count, face size (px), near plane, unused
     vec4 atlas; // 1/width, 1/height, width, height
-    vec4 strength; // per-light fade (0 = no shadow)
+    vec4 strength[4]; // per-light fade (0 = no shadow), four lights per vec4
 }
 pointShadows;
 layout(set = 2, binding = 11) uniform sampler2D pointShadowAtlas;
@@ -37,7 +37,7 @@ float pointLightVisibility(vec3 lightPosition, float radius, vec3 normal)
 {
     if ((fog.features.x & 16u) == 0u)
         return 1.0;
-    uint count = min(min(fog.features.y, uint(pointShadows.parameters.x)), 4u);
+    uint count = min(min(fog.features.y, uint(pointShadows.parameters.x)), 16u);
     for (uint i = 0u; i < count; ++i)
     {
         vec4 light = pointShadows.lights[i];
@@ -74,7 +74,7 @@ float pointLightVisibility(vec3 lightPosition, float radius, vec3 normal)
         float t01 = pointShadowTap(base + ivec2(0, 1), tileMin, tileMax, near, far, reference);
         float t11 = pointShadowTap(base + ivec2(1, 1), tileMin, tileMax, near, far, reference);
         float lit = mix(mix(t00, t10, blend.x), mix(t01, t11, blend.x), blend.y);
-        return 1.0 - clamp(pointShadows.strength[i], 0.0, 1.0) * (1.0 - lit);
+        return 1.0 - clamp(pointShadows.strength[i >> 2u][i & 3u], 0.0, 1.0) * (1.0 - lit);
     }
     return 1.0;
 }

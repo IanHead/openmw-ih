@@ -239,7 +239,9 @@ Shadows Settings
    :range: true, false
    :default: true
 
-   Vulkan only. The nearest local lights cast shadows in interiors.
+   Vulkan only. The nearest local lights cast shadows in interiors. While this
+   is on, the directional indoor shadows of ``enable indoor shadows`` are not
+   used: they come from a fixed fake direction and pass through ceilings.
 
 .. omw-setting::
    :title: point light shadows exterior
@@ -252,11 +254,15 @@ Shadows Settings
 .. omw-setting::
    :title: point light shadow count
    :type: int
-   :range: 1 to 4
-   :default: 4
+   :range: 1 to 16
+   :default: 8
 
-   Maximum number of shadowed point lights. Each one renders six shadow map
-   faces per frame.
+   Maximum number of point lights casting shadows at once, chosen by
+   brightness, size and distance. With ``point light shadow caching``, a light
+   costs almost nothing while nothing in its range moves. A light whose range
+   contains moving actors redraws its six shadow faces every frame. The shadow
+   atlas needs 6 x 4 bytes per face texel per light (about 6 MB per light at a
+   resolution of 512).
 
 .. omw-setting::
    :title: point light shadow resolution

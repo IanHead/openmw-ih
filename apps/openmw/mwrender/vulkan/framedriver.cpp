@@ -39,6 +39,7 @@
 #include <components/sceneutil/lightmanager.hpp>
 #include <components/sceneutil/material.hpp>
 #include <components/sceneutil/parallelwork.hpp>
+#include <components/sceneutil/riggeometry.hpp>
 #include <components/sceneutil/texturetype.hpp>
 #include <components/settings/values.hpp>
 #include <components/shader/removedalphafunc.hpp>
@@ -2731,11 +2732,13 @@ namespace MWRender
             osg::Vec3d mWorld;
             double mRadius = 0;
             float mStrength = 0;
-            // Shadow caching: the atlas row stays valid while the light, its
-            // casters and their transforms are unchanged (Doom-style caching).
-            std::uint64_t mSignature = 0;
-            std::uint64_t mRenderedSignature = 0;
-            bool mReuse = false;
+            // Shadow caching per cube face: a face stays valid while the light,
+            // the casters it sees and their transforms are unchanged. A moving
+            // actor only invalidates the faces that can see it.
+            std::array<std::uint64_t, 6> mSignature{};
+            std::array<std::uint64_t, 6> mRenderedSignature{};
+            std::array<bool, 6> mFaceReuse{};
+            bool mReuse = false; // Every face reused: no caster work at all.
             // A caster produced no draw yet (e.g. mesh still streaming): never
             // cache that row, or it would freeze without the missing shadow.
             bool mIncomplete = false;
@@ -2750,43 +2753,62 @@ namespace MWRender
             return hash ^ (hash >> 29);
         }
 
-        // Everything that can change a light's shadow faces. Anything that may
-        // deform without changing its transform (skinning, morphs, particles,
-        // callbacks) makes the signature unique to this frame.
-        std::uint64_t pointShadowSignature(const PointShadowSlot& slot, unsigned index, unsigned faceSize) const
+        // Everything that can change each of a light's six shadow faces. Anything
+        // that may deform without changing its transform (skinning, morphs,
+        // particles) makes the faces that see it unique to this frame.
+        std::array<std::uint64_t, 6> pointShadowSignature(
+            const PointShadowSlot& slot, unsigned index, unsigned faceSize) const
         {
-            std::uint64_t hash = mixSignature(reinterpret_cast<std::uintptr_t>(slot.mSource), faceSize);
-            hash = mixSignature(hash, mPointAtlasGeneration);
+            std::uint64_t base = mixSignature(reinterpret_cast<std::uintptr_t>(slot.mSource), faceSize);
+            base = mixSignature(base, mPointAtlasGeneration);
             for (double value : { slot.mWorld.x(), slot.mWorld.y(), slot.mWorld.z(), slot.mRadius })
             {
                 const float narrowed = static_cast<float>(value);
                 std::uint32_t bits;
                 std::memcpy(&bits, &narrowed, sizeof(bits));
-                hash = mixSignature(hash, bits);
+                base = mixSignature(base, bits);
             }
             // Safety refresh roughly every two seconds, staggered per slot.
-            hash = mixSignature(hash, (mSerial + index * 37) / 120);
+            base = mixSignature(base, (mSerial + index * 37) / 120);
+            std::array<std::uint64_t, 6> faces;
+            for (unsigned face = 0; face < 6; ++face)
+                faces[face] = mixSignature(base, face);
             for (const auto& request : slot.mPlan.mLeaves)
             {
                 const osg::Drawable* drawable = request.mLeaf ? request.mLeaf->_drawable.get() : nullptr;
-                if (!drawable)
+                const auto* modelView = request.mLeaf ? request.mLeaf->_modelview.get() : nullptr;
+                if (!drawable || !modelView)
                     continue;
-                hash = mixSignature(hash, reinterpret_cast<std::uintptr_t>(drawable));
+                std::uint64_t caster = mixSignature(0, reinterpret_cast<std::uintptr_t>(drawable));
+                // Deforming without a transform change: skinned rigs, particles,
+                // and DYNAMIC data (morphs). Cull callbacks are not a signal:
+                // occlusion culling attaches them to ordinary static drawables.
                 const bool dynamic = request.mParticles || !request.mGeometry
-                    || drawable->getDataVariance() == osg::Object::DYNAMIC || drawable->getCullCallback()
-                    || drawable->getUpdateCallback();
+                    || drawable->getDataVariance() == osg::Object::DYNAMIC
+                    || dynamic_cast<const SceneUtil::RigGeometry::RenderGeometry*>(drawable) != nullptr;
                 if (dynamic)
-                    hash = mixSignature(hash, mSerial);
-                if (const auto* modelView = request.mLeaf->_modelview.get())
-                    for (unsigned i = 0; i < 16; ++i)
-                    {
-                        const float element = static_cast<float>(modelView->ptr()[i]);
-                        std::uint32_t bits;
-                        std::memcpy(&bits, &element, sizeof(bits));
-                        hash = mixSignature(hash, bits);
-                    }
+                    caster = mixSignature(caster, mSerial);
+                for (unsigned i = 0; i < 16; ++i)
+                {
+                    const float element = static_cast<float>(modelView->ptr()[i]);
+                    std::uint32_t bits;
+                    std::memcpy(&bits, &element, sizeof(bits));
+                    caster = mixSignature(caster, bits);
+                }
+                // Same light-relative bound the face draw lists use.
+                osg::BoundingSphere bound;
+                if (request.mGeometry)
+                {
+                    const auto& source = request.mGeometry->getBound();
+                    const auto& m = *modelView;
+                    const double scale = std::sqrt(m(0, 0) * m(0, 0) + m(0, 1) * m(0, 1) + m(0, 2) * m(0, 2));
+                    bound.set(osg::Vec3d(source.center()) * m, source.radius() * scale);
+                }
+                for (unsigned face = 0; face < 6; ++face)
+                    if (!bound.valid() || pointFaceVisible(face, bound.center(), bound.radius()))
+                        faces[face] = mixSignature(faces[face], caster);
             }
-            return hash;
+            return faces;
         }
 
         SceneUtil::LightManager* lightManager()
@@ -2837,8 +2859,14 @@ namespace MWRender
             frustum.setToUnitFrustum();
             frustum.transformProvidingInverse(mViewer.getCamera()->getViewMatrix()
                 * mViewer.getCamera()->getProjectionMatrix());
-            const unsigned limit = static_cast<unsigned>(
-                std::clamp<int>(settings.mPointLightShadowCount, 1, Render::PointShadowSet::MaxLights));
+            const unsigned limit = pointShadowLimit();
+            // Lowering the count frees slots beyond it (their atlas rows go away).
+            for (unsigned i = limit; i < mPointSlots.size(); ++i)
+            {
+                mPointSlots[i].mSource = nullptr;
+                mPointSlots[i].mStrength = 0;
+                mPointSlots[i].mRenderedSignature = {};
+            }
             const double multiplier = manager->getPointLightRadiusMultiplier();
             const double reach = Settings::shaders().mMaximumLightDistance > 0
                 ? std::min<double>(Settings::shaders().mMaximumLightDistance, 4096)
@@ -2904,9 +2932,9 @@ namespace MWRender
                     || std::any_of(mPointSlots.begin(), mPointSlots.end(),
                         [&](const auto& slot) { return slot.mSource == candidate.mSource; }))
                     continue;
-                const auto free = std::find_if(
-                    mPointSlots.begin(), mPointSlots.end(), [](const auto& slot) { return !slot.mSource; });
-                if (free == mPointSlots.end())
+                const auto end = mPointSlots.begin() + limit;
+                const auto free = std::find_if(mPointSlots.begin(), end, [](const auto& slot) { return !slot.mSource; });
+                if (free == end)
                     break; // Waits for an outgoing light to finish fading.
                 free->mSource = candidate.mSource;
                 free->mWorld = candidate.mPosition;
@@ -2970,9 +2998,12 @@ namespace MWRender
             slot.mGraph->prune();
         }
 
+        // Atlas rows follow the configured light count, not the maximum: 16
+        // rows of 512-pixel faces would be a ~100 MiB depth image.
         void ensurePointAtlas(unsigned faceSize)
         {
-            if (mPointAtlas && mPointAtlasFace == faceSize)
+            const unsigned rows = pointShadowLimit();
+            if (mPointAtlas && mPointAtlasFace == faceSize && mPointAtlasRows == rows)
                 return;
             if (mPointAtlasDepth)
                 mReplacedTextures.emplace_back(std::move(mPointAtlasDepth));
@@ -2984,16 +3015,24 @@ namespace MWRender
             sampling.mUseMipmaps = false;
             mPointAtlas = std::make_unique<GpuTexture>(backend());
             mPointAtlas->mHandle = backend().createRenderTarget(
-                6 * faceSize, Render::PointShadowSet::MaxLights * faceSize, sampling, Render::TargetFormat::ShadowMap);
+                6 * faceSize, rows * faceSize, sampling, Render::TargetFormat::ShadowMap);
             mPointAtlasDepth = std::make_unique<GpuTexture>(backend());
             mPointAtlasDepth->mHandle = backend().depthTexture(mPointAtlas->mHandle);
             mPointAtlasFace = faceSize;
+            mPointAtlasRows = rows;
             ++mPointAtlasGeneration; // A new atlas holds no cached rows.
             for (auto& slot : mPointSlots)
             {
-                slot.mRenderedSignature = 0;
+                slot.mRenderedSignature = {};
+                slot.mFaceReuse = {};
                 slot.mReuse = false;
             }
+        }
+
+        static unsigned pointShadowLimit()
+        {
+            return static_cast<unsigned>(
+                std::clamp<int>(Settings::shadows().mPointLightShadowCount, 1, Render::PointShadowSet::MaxLights));
         }
 
         unsigned pointFaceSize() const
@@ -3024,8 +3063,14 @@ namespace MWRender
                 mShadowCasting = false;
                 // Unchanged since its last render: keep the atlas row as is.
                 slot.mSignature = pointShadowSignature(slot, i, faceSize);
-                slot.mReuse = Settings::shadows().mPointLightShadowCaching && slot.mRenderedSignature != 0
-                    && slot.mSignature == slot.mRenderedSignature;
+                const bool caching = Settings::shadows().mPointLightShadowCaching;
+                slot.mReuse = true;
+                for (unsigned face = 0; face < 6; ++face)
+                {
+                    slot.mFaceReuse[face] = caching && slot.mRenderedSignature[face] != 0
+                        && slot.mSignature[face] == slot.mRenderedSignature[face];
+                    slot.mReuse = slot.mReuse && slot.mFaceReuse[face];
+                }
             }
         }
 
@@ -3087,6 +3132,8 @@ namespace MWRender
                 {
                     auto& draws = slot.mFaces[face];
                     draws.clear();
+                    if (slot.mFaceReuse[face])
+                        continue; // Cached face: keeps its atlas tile.
                     const auto projection = pointFaceProjection(face, PointShadowNear, far);
                     for (std::size_t j = 0; j < slot.mDraws.size(); ++j)
                     {
@@ -3115,7 +3162,7 @@ namespace MWRender
             set.mCount = mPointShadowCount;
             set.mFaceSize = faceSize;
             set.mNear = static_cast<float>(PointShadowNear);
-            set.mAtlasSize = { 6 * faceSize, Render::PointShadowSet::MaxLights * faceSize };
+            set.mAtlasSize = { 6 * faceSize, static_cast<float>(mPointAtlasRows) * faceSize };
             osg::Matrixd inverse;
             if (!inverse.invert(viewMatrix))
                 return {};
@@ -3180,22 +3227,22 @@ namespace MWRender
                 auto& slot = mPointSlots[i];
                 if (!slot.mSource)
                 {
-                    slot.mRenderedSignature = 0;
-                    continue;
-                }
-                if (slot.mReuse)
-                {
-                    ++mPointShadowRowsCached;
+                    slot.mRenderedSignature = {};
                     continue;
                 }
                 for (unsigned face = 0; face < 6; ++face)
                 {
+                    if (slot.mFaceReuse[face])
+                    {
+                        ++mPointShadowRowsCached; // Counts faces.
+                        continue;
+                    }
                     mPasses.push_back({ slot.mFaces[face], mPointAtlas->mHandle, { 1, 1, 1, 1 }, true,
                         { face * mPointAtlasFace, i * mPointAtlasFace, mPointAtlasFace, mPointAtlasFace } });
                     mPasses.back().mLabel = "Point light shadows";
+                    slot.mRenderedSignature[face] = slot.mIncomplete ? 0 : slot.mSignature[face];
+                    ++mPointShadowRowsRendered;
                 }
-                slot.mRenderedSignature = slot.mIncomplete ? 0 : slot.mSignature;
-                ++mPointShadowRowsRendered;
             }
         }
 
@@ -3247,7 +3294,7 @@ namespace MWRender
                                     << "ms, retire=" << phases[4] << "ms, since submit=" << sinceSubmit
                                     << "ms, last submitted draws=" << mLastSubmittedDraws << ", views=" << mViewCount
                                     << ", PBR scene draws=" << pbrDraws << ", reflection draws=" << reflectionDraws
-                                    << ", point shadow lights rendered/cached=" << mPointShadowRowsRendered << "/"
+                                    << ", point shadow faces rendered/cached=" << mPointShadowRowsRendered << "/"
                                     << mPointShadowRowsCached
                                     << ", composites=" << mCompositeViewCount << ", mesh uploads=" << mMeshChanges
                                     << ", image uploads=" << mImageChanges << ", retirement cache=" << mRetireName
@@ -3979,6 +4026,7 @@ namespace MWRender
         unsigned mPointAtlasFace = 0;
         std::shared_ptr<Render::PointShadowSet> mPointShadowSet;
         std::uint64_t mPointAtlasGeneration = 1;
+        unsigned mPointAtlasRows = 0;
         // Lights redrawn / reused from cache since the last diagnostics report.
         unsigned mPointShadowRowsRendered = 0, mPointShadowRowsCached = 0;
         osg::observer_ptr<SceneUtil::LightManager> mLightManager;
