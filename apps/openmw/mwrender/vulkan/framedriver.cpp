@@ -1000,7 +1000,10 @@ namespace MWRender
             if (mesh.mWork == MeshWork::UpdateStream)
                 ++mPrepare.mMeshUpdates;
             else
+            {
                 ++mPrepare.mMeshBuilds;
+                keepWindowResponsive(); // A fresh cell can build thousands.
+            }
             mesh.mWorkSize = mesh.mWork == MeshWork::UpdateStream ? mesh.mStream->mVertices.size()
                                                                   : geometry.getVertexArray()->getNumElements();
             if (RenderAssets::OsgImporter::canImportInParallel(geometry, uvUnit))
@@ -2503,6 +2506,7 @@ namespace MWRender
                     },
                     this);
                 mPrepare.mImageConversions += mImageJobs.size();
+                keepWindowResponsive();
             }
             {
                 PrepareTimer timer{ mPrepare.mTextures };
@@ -3027,6 +3031,19 @@ namespace MWRender
                 slot.mFaceReuse = {};
                 slot.mReuse = false;
             }
+        }
+
+        // Long first-frame preparation (cold caches, a fresh cell) must keep the
+        // window's message queue alive, or Windows and OpenMW's crash monitor
+        // report the game as frozen after 5 s.
+        static void keepWindowResponsive()
+        {
+            static auto last = std::chrono::steady_clock::time_point{};
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last < std::chrono::milliseconds(200))
+                return;
+            last = now;
+            SDL_PumpEvents();
         }
 
         static unsigned pointShadowLimit()

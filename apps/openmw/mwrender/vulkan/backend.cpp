@@ -21,6 +21,7 @@
 #include <components/render/texture.hpp>
 #include <components/render/uploadpages.hpp>
 
+#include <SDL_events.h>
 #include <SDL_vulkan.h>
 
 #ifdef OPENMW_VULKAN_FSR
@@ -33,6 +34,7 @@
 #include <algorithm>
 #include <bit>
 #include <chrono>
+#include <future>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -780,6 +782,22 @@ namespace MWRender::Vulkan
             void createPipeline(std::size_t index);
             void warmPipelines(std::size_t target);
             void loadPipelineCache();
+            void keepResponsive() noexcept;
+            void notePipelineCreated() noexcept;
+            // Runs a long, self-contained compile (e.g. an FFX context creation
+            // that builds dozens of pipelines) on a helper thread while the
+            // main thread keeps the window's message queue alive.
+            template <class Function>
+            auto responsive(Function&& function)
+            {
+                auto result = std::async(std::launch::async, std::forward<Function>(function));
+                while (result.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready)
+                    keepResponsive();
+                return result.get();
+            }
+            std::chrono::steady_clock::time_point mLastPump{};
+            std::chrono::steady_clock::time_point mLastCacheSave = std::chrono::steady_clock::now();
+            unsigned mPipelinesSinceSave = 0;
             void savePipelineCache() noexcept;
             VkPipeline effectPipeline(Effect& effect, const Image* target, const Render::EffectBlend& blending);
             VkDescriptorSet allocateFrameDescriptor(
@@ -1717,6 +1735,30 @@ namespace MWRender::Vulkan
                 result = vkCreatePipelineCache(mDevice, &info, nullptr, &mPipelineCache);
             }
             check(result, "Create Vulkan pipeline cache");
+        }
+
+        // Long compiles (cold pipeline caches on slow driver compilers) must not
+        // starve the window's message queue: Windows marks the window hung after
+        // 5 s and OpenMW's crash monitor then reports a freeze.
+        void VulkanBackend::keepResponsive() noexcept
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - mLastPump < std::chrono::milliseconds(200))
+                return;
+            mLastPump = now;
+            SDL_PumpEvents();
+        }
+
+        void VulkanBackend::notePipelineCreated() noexcept
+        {
+            // Persist new pipelines during play too, not only at a clean exit.
+            const auto now = std::chrono::steady_clock::now();
+            if (++mPipelinesSinceSave >= 16 && now - mLastCacheSave > std::chrono::seconds(20))
+            {
+                savePipelineCache();
+                mPipelinesSinceSave = 0;
+                mLastCacheSave = now;
+            }
         }
 
         void VulkanBackend::savePipelineCache() noexcept
@@ -3118,7 +3160,8 @@ namespace MWRender::Vulkan
                 description.maxUpscaleSize = { display.width, display.height };
                 description.backendInterface = u.mInterface;
                 u.mContext = std::make_unique<FfxFsr3UpscalerContext>();
-                checkFfx(ffxFsr3UpscalerContextCreate(u.mContext.get(), &description), "upscaler context");
+                checkFfx(responsive([&] { return ffxFsr3UpscalerContextCreate(u.mContext.get(), &description); }),
+                    "upscaler context");
                 FfxFsr3UpscalerSharedResourceDescriptions shared{};
                 checkFfx(ffxFsr3UpscalerGetSharedResourceDescriptions(u.mContext.get(), &shared),
                     "shared resource descriptions");
@@ -3144,7 +3187,8 @@ namespace MWRender::Vulkan
                     flow.backendInterface = u.mInterface;
                     flow.resolution = { display.width, display.height };
                     u.mOpticalFlow = std::make_unique<FfxOpticalflowContext>();
-                    checkFfx(ffxOpticalflowContextCreate(u.mOpticalFlow.get(), &flow), "optical flow context");
+                    checkFfx(responsive([&] { return ffxOpticalflowContextCreate(u.mOpticalFlow.get(), &flow); }),
+                        "optical flow context");
                     FfxOpticalflowSharedResourceDescriptions flowShared{};
                     checkFfx(ffxOpticalflowGetSharedResourceDescriptions(u.mOpticalFlow.get(), &flowShared),
                         "optical flow resources");
@@ -3160,7 +3204,9 @@ namespace MWRender::Vulkan
                     interpolation.previousInterpolationSourceFormat = interpolation.backBufferFormat;
                     interpolation.backendInterface = u.mInterface;
                     u.mInterpolation = std::make_unique<FfxFrameInterpolationContext>();
-                    checkFfx(ffxFrameInterpolationContextCreate(u.mInterpolation.get(), &interpolation),
+                    checkFfx(responsive([&] {
+                        return ffxFrameInterpolationContextCreate(u.mInterpolation.get(), &interpolation);
+                    }),
                         "frame interpolation context");
                     u.mWithInterface = image(display, UpscaleColorFormat, ColorUsage);
                     u.mInterpolated = image(display, UpscaleColorFormat, ColorUsage);
@@ -4652,8 +4698,10 @@ namespace MWRender::Vulkan
                 blending.attachmentCount = 2;
                 blending.pAttachments = blendAttachments.data();
             }
+            keepResponsive();
             check(vkCreateGraphicsPipelines(mDevice, mPipelineCache, 1, &pipeline, nullptr, &mPipelines[pipelineIndex]),
                 "Create Vulkan material pipeline");
+            notePipelineCreated();
         }
 
         bool VulkanBackend::groupCompatible(const PreparedDraw& first, const PreparedDraw& next) const

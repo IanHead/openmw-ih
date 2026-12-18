@@ -7,6 +7,7 @@
 
 #include <components/misc/strings/algorithm.hpp>
 #include <components/settings/categories/shadows.hpp>
+#include <components/settings/categories/video.hpp>
 #include <components/settings/values.hpp>
 #include <components/stereo/stereomanager.hpp>
 
