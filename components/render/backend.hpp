@@ -284,6 +284,28 @@ namespace Render
         float mStrength = 1;
     };
 
+    // Frame-wide point lights for clustered forward shading of one view,
+    // following OpenMW's OpenGL clustered lighting (cull.comp/cluster.comp).
+    // Lit draws in the passes carrying this set ignore their per-draw LightSet:
+    // a compute pass bins the lights into a view-frustum grid (screen tiles
+    // times logarithmic depth slices) and each pixel shades from its cluster.
+    struct ClusteredLightSet
+    {
+        static constexpr std::uint32_t MaxLightsPerCluster = 512;
+        // View-space lights packed exactly like LightSet entries, nearest
+        // first: a full cluster keeps the nearest lights.
+        std::vector<PointLight> mPoints;
+        // Column-major view-to-clip projection that defines the screen tiles.
+        // Only its x, y and w rows matter; any depth convention is accepted.
+        std::array<float, 16> mProjection = IdentityTransform;
+        // Logarithmic depth slices span [mNear, mFar] view distance; point
+        // light contributions fade to zero at mFar.
+        float mNear = 1;
+        float mFar = 8192;
+        std::array<std::uint32_t, 3> mGrid{ 16, 8, 24 };
+        std::uint32_t mMaxLightsPerCluster = MaxLightsPerCluster;
+    };
+
     // Omnidirectional shadows for a few point lights. Each light owns one row
     // of six square cube-face tiles in a single depth atlas (+X,-X,+Y,-Y,+Z,-Z).
     struct PointShadowSet
@@ -530,6 +552,10 @@ namespace Render
         // Nonzero: reduce this scene pass's depth to an occlusion tile grid,
         // returned later by Backend::takeOcclusionDepth with the same tag.
         std::uint64_t mOcclusionTag = 0;
+        // Clustered point lighting for this pass's lit draws. The first set in
+        // the frame is used; passes carrying it share one grid. Other passes
+        // keep per-draw light lists.
+        std::shared_ptr<const ClusteredLightSet> mClusteredLights{};
     };
 
     // GPU occlusion input: farthest view distance per screen tile (row 0 at the
@@ -681,7 +707,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 25;
+    inline constexpr std::uint32_t BackendAbi = 26;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }
