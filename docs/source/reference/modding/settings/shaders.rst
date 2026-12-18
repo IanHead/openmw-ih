@@ -39,8 +39,8 @@ Shaders Settings
 .. omw-setting::
    :title: light flicker speed
    :type: float
-   :range: 0.25 to 4
-   :default: 2
+   :range: 0.25 to 8
+   :default: 4
 
    Animation speed of flickering lights (torches, candles, fires) relative to
    the original game. Pulsing magical lights are not affected. Also sets how
