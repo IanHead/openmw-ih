@@ -5240,9 +5240,6 @@ namespace MWRender::Vulkan
                         const VkClearRect rect{ scissor, 0, 1 };
                         vkCmdClearAttachments(frame.mCommands, 1, &depth, 1, &rect);
                     }
-                    static const bool skipSnapshot = std::getenv("OPENMW_DEBUG_NO_SNAPSHOT") != nullptr;
-                    if (skipSnapshot && draw.mTerrainBlend)
-                        savedTerrain = true; // Diagnostics: keep the reorder, skip the capture.
                     if (draw.mTerrainBlend && !savedTerrain && frame.mTerrainColor && frame.mTerrainDepth)
                     {
                         // Terrain is ordered first, so this captures terrain-only

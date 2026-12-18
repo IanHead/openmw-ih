@@ -2349,9 +2349,7 @@ namespace MWRender
             for (const auto& graph : bin.getStateGraphList())
                 for (const auto& entry : graph->_leaves)
                     queueLeaf(*entry, plan, sky);
-            static const bool skipReorder = std::getenv("OPENMW_DEBUG_NO_REORDER") != nullptr;
-            if (!skipReorder && mTerrainBlendCapture && !sky && bin.getBinNum() == RenderBin_Default
-                && plan.mLeaves.size() != own)
+            if (mTerrainBlendCapture && !sky && bin.getBinNum() == RenderBin_Default && plan.mLeaves.size() != own)
             {
                 // Terrain blending samples complete terrain: draw the base
                 // terrain passes, then the additive layer bins (1..8), then
@@ -2361,34 +2359,16 @@ namespace MWRender
                     begin, plan.mLeaves.end(), [](const LeafRequest& request) { return request.mTerrain != nullptr; });
                 std::stable_partition(
                     split, plan.mLeaves.end(), [](const LeafRequest& request) { return request.mTerrainBlend; });
-                mDeferredLeaves.assign(split, plan.mLeaves.end());
+                // Terrain's first layer lives in a nested bin 0 (and shadow
+                // receivers in ShadowsBin, also 0), which re-enters this path:
+                // every level must own its deferred leaves, or the nested call
+                // discards the outer level's statics.
+                std::vector<LeafRequest> deferred(split, plan.mLeaves.end());
                 plan.mLeaves.erase(split, plan.mLeaves.end());
-                static const bool blendLog = std::getenv("OPENMW_DEBUG_BLEND_LOG") != nullptr;
-                Log* report = nullptr;
-                std::optional<Log> reportStorage;
-                if (blendLog && mSerial % 300 == 0)
-                {
-                    reportStorage.emplace(Debug::Info);
-                    report = &*reportStorage;
-                    *report << "Terrain blend reorder: leaves " << own << "+" << (plan.mLeaves.size() - own) << " terrain, "
-                            << std::count_if(mDeferredLeaves.begin(), mDeferredLeaves.end(),
-                                   [](const LeafRequest& r) { return r.mTerrainBlend; })
-                            << " blend, " << mDeferredLeaves.size() << " deferred; bins between:";
-                }
                 for (; next != bin.getRenderBinList().end() && next->first < RenderBin_OpaqueResolve; ++next)
-                {
-                    const auto before = plan.mLeaves.size();
                     this->bin(*next->second, plan, sky);
-                    if (report)
-                        *report << " " << next->first << "(" << plan.mLeaves.size() - before << ")";
-                }
-                if (report)
-                    *report << "; deferred start at leaf " << plan.mLeaves.size() << ", mDeferredLeaves now "
-                            << mDeferredLeaves.size();
-                reportStorage.reset();
-                Render::reserveFor(plan.mLeaves, plan.mLeaves.size() + mDeferredLeaves.size());
-                plan.mLeaves.insert(plan.mLeaves.end(), mDeferredLeaves.begin(), mDeferredLeaves.end());
-                mDeferredLeaves.clear();
+                Render::reserveFor(plan.mLeaves, plan.mLeaves.size() + deferred.size());
+                plan.mLeaves.insert(plan.mLeaves.end(), deferred.begin(), deferred.end());
             }
             for (; next != bin.getRenderBinList().end(); ++next)
                 this->bin(*next->second, plan, sky);
@@ -2471,34 +2451,6 @@ namespace MWRender
                 plan.mRanges.emitted(i, draws.size());
             }
             plan.mRanges.apply([&](std::size_t draw) { draws[draw].mClearDepthBefore = true; });
-            static const bool blendLog = std::getenv("OPENMW_DEBUG_BLEND_LOG") != nullptr;
-            if (blendLog && view.mWindow && mSerial % 300 == 0)
-            {
-                std::size_t blendLeaves = 0, blendDraws = 0, terrainDraws = 0, clears = 0;
-                std::ptrdiff_t firstBlend = -1, lastTerrain = -1;
-                for (const auto& request : plan.mLeaves)
-                    blendLeaves += request.mTerrainBlend;
-                for (std::size_t j = 0; j < draws.size(); ++j)
-                {
-                    if (draws[j].mTerrainBlend)
-                    {
-                        ++blendDraws;
-                        if (firstBlend < 0)
-                            firstBlend = static_cast<std::ptrdiff_t>(j);
-                    }
-                    if (draws[j].mTerrainLayer || draws[j].mPbrBakedTerrain)
-                    {
-                        ++terrainDraws;
-                        lastTerrain = static_cast<std::ptrdiff_t>(j);
-                    }
-                    clears += draws[j].mClearDepthBefore;
-                }
-                Log(Debug::Info) << "Terrain blend assembly: " << plan.mLeaves.size() << " leaves (" << blendLeaves
-                                 << " blend) -> " << draws.size() << " draws, " << blendDraws << " blend draws from "
-                                 << firstBlend << ", " << terrainDraws << " terrain draws to " << lastTerrain << ", "
-                                 << clears << " depth clears, viewport " << view.mViewport[2] << "x"
-                                 << view.mViewport[3];
-            }
         }
 
         void prepareViews()
@@ -3972,7 +3924,6 @@ namespace MWRender
         bool mTerrainBlendCapture = false;
         float mTerrainBlendDistance = 40;
         std::uint32_t mFrameFeatures = 0;
-        std::vector<LeafRequest> mDeferredLeaves;
         std::unordered_map<const osg::Drawable*, bool> mStaticSurfaces;
 
         // Point-light shadows.
