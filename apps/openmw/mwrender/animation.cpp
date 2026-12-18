@@ -1014,6 +1014,12 @@ namespace MWRender
             state.mLoopStopTime = std::numeric_limits<float>::max();
         }
         state.mStopTime = stopkey->first;
+        // Attack wind-ups and bow draws hold at "max attack": ease the shown
+        // pose into that hold instead of stopping dead (see AnimationTime).
+        constexpr std::string_view holdKey = "max attack";
+        const bool hold = stop.size() >= holdKey.size()
+            && Misc::StringUtils::ciEqual(stop.substr(stop.size() - holdKey.size()), holdKey);
+        *state.mEaseStop = hold ? state.mStopTime : -1.f;
 
         state.setTime(state.mStartTime + ((state.mStopTime - state.mStartTime) * startpoint));
 
@@ -1136,6 +1142,8 @@ namespace MWRender
 
             mAnimationTimePtr[blendMask]->setTimePtr(
                 active == mStates.end() ? std::shared_ptr<float>() : active->second.mTime);
+            mAnimationTimePtr[blendMask]->setEaseStopPtr(
+                active == mStates.end() ? std::shared_ptr<float>() : active->second.mEaseStop);
 
             // add external controllers for the AnimSource active in this blend mask
             if (active != mStates.end())
@@ -2062,9 +2070,24 @@ namespace MWRender
 
     float Animation::AnimationTime::getValue(osg::NodeVisitor*)
     {
-        if (mTimePtr)
-            return *mTimePtr;
-        return 0.f;
+        if (!mTimePtr)
+            return 0.f;
+        const float time = *mTimePtr;
+        // Ease the shown pose into a held stop (attack wind-up, bow draw): over
+        // the last `window` seconds, f(u) = u + u^2 - u^3 keeps the speed
+        // continuous on entry (f'(0) = 1) and lands with zero speed at the hold
+        // (f'(1) = 0). Gameplay reads the logical time, which is untouched.
+        if (mEaseStopPtr && *mEaseStopPtr >= 0.f)
+        {
+            const float stop = *mEaseStopPtr;
+            const float window = Settings::game().mAnimationHoldEasing;
+            if (window > 0.f && time > stop - window && time <= stop)
+            {
+                const float u = (time - (stop - window)) / window;
+                return stop - window + window * (u + u * u - u * u * u);
+            }
+        }
+        return time;
     }
 
     float EffectAnimationTime::getValue(osg::NodeVisitor*)

@@ -75,6 +75,10 @@ namespace Settings
             "actor collision shape type" };
         SettingValue<bool> mPlayerMovementIgnoresAnimation{ mIndex, "Game", "player movement ignores animation" };
         SettingValue<bool> mTerrainObstructsFocus{ mIndex, "Game", "terrain obstructs focus" };
+        // Visual-only easing (seconds) as attack wind-ups and bow draws reach
+        // their held pose; 0 restores the abrupt stop.
+        SettingValue<float> mAnimationHoldEasing{ mIndex, "Game", "animation hold easing",
+            makeClampSanitizerFloat(0.f, 0.5f) };
         // Visual-only easing of the vertical snap when actors step up or down.
         SettingValue<bool> mSmoothStepping{ mIndex, "Game", "smooth stepping" };
         SettingValue<float> mSmoothSteppingTime{ mIndex, "Game", "smooth stepping time",

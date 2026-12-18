@@ -481,10 +481,22 @@ Game Settings
    :title: smooth animation transitions
    :type: boolean
    :range: true, false
-   :default: false
+   :default: true
    :location: :bdg-success:`Launcher > Settings > Visuals > Animations`
 
    Enabling this option uses smooth transitions between animations making them a lot less jarring. Also allows to load modded animation blending.
+   OpenMW Enhanced enables it by default, and its default blending rules ease in and out (``sineInOut``).
+
+.. omw-setting::
+   :title: animation hold easing
+   :type: float
+   :range: 0 to 0.5
+   :default: 0.15
+
+   Seconds over which attack wind-ups and bow draws ease into their held pose
+   ("max attack") instead of stopping dead. Only the shown pose is eased; attack
+   timing and strength use the original animation time. 0 restores the abrupt
+   stop.
 
 .. omw-setting::
    :title: rebalance soul gem values

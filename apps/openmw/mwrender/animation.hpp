@@ -134,10 +134,13 @@ namespace MWRender
         {
         private:
             std::shared_ptr<float> mTimePtr;
+            std::shared_ptr<float> mEaseStopPtr;
 
         public:
             void setTimePtr(std::shared_ptr<float> time) { mTimePtr = std::move(time); }
             std::shared_ptr<float> getTimePtr() const { return mTimePtr; }
+            /// Display-only easing into a held stop (logical time is unchanged).
+            void setEaseStopPtr(std::shared_ptr<float> stop) { mEaseStopPtr = std::move(stop); }
 
             float getValue(osg::NodeVisitor* nv) override;
         };
@@ -159,6 +162,8 @@ namespace MWRender
             float mStopTime = 0;
 
             std::shared_ptr<float> mTime = std::make_shared<float>(0.0f);
+            // Stop time the displayed pose eases into (a held wind-up), or < 0.
+            std::shared_ptr<float> mEaseStop = std::make_shared<float>(-1.0f);
             float mSpeedMult = 1;
 
             bool mPlaying = false;
