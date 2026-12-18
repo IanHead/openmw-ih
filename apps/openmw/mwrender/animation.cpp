@@ -1147,7 +1147,7 @@ namespace MWRender
             mAnimationTimePtr[blendMask]->setTimePtr(
                 active == mStates.end() ? std::shared_ptr<float>() : active->second.mTime);
             mAnimationTimePtr[blendMask]->setEaseStopPtr(
-                active == mStates.end() ? std::shared_ptr<float>() : active->second.mEaseStop);
+                active == mStates.end() ? std::shared_ptr<EaseStop>() : active->second.mEaseStop);
 
             // add external controllers for the AnimSource active in this blend mask
             if (active != mStates.end())
