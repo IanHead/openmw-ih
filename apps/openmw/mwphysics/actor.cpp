@@ -164,7 +164,7 @@ namespace MWPhysics
         mPositionOffset = osg::Vec3f();
         mStandingOnPtr = nullptr;
         mSkipSimulation = true;
-        mStepSmoothing = 0; // Teleports and script moves never ease.
+        clearStepSmoothing(); // Teleports and script moves never ease.
     }
 
     void Actor::setSimulationPosition(const osg::Vec3f& position)

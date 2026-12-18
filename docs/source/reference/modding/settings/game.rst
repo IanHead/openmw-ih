@@ -528,8 +528,9 @@ Game Settings
    :title: smooth stepping time
    :type: float
    :range: 0.01 to 0.5
-   :default: 0.07
+   :default: 0.1
 
-   Time constant in seconds of the stepping ease. Larger values are smoother
-   but make the rendered actor lag further behind its physics position on
-   long staircases.
+   Time scale in seconds of the stepping ease, a critically damped spring that
+   starts and ends gently (a step settles in about twice this). Larger values
+   are smoother but make the rendered actor lag further behind its physics
+   position on long staircases.

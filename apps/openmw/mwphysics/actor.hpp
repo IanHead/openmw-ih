@@ -72,15 +72,23 @@ namespace MWPhysics
         {
             mStepSmoothing = std::clamp(mStepSmoothing - delta, -limit, limit);
         }
-        /// Decay the offset over `dt` seconds with time constant `tau`; returns the offset.
+        /// Ease the offset back to zero over `dt` seconds as a critically damped
+        /// spring (time scale `tau`); returns the offset. Unlike an exponential
+        /// decay, the eased motion starts and ends with zero relative velocity,
+        /// so a step never jolts the body or camera.
         float decayStepSmoothing(float dt, float tau)
         {
-            mStepSmoothing *= std::exp(-dt / tau);
-            if (std::abs(mStepSmoothing) < 0.05f)
-                mStepSmoothing = 0;
+            const float omega = 1.5f / std::max(tau, 1e-3f);
+            const float x = mStepSmoothing, v = mStepVelocity;
+            const float decay = std::exp(-omega * dt);
+            const float k = v + omega * x;
+            mStepSmoothing = (x + k * dt) * decay;
+            mStepVelocity = (v - omega * k * dt) * decay;
+            if (std::abs(mStepSmoothing) < 0.05f && std::abs(mStepVelocity) < 1.f)
+                mStepSmoothing = mStepVelocity = 0;
             return mStepSmoothing;
         }
-        void clearStepSmoothing() { mStepSmoothing = 0; }
+        void clearStepSmoothing() { mStepSmoothing = mStepVelocity = 0; }
         float getStepSmoothing() const { return mStepSmoothing; }
 
         void updateCollisionObjectPosition();
@@ -197,6 +205,7 @@ namespace MWPhysics
         osg::Vec3f mPositionOffset;
         bool mSkipSimulation = true;
         float mStepSmoothing = 0;
+        float mStepVelocity = 0; // d(offset)/dt of the step-easing spring.
         mutable std::mutex mPositionMutex;
 
         unsigned int mStuckFrames;

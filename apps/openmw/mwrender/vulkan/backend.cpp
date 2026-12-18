@@ -795,6 +795,7 @@ namespace MWRender::Vulkan
                     keepResponsive();
                 return result.get();
             }
+            bool mFsrHalfPrecision = false; // shaderFloat16 + shaderInt16 enabled for FSR.
             std::chrono::steady_clock::time_point mLastPump{};
             std::chrono::steady_clock::time_point mLastCacheSave = std::chrono::steady_clock::now();
             unsigned mPipelinesSinceSave = 0;
@@ -1426,6 +1427,10 @@ namespace MWRender::Vulkan
                 }
             }
 #ifdef OPENMW_VULKAN_FSR
+            // FSR's 16-bit shader variants (much faster ALU on Intel Xe and
+            // others) need shaderFloat16 + shaderInt16 enabled on the device.
+            auto float16 = vkInfo<VkPhysicalDeviceShaderFloat16Int8Features>(
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES);
             {
                 // FSR 3.1 compute shaders: SPIR-V 1.5 (Vulkan 1.2), formatless
                 // storage image access and subgroup basic/ballot/arithmetic/quad/shuffle.
@@ -1447,11 +1452,24 @@ namespace MWRender::Vulkan
                     mFeatures.shaderStorageImageReadWithoutFormat = VK_TRUE;
                     mFeatures.shaderStorageImageWriteWithoutFormat = VK_TRUE;
                     mFeatures.shaderStorageImageExtendedFormats = VK_TRUE;
+                    auto query = vkInfo<VkPhysicalDeviceShaderFloat16Int8Features>(
+                        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES);
+                    auto features = vkInfo<VkPhysicalDeviceFeatures2>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &query);
+                    vkGetPhysicalDeviceFeatures2(mPhysicalDevice, &features);
+                    if (query.shaderFloat16 && supported.shaderInt16)
+                    {
+                        float16.shaderFloat16 = VK_TRUE;
+                        float16.pNext = const_cast<void*>(info.pNext);
+                        info.pNext = &float16;
+                        mFeatures.shaderInt16 = VK_TRUE;
+                        mFsrHalfPrecision = true;
+                    }
                 }
                 mInfo.mUpscaling = mInfo.mFrameGeneration = upscaling;
-                std::fprintf(stderr, "Vulkan FSR 3.1 %s (API %u.%u, subgroup ops 0x%x)\n",
+                std::fprintf(stderr, "Vulkan FSR 3.1 %s (API %u.%u, subgroup ops 0x%x, fp16 %s)\n",
                     upscaling ? "supported" : "unsupported on this device", VK_API_VERSION_MAJOR(mProperties.apiVersion),
-                    VK_API_VERSION_MINOR(mProperties.apiVersion), subgroup.supportedOperations);
+                    VK_API_VERSION_MINOR(mProperties.apiVersion), subgroup.supportedOperations,
+                    mFsrHalfPrecision ? "on" : "off");
             }
 #endif
             info.pEnabledFeatures = &mFeatures;
@@ -3070,6 +3088,7 @@ namespace MWRender::Vulkan
                 if (!u.mInterfaceReady)
                 {
                     FfxVkEnabledFeaturesOMW features{};
+                    features.shaderFloat16AndInt16 = mFsrHalfPrecision;
                     ffxSetEnabledFeaturesVKOMW(&features);
                     const std::size_t maxContexts = FFX_FSR3UPSCALER_CONTEXT_COUNT + FFX_OPTICALFLOW_CONTEXT_COUNT
                         + FFX_FRAMEINTERPOLATION_CONTEXT_COUNT + 1;

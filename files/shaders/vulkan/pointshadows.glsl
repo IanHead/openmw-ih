@@ -66,14 +66,23 @@ float pointLightVisibility(vec3 lightPosition, float radius, vec3 normal)
         ivec2 tileMin = ivec2(face * size, int(i) * size);
         ivec2 tileMax = tileMin + ivec2(size - 1);
         vec2 pixel = vec2(tileMin) + clamp(ndc * 0.5 + 0.5, 0.0, 1.0) * faceSize - 0.5;
-        ivec2 base = ivec2(floor(pixel));
-        vec2 blend = fract(pixel);
         float reference = axial * 0.995 - 0.5;
-        float t00 = pointShadowTap(base, tileMin, tileMax, near, far, reference);
-        float t10 = pointShadowTap(base + ivec2(1, 0), tileMin, tileMax, near, far, reference);
-        float t01 = pointShadowTap(base + ivec2(0, 1), tileMin, tileMax, near, far, reference);
-        float t11 = pointShadowTap(base + ivec2(1, 1), tileMin, tileMax, near, far, reference);
-        float lit = mix(mix(t00, t10, blend.x), mix(t01, t11, blend.x), blend.y);
+        // Filtered PCF: a rotated 12-tap Vogel disc of bilinear comparisons
+        // (one gather each), kept inside this face's tile. Compare in stored
+        // depth: invert pointShadowDistance once instead of per texel.
+        float referenceDepth = (1.0 - near / max(reference, near)) * far / (far - near);
+        float rotation = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))) * 6.283185;
+        vec2 lo = vec2(tileMin) + 0.5, hi = vec2(tileMax) - 0.5;
+        float lit = 0.0;
+        for (int tap = 0; tap < 12; ++tap)
+        {
+            vec2 p = clamp(pixel + vogelDisc(tap, 12, rotation) * 1.75, lo, hi);
+            vec2 blend = fract(p);
+            vec4 depths = textureGather(pointShadowAtlas, (floor(p) + 1.0) * pointShadows.atlas.xy, 0);
+            vec4 visible = step(vec4(referenceDepth), depths);
+            lit += mix(mix(visible.w, visible.z, blend.x), mix(visible.x, visible.y, blend.x), blend.y);
+        }
+        lit /= 12.0;
         return 1.0 - clamp(pointShadows.strength[i >> 2u][i & 3u], 0.0, 1.0) * (1.0 - lit);
     }
     return 1.0;
