@@ -338,6 +338,11 @@ namespace SceneUtil
                 static_cast<osg::UIntArray*>(cache.mLightIndexCounterSSBB[frameId]->getBufferData())->at(0) = 0;
                 static_cast<osg::UIntArray*>(cache.mLightIndexCounterSSBB[frameId]->getBufferData())->dirty();
             }
+
+            // Per-object lists are skipped for this camera: gather (and fade)
+            // its lights here, where the cull state is valid.
+            if (cv->getCurrentCamera() == node->getFrameWideLightingCamera())
+                node->getLightsInViewSpace(cv, viewMatrix, frame);
         }
 
         cv->pushStateSet(stateset);
@@ -658,6 +663,15 @@ namespace SceneUtil
         return it->second.mLights;
     }
 
+    const std::vector<LightManager::LightSourceViewBound>* LightManager::getFrameLightsInViewSpace(
+        osg::Camera* camera) const
+    {
+        const auto it = mLightsInViewSpace.find(osg::observer_ptr<osg::Camera>(camera));
+        if (it == mLightsInViewSpace.end() || !it->second.mValid)
+            return nullptr;
+        return &it->second.mLights;
+    }
+
     osg::ref_ptr<osg::Uniform> LightManager::generateLightBufferUniform()
     {
         osg::ref_ptr<osg::Uniform> uniform = new osg::Uniform(osg::Uniform::FLOAT_MAT4, "LightBuffer", getMaxLights());
@@ -711,6 +725,10 @@ namespace SceneUtil
 
         // This cull callback SHOULD REALLY NOT EXIST when clustered shading is active!
         if (mLightManager->getClusteredLighting())
+            return false;
+
+        // Likewise when a native renderer shades this camera from a frame-wide light list.
+        if (cv->getCurrentCamera() == mLightManager->getFrameWideLightingCamera())
             return false;
 
         if (!(cv->getTraversalMask() & mLightManager->getLightingMask()))

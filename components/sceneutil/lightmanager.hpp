@@ -277,6 +277,15 @@ namespace SceneUtil
 
         void enableClustered(bool enabled);
 
+        /// Native renderers that shade this camera's point lights from one frame-wide list (Vulkan clustered
+        /// lighting) skip its per-object light lists. Its view-space lights are still gathered during its cull,
+        /// see getFrameLightsInViewSpace(). Null restores per-object lists.
+        void setFrameWideLightingCamera(osg::Camera* camera) { mFrameWideLightingCamera = camera; }
+        osg::Camera* getFrameWideLightingCamera() const { return mFrameWideLightingCamera.get(); }
+
+        /// Lights gathered by getLightsInViewSpace() for this camera since the last update(), or null.
+        const std::vector<LightSourceViewBound>* getFrameLightsInViewSpace(osg::Camera* camera) const;
+
         Resource::ResourceSystem* getResourceSystem() { return mResourceSystem; }
 
     private:
@@ -320,6 +329,8 @@ namespace SceneUtil
         std::shared_ptr<PPLightBuffer> mPPLightBuffer;
 
         osg::ref_ptr<LightManagerCullCallback> mCullCallback;
+
+        osg::observer_ptr<osg::Camera> mFrameWideLightingCamera;
     };
 
     class LightManagerCullCallback
