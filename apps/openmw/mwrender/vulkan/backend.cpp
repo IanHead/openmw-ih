@@ -301,6 +301,12 @@ namespace MWRender::Vulkan
             bool mWorldDepthInitialized = false;
             std::shared_ptr<Image> mWaterDepth;
             bool mWaterDepthInitialized = false;
+            // Water snapshots only (createWaterSnapshot): the scene colour copied
+            // with the depth for screen-space reflections. mDescriptor is a
+            // water set binding this depth (0) and the colour or white (1).
+            std::shared_ptr<Image> mWaterColor;
+            VkFormat mWaterColorFormat = VK_FORMAT_UNDEFINED;
+            bool mWaterColorInitialized = false;
             std::optional<std::size_t> mUpload;
             std::uint64_t mLastSubmission = 0;
             explicit Image(VkDevice device)
@@ -581,6 +587,8 @@ namespace MWRender::Vulkan
             bool mGui = false;
             bool mOverwrite = false;
             bool mWater = false;
+            // Some water draw traces screen-space reflections: snapshot colour too.
+            bool mWaterColor = false;
             std::shared_ptr<Image> mWaterDepth{};
             bool mTerrainSnapshot = false;
             // The upscaler reads this pass's depth after it ends.
@@ -776,6 +784,9 @@ namespace MWRender::Vulkan
             void endTiming(Frame& frame, unsigned index);
             void collectTimings(Frame& frame);
             std::shared_ptr<Image> createDepthSnapshot(std::uint32_t width, std::uint32_t height);
+            // Opaque depth (and, unless colorFormat is undefined, colour) seen by water draws.
+            std::shared_ptr<Image> createWaterSnapshot(std::uint32_t width, std::uint32_t height, VkFormat colorFormat);
+            void writeWaterSet(VkDescriptorSet set, const Image& depth, const Image& color);
             void copyDepth(VkCommandBuffer commands, const Image& source, Image& destination, bool& initialized);
             void createPipeline(std::size_t index);
             void warmPipelines(std::size_t target);
@@ -906,6 +917,12 @@ namespace MWRender::Vulkan
             VkQueue mPresentQueue = VK_NULL_HANDLE;
             std::unique_ptr<MemoryAllocator> mAllocator;
             VkDescriptorSetLayout mDescriptorLayout = VK_NULL_HANDLE;
+            // Set 3 of mPipelineLayout: water depth (0) and scene colour (1) snapshots.
+            VkDescriptorSetLayout mWaterLayout = VK_NULL_HANDLE;
+            std::vector<std::shared_ptr<DescriptorPage>> mWaterPools;
+            // White in both bindings, for every draw before the water snapshot.
+            std::shared_ptr<DescriptorPage> mEmptyWaterPage;
+            VkDescriptorSet mEmptyWaterSet = VK_NULL_HANDLE;
             VkPipelineLayout mPipelineLayout = VK_NULL_HANDLE;
             VkPipelineLayout mPbrPipelineLayout = VK_NULL_HANDLE;
             VkDescriptorSetLayout mPbrLayout = VK_NULL_HANDLE;
@@ -1049,6 +1066,8 @@ namespace MWRender::Vulkan
                     page->mShuttingDown = true;
                 for (const auto& page : mPbrPools)
                     page->mShuttingDown = true;
+                for (const auto& page : mWaterPools)
+                    page->mShuttingDown = true;
                 if (mBindless)
                     mBindless->mShuttingDown = true;
                 for (auto& frame : mFrames)
@@ -1105,6 +1124,9 @@ namespace MWRender::Vulkan
                 mDescriptorPools.clear();
                 mPbrDescriptors.clear();
                 mPbrPools.clear();
+                mEmptyWaterSet = VK_NULL_HANDLE;
+                mEmptyWaterPage.reset();
+                mWaterPools.clear();
                 mSamplers.clear();
                 for (const auto shader : mShaderModules)
                     vkDestroyShaderModule(mDevice, shader, nullptr);
@@ -1115,6 +1137,7 @@ namespace MWRender::Vulkan
                 vkDestroyPipelineLayout(mDevice, mPbrPipelineLayout, nullptr);
                 vkDestroyDescriptorSetLayout(mDevice, mPbrLayout, nullptr);
                 vkDestroyDescriptorSetLayout(mDevice, mDescriptorLayout, nullptr);
+                vkDestroyDescriptorSetLayout(mDevice, mWaterLayout, nullptr);
                 vkDestroyDescriptorPool(mDevice, mDataPool, nullptr);
                 vkDestroyDescriptorSetLayout(mDevice, mDataLayout, nullptr);
                 if (mBindless)
@@ -1189,6 +1212,11 @@ namespace MWRender::Vulkan
                 const auto& image = *mTextures.get(mWhiteTexture);
                 mBindless->mFallback = { image.mSampler, image.mView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
                 mBindless->write(0, mBindless->mFallback);
+            }
+            {
+                const auto& white = *mTextures.get(mWhiteTexture);
+                std::tie(mEmptyWaterPage, mEmptyWaterSet) = allocateMaterialSet(mWaterLayout, 2, mWaterPools);
+                writeWaterSet(mEmptyWaterSet, white, white);
             }
             std::array<Render::Vertex, 3> vertices{};
             vertices[0].mPosition = { -1, -1, 0 };
@@ -1591,6 +1619,14 @@ namespace MWRender::Vulkan
             descriptor.pBindings = &binding;
             check(vkCreateDescriptorSetLayout(mDevice, &descriptor, nullptr, &mDescriptorLayout),
                 "Create texture layout");
+            {
+                std::array<VkDescriptorSetLayoutBinding, 2> water{ binding, binding };
+                water[1].binding = 1;
+                descriptor.bindingCount = static_cast<std::uint32_t>(water.size());
+                descriptor.pBindings = water.data();
+                check(vkCreateDescriptorSetLayout(mDevice, &descriptor, nullptr, &mWaterLayout),
+                    "Create water snapshot layout");
+            }
             auto layout = vkInfo<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
             // 0-1 instance/light buffers, 2 cascade UBO, 3-10 cascade maps,
             // 11 point-shadow atlas, 12 point-shadow UBO, 13-14 terrain snapshot.
@@ -1618,12 +1654,12 @@ namespace MWRender::Vulkan
             pool.poolSizeCount = dataSizes.size();
             pool.pPoolSizes = dataSizes.data();
             check(vkCreateDescriptorPool(mDevice, &pool, nullptr, &mDataPool), "Create frame data descriptor pool");
-            std::array materialLayouts{ mDescriptorLayout, mDescriptorLayout, mDataLayout, mDescriptorLayout };
+            std::array materialLayouts{ mDescriptorLayout, mDescriptorLayout, mDataLayout, mWaterLayout };
             if (mBindless)
             {
                 // Set 0 becomes the global texture array (bound once per pass).
                 // Set 1 keeps its layout but bindless shaders never read it; set 3
-                // carries only the water depth snapshot, also for PBR pipelines.
+                // carries only the water snapshots, also for PBR pipelines.
                 VkDescriptorSetLayoutBinding array{};
                 array.binding = 0;
                 array.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -2509,6 +2545,47 @@ namespace MWRender::Vulkan
             sampling.mUseMipmaps = false;
             depth->mSampler = sampler(sampling);
             allocateDescriptor(*depth);
+            return depth;
+        }
+
+        void VulkanBackend::writeWaterSet(VkDescriptorSet set, const Image& depth, const Image& color)
+        {
+            const std::array images{
+                VkDescriptorImageInfo{ depth.mSampler, depth.mView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+                VkDescriptorImageInfo{ color.mSampler, color.mView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+            };
+            auto write = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+            write.dstSet = set;
+            write.dstBinding = 0;
+            write.descriptorCount = static_cast<std::uint32_t>(images.size());
+            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            write.pImageInfo = images.data();
+            vkUpdateDescriptorSets(mDevice, 1, &write, 0, nullptr);
+        }
+
+        std::shared_ptr<Image> VulkanBackend::createWaterSnapshot(
+            std::uint32_t width, std::uint32_t height, VkFormat colorFormat)
+        {
+            Render::SamplerState sampling;
+            sampling.mWrapS = sampling.mWrapT = Render::TextureWrap::Clamp;
+            sampling.mMinFilter = sampling.mMagFilter = Render::TextureFilter::Nearest;
+            sampling.mUseMipmaps = false;
+            auto depth = createImage(width, height, mDepthFormat,
+                VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+            depth->mSampler = sampler(sampling);
+            if (colorFormat != VK_FORMAT_UNDEFINED)
+            {
+                // Same format as the pass's colour attachment, for vkCmdCopyImage.
+                depth->mWaterColor = createImage(width, height, colorFormat,
+                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+                depth->mWaterColor->mSampler = sampler(sampling);
+                depth->mWaterColorFormat = colorFormat;
+            }
+            // The shader treats a 1x1 colour binding as "no colour snapshot".
+            auto [page, set] = allocateMaterialSet(mWaterLayout, 2, mWaterPools);
+            depth->mPool = std::move(page);
+            depth->mDescriptor = set;
+            writeWaterSet(set, *depth, depth->mWaterColor ? *depth->mWaterColor : *mTextures.get(mWhiteTexture));
             return depth;
         }
 
@@ -5016,6 +5093,7 @@ namespace MWRender::Vulkan
                 {
                     mFrameDraws.push_back(&draw);
                     mPreparedPasses.back().mWater |= draw.mWater;
+                    mPreparedPasses.back().mWaterColor |= draw.mWater && draw.mScreenSpaceReflection;
                 }
             }
             if (passes.empty()
@@ -5166,9 +5244,17 @@ namespace MWRender::Vulkan
                     auto& snapshot = pass.mTarget ? pass.mTarget->mWaterDepth : frame.mWaterDepth;
                     const auto w = pass.mTarget ? pass.mTarget->mWidth : mExtent.width;
                     const auto h = pass.mTarget ? pass.mTarget->mHeight : mExtent.height;
-                    if (!snapshot || snapshot->mWidth != w || snapshot->mHeight != h)
+                    // Screen-space reflections also need the scene colour. The
+                    // window can only be copied when the swapchain allows it;
+                    // otherwise the shader sees white (1x1) and skips tracing.
+                    pass.mWaterColor = pass.mWaterColor && (pass.mTarget || mCaptureSupported);
+                    const VkFormat colorFormat = !pass.mWaterColor ? VK_FORMAT_UNDEFINED
+                        : pass.mTarget ? TargetVkFormats[static_cast<std::size_t>(pass.mTarget->mTargetFormat)]
+                                       : mColorFormat;
+                    if (!snapshot || snapshot->mWidth != w || snapshot->mHeight != h
+                        || (pass.mWaterColor && snapshot->mWaterColorFormat != colorFormat))
                     {
-                        snapshot = createDepthSnapshot(w, h);
+                        snapshot = createWaterSnapshot(w, h, colorFormat);
                         (pass.mTarget ? pass.mTarget->mWaterDepthInitialized : frame.mWaterDepthInitialized) = false;
                     }
                     pass.mWaterDepth = snapshot;
@@ -5497,7 +5583,9 @@ namespace MWRender::Vulkan
                         draw.mDistortion ? draw.mDistortionStrength : draw.mOpacity,
                         draw.mDistortion        ? 3.f
                             : draw.mSky         ? (draw.mSkyPass >= 0 ? 4.f + draw.mSkyPass : 11.f)
-                            : draw.mWater       ? (draw.mReflection ? 2.25f : 2.f)
+                            // Water: +.25 planar reflection, +.5 screen-space reflection.
+                            : draw.mWater ? 2.f + (draw.mReflection ? .25f : 0.f)
+                                + (draw.mScreenSpaceReflection ? .5f : 0.f)
                             : draw.mMaskTexture ? 1.f
                                                 : 0.f },
                     { draw.mUVTransform[0], draw.mUVTransform[1], draw.mUVTransform[2], draw.mRoughness },
@@ -5740,7 +5828,7 @@ namespace MWRender::Vulkan
                     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof(Render::SceneEnvironment),
                     &view.mEnvironment);
                 std::optional<std::array<float, 2>> boundDepthBias;
-                const auto emptyDepth = mTextures.get(mWhiteTexture)->mDescriptor;
+                const auto emptyDepth = mEmptyWaterSet;
                 VkDescriptorSet boundExtra = VK_NULL_HANDLE;
                 if (!mPrepared.empty())
                 {
@@ -5839,6 +5927,19 @@ namespace MWRender::Vulkan
                         auto& initialized
                             = view.mTarget ? view.mTarget->mWaterDepthInitialized : frame.mWaterDepthInitialized;
                         copyDepth(frame.mCommands, *source, *view.mWaterDepth, initialized);
+                        if (view.mWaterColor && view.mWaterDepth->mWaterColor)
+                        {
+                            // Scene colour before water, traced by screen-space reflections.
+                            if (view.mTarget)
+                                copyColor(frame.mCommands, view.mTarget->mImage,
+                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, *view.mWaterDepth->mWaterColor,
+                                    view.mWaterDepth->mWaterColorInitialized);
+                            else
+                                copyColor(frame.mCommands, mSwapchainImages[imageIndex],
+                                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                    *view.mWaterDepth->mWaterColor, view.mWaterDepth->mWaterColorInitialized);
+                        }
                         // LOAD both color and depth. Clearing depth here would
                         // let later transparent draws show through the terrain.
                         resume(view.mTarget ? mTargetPasses[targetSlot].mResume : mMainResumePass);

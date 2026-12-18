@@ -428,6 +428,9 @@ namespace Render
         // it fades continuously to clear at the shoreline and opaque at depth.
         float mOpacity = 1;
         bool mReflection = false;
+        // Water traces reflected rays through the pass's opaque colour/depth
+        // snapshot first; misses use mMaskTexture when mReflection, else fog.
+        bool mScreenSpaceReflection = false;
         std::array<float, 4> mClipPlane{};
         bool mClip = false;
         std::array<float, 4> mFogColor{};
@@ -788,7 +791,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 28;
+    inline constexpr std::uint32_t BackendAbi = 29;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }
