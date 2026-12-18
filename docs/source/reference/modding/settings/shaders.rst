@@ -60,6 +60,21 @@ Shaders Settings
    the sun.
 
 .. omw-setting::
+   :title: gpu skinning
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan only. Skin animated meshes (NPCs, creatures, first-person arms) in a
+   compute pass once per frame instead of on the CPU. The main view, sun and
+   point-light shadow maps and water reflections all draw the same skinned
+   vertices. Only bone matrices are uploaded each frame; bind-pose vertices
+   and weights are uploaded once per mesh. Culling bounds still come from the
+   bone bounding spheres, and ray casts against a skinned mesh skin it on the
+   CPU on demand. Meshes the GPU path cannot handle keep CPU skinning. The
+   OpenGL renderer ignores this setting. Applies immediately.
+
+.. omw-setting::
    :title: native hemisphere lighting strength
    :type: float
    :range: 0.0 to 1.0
