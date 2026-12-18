@@ -17,9 +17,12 @@ fi
 
 "${ROOT}/enhanced/scripts/check-static-allocator.sh" "${BUILD_DIR}" "${APPDIR}"
 
+# Current linuxdeploy-plugin-qt symlinks Qt translations into usr/translations
+# but does not create the directory itself.
 mkdir -p \
     "${APPDIR}/usr/share/applications" \
     "${APPDIR}/usr/share/icons/hicolor/256x256/apps" \
+    "${APPDIR}/usr/translations" \
     "${DIST_DIR}"
 
 cp "${ROOT}/enhanced/appimage/openmw-enhanced.desktop" \
@@ -143,10 +146,16 @@ for binary in "${OSG_PLUGIN_DEST}"/osgdb_*.so "${APPDIR}"/usr/lib/libosg*.so."${
 done
 
 export APPIMAGE_EXTRACT_AND_RUN=1
+# linuxdeploy's bundled binutils strip cannot parse current Arch libraries
+# (.relr.dyn sections); the failed strips abort the Qt plugin's deferred
+# operations. Release binaries are already optimized, so skip stripping.
+export NO_STRIP=1
 # Publish only after the staged layout passes its checks. Keep an existing
 # working AppImage intact if deployment or validation fails.
 export OUTPUT="${DIST_DIR}/.OpenMW-Enhanced-x86_64.AppImage.pending"
 
+# The Vulkan loader must come from the host, like libGL: it discovers the
+# installed drivers and layers, and a bundled older loader can lag new drivers.
 renderer_dependency_args=()
 if [[ -f "${APPDIR}/usr/bin/openmw-renderer-vulkan.so" ]]; then
     renderer_dependency_args+=(--deploy-deps-only "${APPDIR}/usr/bin/openmw-renderer-vulkan.so")
@@ -166,6 +175,7 @@ fi
     "${osg_dependency_args[@]}" \
     "${renderer_dependency_args[@]}" \
     --deploy-deps-only "${OSG_PLUGIN_DEST}" \
+    --exclude-library 'libvulkan.so*' \
     --plugin qt \
     --output appimage
 

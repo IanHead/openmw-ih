@@ -21,6 +21,10 @@ namespace Settings
         SettingValue<bool> mForcePerPixelLighting{ mIndex, "Shaders", "force per pixel lighting" };
         SettingValue<bool> mClampLighting{ mIndex, "Shaders", "clamp lighting" };
         SettingValue<bool> mNativePbr{ mIndex, "Shaders", "native pbr" };
+        // Vulkan PBR shading model: wareya's OpenMW-PBR lighting or the earlier native GGX model.
+        SettingValue<std::string> mPbrLightingModel{ mIndex, "Shaders", "pbr lighting model",
+            makeEnumSanitizerString({ "wareya", "native" }) };
+        SettingValue<bool> mPbrParallaxOcclusion{ mIndex, "Shaders", "pbr parallax occlusion" };
         SettingValue<float> mNativeHemisphereLightingStrength{ mIndex, "Shaders", "native hemisphere lighting strength",
             makeClampSanitizerFloat(0, 1) };
         SettingValue<bool> mParticlePointLighting{ mIndex, "Shaders", "particle point lighting" };

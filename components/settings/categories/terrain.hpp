@@ -38,6 +38,10 @@ namespace Settings
         SettingValue<float> mObjectPagingMinSizeCostMultiplier{ mIndex, "Terrain",
             "object paging min size cost multiplier", makeMaxStrictSanitizerFloat(0) };
         SettingValue<bool> mWaterCulling{ mIndex, "Terrain", "water culling" };
+        // Vulkan: fade static objects into the terrain surface where they intersect it.
+        SettingValue<bool> mTerrainBlending{ mIndex, "Terrain", "terrain blending" };
+        SettingValue<float> mTerrainBlendingDistance{ mIndex, "Terrain", "terrain blending distance",
+            makeClampSanitizerFloat(1, 512) };
     };
 }
 

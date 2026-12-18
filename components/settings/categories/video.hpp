@@ -21,6 +21,12 @@ namespace Settings
         using WithIndex::WithIndex;
 
         SettingValue<std::string> mRenderer{ mIndex, "Video", "renderer" };
+        // Vulkan: AMD FSR 3.1 temporal upscaling and frame generation.
+        SettingValue<bool> mFsrUpscaling{ mIndex, "Video", "fsr upscaling" };
+        SettingValue<std::string> mFsrQuality{ mIndex, "Video", "fsr quality",
+            makeEnumSanitizerString({ "native aa", "quality", "balanced", "performance", "ultra performance" }) };
+        SettingValue<float> mFsrSharpness{ mIndex, "Video", "fsr sharpness", makeClampSanitizerFloat(0, 1) };
+        SettingValue<bool> mFsrFrameGeneration{ mIndex, "Video", "fsr frame generation" };
 
         SettingValue<int> mResolutionX{ mIndex, "Video", "resolution x", makeMaxSanitizerInt(1) };
         SettingValue<int> mResolutionY{ mIndex, "Video", "resolution y", makeMaxSanitizerInt(1) };

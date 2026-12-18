@@ -7,6 +7,11 @@
 #include <osg/GraphicsContext>
 #include <osg/ValueObject>
 
+#ifdef _WIN32
+// Windows' <GL/gl.h> only declares OpenGL 1.1; newer enums come from glext.h.
+#include <GL/glext.h>
+#endif
+
 #ifndef GL_FRAMEBUFFER_RENDERABLE
 #define GL_FRAMEBUFFER_RENDERABLE 0x8289
 #endif

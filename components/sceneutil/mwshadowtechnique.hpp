@@ -240,8 +240,6 @@ namespace SceneUtil {
             std::array<Uniforms, 2>     _uniforms;
 
             unsigned int _numValidShadows;
-            unsigned int _framesSinceLastShadowCull = 0;
-            double _lastShadowCullReferenceTime = 0.0;
         };
 
         virtual ViewDependentData* createViewDependentData(osgUtil::CullVisitor* cv);
@@ -278,9 +276,8 @@ namespace SceneUtil {
 
         void setWorldMask(unsigned int worldMask) { _worldMask = worldMask; }
 
-        void setShadowUpdateInterval(unsigned int interval) { _shadowUpdateInterval = interval; }
-
-        void setFrustumExpansion(double base, double perSkip) { _frustumExpansionBase = base; _frustumExpansionPerSkip = perSkip; }
+        /// Limit how far beyond the view frustum casters are gathered toward the sun. 0 = unlimited.
+        void setCasterExtrusionLimit(double limit) { _casterExtrusionLimit = limit; }
 
         osg::ref_ptr<osg::StateSet> getOrCreateShadowsBinStateSet();
 
@@ -320,10 +317,7 @@ namespace SceneUtil {
 
         unsigned int                            _worldMask = ~0u;
 
-        unsigned int                            _shadowUpdateInterval = 1;
-
-        double                                  _frustumExpansionBase = 0.0;
-        double                                  _frustumExpansionPerSkip = 0.0;
+        double                                  _casterExtrusionLimit = 0.0;
 
         class DebugHUD final : public osg::Referenced
         {

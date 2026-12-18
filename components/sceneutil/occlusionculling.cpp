@@ -2,8 +2,14 @@
 
 #include <MaskedOcclusionCulling.h>
 
+#include <components/debug/debuglog.hpp>
+
+#include <osg/io_utils>
+
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <iterator>
 #include <limits>
 
@@ -98,7 +104,73 @@ namespace SceneUtil
         mTerrainPagedTests = 0;
         mTerrainPagedOccluded = 0;
         mStaticRasterBudgetBaselineMs = 0.0;
+        if (mGpuMode)
+        {
+            // Depth comes from a frame or two ago. Grow the test margin by how
+            // far the camera moved since, so freshly revealed objects survive.
+            mGpuDepth = GpuOcclusionFeed::latest();
+            mGpuMargin = mGpuDepth ? (mViewInverse.getTrans() - mGpuDepth->mEye).length() + 16.0 : 0.0;
+        }
         mFrameActive = true;
+    }
+
+    bool OcclusionCuller::testVisibleGpu(const osg::BoundingBox& worldBB) const
+    {
+        const auto* depth = mGpuDepth.get();
+        if (!mFrameActive || !depth || !worldBB.valid() || !depth->mWidth || !depth->mHeight)
+            return true;
+        const osg::Timer_t start = osg::Timer::instance()->tick();
+        float minX = 1, minY = 1, maxX = -1, maxY = -1;
+        double nearest = std::numeric_limits<double>::max();
+        for (unsigned int i = 0; i < 8; ++i)
+        {
+            const osg::Vec4d clip = osg::Vec4d(osg::Vec3d(worldBB.corner(i)), 1.0) * depth->mViewProjection;
+            const double w = clip.w();
+            if (!std::isfinite(w) || w <= mNearClip)
+                return true; // Near-plane crossings stay visible.
+            const double x = clip.x() / w, y = clip.y() / w;
+            // Anything off-screen in the depth's view may be visible now.
+            if (!(x >= -1 && x <= 1 && y >= -1 && y <= 1))
+                return true;
+            minX = std::min(minX, static_cast<float>(x));
+            maxX = std::max(maxX, static_cast<float>(x));
+            minY = std::min(minY, static_cast<float>(y));
+            maxY = std::max(maxY, static_cast<float>(y));
+            nearest = std::min(nearest, w);
+        }
+        ++mTestCalls;
+        // One tile of padding on every side, never testing fewer pixels.
+        const auto tile = [](float ndc, unsigned size) {
+            return static_cast<int>(std::floor((ndc * 0.5f + 0.5f) * static_cast<float>(size)));
+        };
+        const int x0 = std::max(0, tile(minX, depth->mWidth) - 1);
+        const int x1 = std::min(static_cast<int>(depth->mWidth) - 1, tile(maxX, depth->mWidth) + 1);
+        const int y0 = std::max(0, tile(minY, depth->mHeight) - 1);
+        const int y1 = std::min(static_cast<int>(depth->mHeight) - 1, tile(maxY, depth->mHeight) + 1);
+        if ((x1 - x0 + 1) * (y1 - y0 + 1) > 16384)
+            return true; // Very large on screen: almost never hidden, keep it cheap.
+        float farthest = 0;
+        for (int y = y0; y <= y1 && std::isfinite(farthest); ++y)
+        {
+            const float* row = depth->mFarthest.data() + static_cast<std::size_t>(y) * depth->mWidth;
+            for (int x = x0; x <= x1; ++x)
+                farthest = std::max(farthest, row[x]);
+        }
+        mTestMs += osg::Timer::instance()->delta_m(start, osg::Timer::instance()->tick());
+        const bool visible = !(nearest > static_cast<double>(farthest) * 1.02 + mGpuMargin);
+        // Diagnostics: OPENMW_OCCLUSION_TRACE=1 logs the first culls of every
+        // 2000 tests with the numbers behind them.
+        static const bool trace = std::getenv("OPENMW_OCCLUSION_TRACE") != nullptr;
+        if (trace && !visible)
+        {
+            static std::atomic<unsigned> tests{ 0 };
+            if (tests.fetch_add(1, std::memory_order_relaxed) % 2000 < 6)
+                Log(Debug::Info) << "GPU occlusion cull: nearest " << nearest << ", farthest tile " << farthest
+                                 << ", margin " << mGpuMargin << ", tiles x " << x0 << "-" << x1 << " y " << y0
+                                 << "-" << y1 << " of " << depth->mWidth << "x" << depth->mHeight << ", bounds "
+                                 << worldBB.center() << " r " << worldBB.radius();
+        }
+        return visible;
     }
 
     void OcclusionCuller::clearDepth()
@@ -134,7 +206,7 @@ namespace SceneUtil
     void OcclusionCuller::rasterizeTerrainOccluder(
         const std::vector<osg::Vec3f>& worldPositions, const std::vector<unsigned int>& indices, bool fullBuffer)
     {
-        if (!mFrameActive || worldPositions.empty() || indices.empty())
+        if (mGpuMode || !mFrameActive || worldPositions.empty() || indices.empty())
             return;
         if (!mMOCTerrainOnly)
         {
@@ -186,7 +258,7 @@ namespace SceneUtil
     void OcclusionCuller::rasterizeOccluder(const std::vector<osg::Vec3f>& worldPositions,
         const std::vector<unsigned int>& indices, const osg::Matrixf* modelToWorld, bool backfaceCull)
     {
-        if (!mFrameActive || worldPositions.empty() || indices.empty())
+        if (mGpuMode || !mFrameActive || worldPositions.empty() || indices.empty())
             return;
 
         const int numTris = static_cast<int>(indices.size()) / 3;
@@ -317,17 +389,27 @@ namespace SceneUtil
 
     bool OcclusionCuller::testVisibleAABBTerrainOnly(const osg::BoundingBox& worldBB) const
     {
+        if (mGpuMode)
+            return testVisibleGpu(worldBB);
         ProjectedBounds projected;
         return !projectBounds(worldBB, projected) || testVisibleAABBTerrainOnly(projected);
     }
 
     bool OcclusionCuller::testVisibleAABBTerrainOnly(const ProjectedBounds& projected) const
     {
-        return !mFrameActive || testVisibleAABBImpl(mMOCTerrainOnly, projected);
+        return !mFrameActive || mGpuMode || testVisibleAABBImpl(mMOCTerrainOnly, projected);
     }
 
     bool OcclusionCuller::testVisibleAABB(const osg::BoundingBox& worldBB) const
     {
+        if (mGpuMode)
+        {
+            ++mNumTested;
+            const bool visible = testVisibleGpu(worldBB);
+            if (!visible)
+                ++mNumOccluded;
+            return visible;
+        }
         ProjectedBounds projected;
         if (!projectBounds(worldBB, projected))
             return true;

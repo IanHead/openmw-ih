@@ -3,6 +3,8 @@
 #include "../postprocessor.hpp"
 #include "../renderbin.hpp"
 #include "../vismask.hpp"
+#include "../../mwbase/environment.hpp"
+#include "../../mwbase/world.hpp"
 #include "effects.hpp"
 #include "statsoverlay.hpp"
 
@@ -30,6 +32,9 @@
 #include <components/renderassets/particles.hpp>
 #include <components/renderassets/pbrmaterial.hpp>
 #include <components/sceneutil/depth.hpp>
+#include <components/sceneutil/enhancedsettings.hpp>
+#include <components/sceneutil/occlusionculling.hpp>
+#include <components/sceneutil/lightmanager.hpp>
 #include <components/sceneutil/material.hpp>
 #include <components/sceneutil/parallelwork.hpp>
 #include <components/sceneutil/texturetype.hpp>
@@ -41,6 +46,7 @@
 #include <MyGUI_VertexData.h>
 
 #include <osg/BlendFunc>
+#include <osg/Camera>
 #include <osg/ClipPlane>
 #include <osg/ColorMask>
 #include <osg/CullFace>
@@ -50,7 +56,11 @@
 #include <osg/Material>
 #include <osg/TexMat>
 #include <osg/Texture2D>
+#include <osg/Polytope>
+#include <osg/Viewport>
+#include <osg/io_utils>
 #include <osg/observer_ptr>
+#include <osgUtil/CullVisitor>
 #include <osgUtil/RenderLeaf>
 #include <osgUtil/RenderStage>
 #include <osgUtil/SceneView>
@@ -63,10 +73,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <tuple>
 #include <unordered_map>
@@ -1238,7 +1252,15 @@ namespace MWRender
             if (const auto* uniform = state.getUniform("shadowFadeStart"))
                 uniform->get(result.mFadeStart);
             result.mNormalOffset = Settings::shadows().mNormalOffsetDistance;
-            result.mSoft = Settings::shadows().mSoftShadows;
+            // Cloud cover scatters sunlight: widen the penumbra and lower the
+            // contrast smoothly with the current weather blend.
+            result.mSoft = Settings::shadows().mSoftShadows || mWeatherShadowDiffusion > 0.05f;
+            // PCSS by default; "hard" still softens under cloud or with the
+            // classic soft-shadows switch, as before.
+            const std::string& filtering = Settings::shadows().mShadowFiltering.get();
+            result.mFilter = filtering == "pcss" ? 2u : filtering == "pcf" || result.mSoft ? 1u : 0u;
+            result.mPenumbra = 1 + 4 * mWeatherShadowDiffusion;
+            result.mStrength = 1 - 0.65f * mWeatherShadowDiffusion;
             static constexpr std::array<std::array<std::string_view, 3>, 8> bindings{ {
                 { "shadowSpaceMatrix0", "shadowTexture0", "validRegionMatrix0" },
                 { "shadowSpaceMatrix1", "shadowTexture1", "validRegionMatrix1" },
@@ -1430,6 +1452,8 @@ namespace MWRender
                 std::array<std::optional<unsigned>, 4> mUnits{};
                 const RenderAssets::PbrMaterial* mAuthored = nullptr;
                 bool mTerrainSpecularAlpha = false;
+                // Normal map alpha holds height (normalHeightMap / _nh pattern).
+                bool mParallax = false;
 
                 bool hasInputs() const
                 {
@@ -1475,7 +1499,19 @@ namespace MWRender
             };
             read("normalMap", 0);
             if (!prepared.mMaps[0])
+            {
                 read("normalHeightMap", 0);
+                prepared.mParallax = prepared.mMaps[0] != nullptr;
+            }
+            else if (const auto* image = prepared.mMaps[0]->getImage())
+            {
+                // Terrain layers bind height maps under the ordinary semantic.
+                const std::string& pattern = Settings::shaders().mNormalHeightMapPattern.get();
+                const std::string& name = image->getFileName();
+                const auto dot = name.rfind('.');
+                prepared.mParallax = !pattern.empty() && dot != std::string::npos && dot >= pattern.size()
+                    && name.compare(dot - pattern.size(), pattern.size(), pattern) == 0;
+            }
             read("specularMap", 1);
             read("emissiveMap", 3);
             if (const auto* specular = resolved.getUniform(NativeUniform::TerrainSpecularAlpha))
@@ -1539,6 +1575,8 @@ namespace MWRender
                 {
                     const auto format = map->getImage()->getPixelFormat();
                     draw.mNormalXY = format == GL_RG || format == GL_RG8 || format == GL_COMPRESSED_RG_RGTC2;
+                    // Two-channel normal maps carry no height channel.
+                    draw.mParallax = inputs.mParallax && !draw.mNormalXY;
                 }
             }
         }
@@ -1622,18 +1660,22 @@ namespace MWRender
             }
         };
 
-        using ProjectionKey = std::tuple<const osg::Matrixd*, const osg::Uniform*, bool>;
+        // Source projection, effective projection uniform, shadow casting, FSR jitter.
+        using ProjectionKey = std::tuple<const osg::Matrixd*, const osg::Uniform*, bool, bool>;
         struct ProjectionHash
         {
             std::size_t operator()(const ProjectionKey& key) const
             {
                 return (reinterpret_cast<std::uintptr_t>(std::get<0>(key)) >> 4)
-                    ^ reinterpret_cast<std::uintptr_t>(std::get<1>(key)) ^ static_cast<std::size_t>(std::get<2>(key));
+                    ^ reinterpret_cast<std::uintptr_t>(std::get<1>(key)) ^ static_cast<std::size_t>(std::get<2>(key))
+                    ^ (static_cast<std::size_t>(std::get<3>(key)) << 1);
             }
         };
         struct Projection
         {
             osg::Matrixd mMatrix;
+            // mMatrix followed by the frame's subpixel jitter (identity if none).
+            osg::Matrixd mJittered;
             std::array<float, 4> mDepth;
         };
         using TransformKey = std::pair<const osg::Matrixd*, ProjectionKey>;
@@ -1649,6 +1691,7 @@ namespace MWRender
         struct Transform
         {
             osg::Matrixd mProjection;
+            osg::Matrixd mJitteredProjection;
             Render::Matrix mClip{}, mView{}, mNormal = Render::IdentityMatrix;
             std::array<float, 4> mDepthProjection{};
             bool mInvertible = false;
@@ -1656,7 +1699,7 @@ namespace MWRender
         const Transform& transform(const osgUtil::RenderLeaf& leaf, const RenderAssets::OsgStateView& state)
         {
             const ProjectionKey projectionKey{ leaf._projection.get(),
-                state.getUniform(NativeUniform::ProjectionMatrix), mShadowCasting };
+                state.getUniform(NativeUniform::ProjectionMatrix), mShadowCasting, mJitterActive };
             auto [entry, inserted] = mTransforms.getOrCreate({ leaf._modelview.get(), projectionKey });
             if (inserted)
             {
@@ -1676,10 +1719,19 @@ namespace MWRender
                         projection.mMatrix = RenderAssets::clipProjection(
                             state, *leaf._projection, SceneUtil::AutoDepth::isReversed(), true);
                     projection.mDepth = RenderAssets::depthCoefficients(projection.mMatrix, true);
+                    // Clip-space translation by the jitter (row vectors: x += dx * w).
+                    osg::Matrixd jitter;
+                    if (mJitterActive)
+                    {
+                        jitter(3, 0) = mJitterClip[0];
+                        jitter(3, 1) = mJitterClip[1];
+                    }
+                    projection.mJittered = projection.mMatrix * jitter;
                 }
                 entry.mProjection = projection.mMatrix;
+                entry.mJitteredProjection = projection.mJittered;
                 entry.mDepthProjection = projection.mDepth;
-                entry.mClip = matrix(*leaf._modelview * entry.mProjection);
+                entry.mClip = matrix(*leaf._modelview * projection.mJittered);
                 entry.mView = matrix(*leaf._modelview);
                 entry.mNormal = Render::IdentityMatrix;
                 osg::Matrixd inverse;
@@ -1938,7 +1990,39 @@ namespace MWRender
             State* mState;
             GpuMesh* mMesh;
             bool mSky, mProjection, mDistortion = false;
+            // Static surface eligible for terrain blending in the main view.
+            bool mTerrainBlend = false;
         };
+
+        // Statics (rocks, flora, architecture, paged chunks) blend into terrain;
+        // actors, loose items and effects do not. Masks sit on object roots.
+        bool isStaticSurface(const osg::Drawable& drawable)
+        {
+            auto [entry, inserted] = mStaticSurfaces.try_emplace(&drawable, false);
+            if (!inserted)
+                return entry->second;
+            if (mStaticSurfaces.size() > 65536)
+            {
+                mStaticSurfaces.clear();
+                entry = mStaticSurfaces.emplace(&drawable, false).first;
+            }
+            constexpr unsigned excluded = Mask_Actor | Mask_Player | Mask_FirstPerson | Mask_Object | Mask_Effect
+                | Mask_Groundcover | Mask_ParticleSystem | Mask_Sky | Mask_Water | Mask_SimpleWater | Mask_Terrain;
+            const osg::Node* node = &drawable;
+            for (unsigned depth = 0; node && depth < 64; ++depth)
+            {
+                const auto mask = node->getNodeMask();
+                if (mask != ~0u && (mask & excluded))
+                    break;
+                if (mask != ~0u && (mask & Mask_Static))
+                {
+                    entry->second = true;
+                    break;
+                }
+                node = node->getNumParents() ? node->getParent(0) : nullptr;
+            }
+            return entry->second;
+        }
 
         void leaf(const LeafRequest& request, std::vector<Render::Draw>& draws)
         {
@@ -1993,7 +2077,7 @@ namespace MWRender
                     // The native effect API uses reverse, zero-to-one depth.
                     *mProjectionOutput = projection;
                 }
-                draw.mClipFromModel = particleSystem ? matrix(projection) : transforms.mClip;
+                draw.mClipFromModel = particleSystem ? matrix(transforms.mJitteredProjection) : transforms.mClip;
                 draw.mViewFromModel = particleSystem ? Render::IdentityMatrix : transforms.mView;
                 draw.mNormalFromModel = transforms.mNormal;
                 draw.mDepthProjection = transforms.mDepthProjection;
@@ -2029,9 +2113,18 @@ namespace MWRender
                                     if (i == 0)
                                         draw.mNormalXY = draw.mPbrBakedTerrain = true;
                                 }
-                    draw.mPbr = draw.mTerrainSpecularAlpha || draw.mRoughness >= 0 || draw.mMetalness > 0
+                    // wareya's model shades every lit surface per pixel, with
+                    // roughness/AO estimated from albedo when no maps exist.
+                    draw.mPbr = mWareyaPbr || draw.mTerrainSpecularAlpha || draw.mRoughness >= 0
+                        || draw.mMetalness > 0
                         || std::any_of(draw.mPbrMaps.begin(), draw.mPbrMaps.end(),
                             [](auto map) { return static_cast<bool>(map); });
+                }
+                if (request.mTerrainBlend && mPbrEnabled && !mShadowCasting && !water && draw.mLighting
+                    && draw.mBlend == Render::BlendMode::Opaque && draw.mDepthWrite)
+                {
+                    draw.mTerrainBlend = true;
+                    draw.mPbr = true;
                 }
                 if (particleSystem)
                 {
@@ -2163,6 +2256,44 @@ namespace MWRender
             }
             GpuMesh* mesh = nullptr;
             const auto* terrain = dynamic_cast<const Terrain::TerrainDrawable*>(geometry);
+            if (mShadowCasting && !mPointShadowCapture && geometry && !terrain && mSmallCasterPixels > 0
+                && leaf._projection)
+            {
+                // Sun cascades: skip casters covering only a texel or two of
+                // their map. The leaf holds the final (perspective-warped)
+                // projection, so the estimate matches what would rasterize.
+                const auto& bound = geometry->getBound();
+                if (bound.valid())
+                {
+                    const auto& m = *leaf._modelview;
+                    const auto& p = *leaf._projection;
+                    const double scale = std::sqrt(m(0, 0) * m(0, 0) + m(0, 1) * m(0, 1) + m(0, 2) * m(0, 2));
+                    const osg::Vec4d clip = osg::Vec4d(osg::Vec3d(bound.center()) * m, 1.0) * p;
+                    const double w = std::abs(clip.w());
+                    const double axis = std::sqrt(p(0, 0) * p(0, 0) + p(1, 0) * p(1, 0) + p(2, 0) * p(2, 0));
+                    if (w > 1e-9 && bound.radius() * scale * axis / w * mShadowMapPixels < mSmallCasterPixels)
+                        return;
+                }
+            }
+            if (mPointShadowCapture)
+            {
+                // Terrain receives point shadows but rarely casts them; it is
+                // traversed only to reach paged statics.
+                if (terrain || particle)
+                    return;
+                // A light's own fixture (lantern, torch, candle) would enclose
+                // and fully shadow it. Skip small casters around the light.
+                const auto& bound = geometry->getBound();
+                if (bound.valid())
+                {
+                    const auto& m = *leaf._modelview;
+                    const double scale = std::sqrt(m(0, 0) * m(0, 0) + m(0, 1) * m(0, 1) + m(0, 2) * m(0, 2));
+                    const double radius = bound.radius() * scale;
+                    const auto center = osg::Vec3d(bound.center()) * m;
+                    if (radius < 96 && center.length() < radius + 8)
+                        return;
+                }
+            }
             if (geometry && !particle)
             {
                 try
@@ -2184,6 +2315,8 @@ namespace MWRender
             }
             Render::reserveFor(plan.mLeaves, plan.mLeaves.size() + 1);
             plan.mLeaves.push_back({ &leaf, geometry, terrain, particle, &cached, mesh, sky, mProjectionOutput != nullptr });
+            plan.mLeaves.back().mTerrainBlend
+                = mTerrainBlendCapture && geometry && !terrain && !particle && !sky && isStaticSurface(*geometry);
         }
 
         void bin(osgUtil::RenderBin& bin, DrawPlan& plan, bool parentSky = false)
@@ -2210,11 +2343,53 @@ namespace MWRender
             auto next = bin.getRenderBinList().begin();
             for (; next != bin.getRenderBinList().end() && next->first < 0; ++next)
                 this->bin(*next->second, plan, sky);
+            const auto own = plan.mLeaves.size();
             for (const auto& entry : bin.getRenderLeafList())
                 queueLeaf(*entry, plan, sky);
             for (const auto& graph : bin.getStateGraphList())
                 for (const auto& entry : graph->_leaves)
                     queueLeaf(*entry, plan, sky);
+            static const bool skipReorder = std::getenv("OPENMW_DEBUG_NO_REORDER") != nullptr;
+            if (!skipReorder && mTerrainBlendCapture && !sky && bin.getBinNum() == RenderBin_Default
+                && plan.mLeaves.size() != own)
+            {
+                // Terrain blending samples complete terrain: draw the base
+                // terrain passes, then the additive layer bins (1..8), then
+                // blend-eligible statics, then the remaining opaque objects.
+                const auto begin = plan.mLeaves.begin() + static_cast<std::ptrdiff_t>(own);
+                const auto split = std::stable_partition(
+                    begin, plan.mLeaves.end(), [](const LeafRequest& request) { return request.mTerrain != nullptr; });
+                std::stable_partition(
+                    split, plan.mLeaves.end(), [](const LeafRequest& request) { return request.mTerrainBlend; });
+                mDeferredLeaves.assign(split, plan.mLeaves.end());
+                plan.mLeaves.erase(split, plan.mLeaves.end());
+                static const bool blendLog = std::getenv("OPENMW_DEBUG_BLEND_LOG") != nullptr;
+                Log* report = nullptr;
+                std::optional<Log> reportStorage;
+                if (blendLog && mSerial % 300 == 0)
+                {
+                    reportStorage.emplace(Debug::Info);
+                    report = &*reportStorage;
+                    *report << "Terrain blend reorder: leaves " << own << "+" << (plan.mLeaves.size() - own) << " terrain, "
+                            << std::count_if(mDeferredLeaves.begin(), mDeferredLeaves.end(),
+                                   [](const LeafRequest& r) { return r.mTerrainBlend; })
+                            << " blend, " << mDeferredLeaves.size() << " deferred; bins between:";
+                }
+                for (; next != bin.getRenderBinList().end() && next->first < RenderBin_OpaqueResolve; ++next)
+                {
+                    const auto before = plan.mLeaves.size();
+                    this->bin(*next->second, plan, sky);
+                    if (report)
+                        *report << " " << next->first << "(" << plan.mLeaves.size() - before << ")";
+                }
+                if (report)
+                    *report << "; deferred start at leaf " << plan.mLeaves.size() << ", mDeferredLeaves now "
+                            << mDeferredLeaves.size();
+                reportStorage.reset();
+                Render::reserveFor(plan.mLeaves, plan.mLeaves.size() + mDeferredLeaves.size());
+                plan.mLeaves.insert(plan.mLeaves.end(), mDeferredLeaves.begin(), mDeferredLeaves.end());
+                mDeferredLeaves.clear();
+            }
             for (; next != bin.getRenderBinList().end(); ++next)
                 this->bin(*next->second, plan, sky);
             if (!mShadowCasting && bin.getBinNum() == RenderBin_FirstPerson && plan.mLeaves.size() != first)
@@ -2239,8 +2414,25 @@ namespace MWRender
             bool mReversedDepth = true;
             bool mPbrComposite = false;
             bool mStreamTextures = false;
+            bool mWindow = false;
             Render::SceneEnvironment mEnvironment;
         };
+
+        // Every world view (interiors and previews too) gets the view-space up
+        // axis and the per-frame shading features; shadow views get neither.
+        void decorateEnvironment(Render::SceneEnvironment& environment, osgUtil::RenderStage& stage, bool window) const
+        {
+            const auto* viewMatrix = stage.getInitialViewMatrix();
+            if (!viewMatrix)
+                return;
+            osg::Vec3d up = osg::Matrixd::transform3x3(osg::Vec3d(0, 0, 1), *viewMatrix);
+            if (!(up.normalize() > 1e-12))
+                return;
+            environment.mViewUp = { static_cast<float>(up.x()), static_cast<float>(up.y()),
+                static_cast<float>(up.z()), mTerrainBlendDistance };
+            environment.mFeatures[0]
+                = mFrameFeatures | (window && mTerrainBlendActive ? Render::SceneFeature::TerrainBlending : 0u);
+        }
 
         CapturedView& newCompositeView(std::size_t index)
         {
@@ -2272,12 +2464,41 @@ namespace MWRender
                         draws[j].mDistortion = true;
                         draws[j].mLighting = false;
                         draws[j].mPbr = false;
+                        draws[j].mTerrainBlend = false;
                         draws[j].mFogEnd = 0;
                         draws[j].mDepthWrite = false;
                     }
                 plan.mRanges.emitted(i, draws.size());
             }
             plan.mRanges.apply([&](std::size_t draw) { draws[draw].mClearDepthBefore = true; });
+            static const bool blendLog = std::getenv("OPENMW_DEBUG_BLEND_LOG") != nullptr;
+            if (blendLog && view.mWindow && mSerial % 300 == 0)
+            {
+                std::size_t blendLeaves = 0, blendDraws = 0, terrainDraws = 0, clears = 0;
+                std::ptrdiff_t firstBlend = -1, lastTerrain = -1;
+                for (const auto& request : plan.mLeaves)
+                    blendLeaves += request.mTerrainBlend;
+                for (std::size_t j = 0; j < draws.size(); ++j)
+                {
+                    if (draws[j].mTerrainBlend)
+                    {
+                        ++blendDraws;
+                        if (firstBlend < 0)
+                            firstBlend = static_cast<std::ptrdiff_t>(j);
+                    }
+                    if (draws[j].mTerrainLayer || draws[j].mPbrBakedTerrain)
+                    {
+                        ++terrainDraws;
+                        lastTerrain = static_cast<std::ptrdiff_t>(j);
+                    }
+                    clears += draws[j].mClearDepthBefore;
+                }
+                Log(Debug::Info) << "Terrain blend assembly: " << plan.mLeaves.size() << " leaves (" << blendLeaves
+                                 << " blend) -> " << draws.size() << " draws, " << blendDraws << " blend draws from "
+                                 << firstBlend << ", " << terrainDraws << " terrain draws to " << lastTerrain << ", "
+                                 << clears << " depth clears, viewport " << view.mViewport[2] << "x"
+                                 << view.mViewport[3];
+            }
         }
 
         void prepareViews()
@@ -2345,8 +2566,10 @@ namespace MWRender
                 mClipPlane = view.mClip;
                 mShadowCasting = !view.mReversedDepth;
                 mStreamMaterialTextures = view.mStreamTextures;
+                mJitterActive = view.mWindow && mUpscaleActive;
                 assemble(view.mScenePlan, view.mDraws, view);
                 assemble(view.mDistortionPlan, view.mDistortion, view);
+                mJitterActive = false;
                 std::erase_if(view.mDraws, [&](const auto& draw) {
                     return view.mTarget && (draw.mTexture == view.mTarget || draw.mMaskTexture == view.mTarget);
                 });
@@ -2471,7 +2694,10 @@ namespace MWRender
                         mClipPlane = value;
                     }
                 view.mClip = mClipPlane;
+                view.mWindow = window;
                 view.mEnvironment = prepareEnvironment(stage, window, shadow);
+                if (!shadow)
+                    decorateEnvironment(view.mEnvironment, stage, window);
                 view.mScenePlan.clear();
                 view.mDistortionPlan.clear();
                 view.mDistortion.clear();
@@ -2480,7 +2706,9 @@ namespace MWRender
                 mDistortionOutput = shadow ? nullptr : &view.mDistortionPlan;
                 mShadowCasting = shadow;
                 mStreamMaterialTextures = view.mStreamTextures;
+                mTerrainBlendCapture = window && mTerrainBlendActive;
                 bin(stage, view.mScenePlan);
+                mTerrainBlendCapture = false;
                 mShadowCasting = false;
                 mStreamMaterialTextures = false;
                 mDistortionOutput = nullptr;
@@ -2488,6 +2716,513 @@ namespace MWRender
             }
             for (const auto& [order, child] : stage.getPostRenderList())
                 captureStage(*child);
+        }
+
+        // ---- Point-light shadows -------------------------------------------
+        // Right, up and forward world axes of the six cube faces. cross(right,
+        // up) == -forward, matching pointshadows.glsl exactly.
+        static constexpr double PointFaces[6][3][3] = {
+            { { 0, -1, 0 }, { 0, 0, 1 }, { 1, 0, 0 } },
+            { { 0, 1, 0 }, { 0, 0, 1 }, { -1, 0, 0 } },
+            { { 1, 0, 0 }, { 0, 0, 1 }, { 0, 1, 0 } },
+            { { -1, 0, 0 }, { 0, 0, 1 }, { 0, -1, 0 } },
+            { { -1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } },
+            { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, -1 } },
+        };
+        static constexpr double PointShadowNear = 1.0;
+
+        // Light-relative world position to forward zero-to-one clip space.
+        static osg::Matrixd pointFaceProjection(unsigned face, double n, double f)
+        {
+            const auto& b = PointFaces[face];
+            const osg::Matrixd view(b[0][0], b[1][0], -b[2][0], 0, b[0][1], b[1][1], -b[2][1], 0, b[0][2], b[1][2],
+                -b[2][2], 0, 0, 0, 0, 1);
+            const osg::Matrixd projection(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, f / (n - f), -1, 0, 0, n * f / (n - f), 0);
+            return view * projection;
+        }
+
+        // Conservative sphere test against a 90 degree face pyramid.
+        static bool pointFaceVisible(unsigned face, const osg::Vec3d& center, double radius)
+        {
+            const auto& b = PointFaces[face];
+            const osg::Vec3d right(b[0][0], b[0][1], b[0][2]), up(b[1][0], b[1][1], b[1][2]),
+                forward(b[2][0], b[2][1], b[2][2]);
+            const double reach = radius * 1.41421356 + 1;
+            const double along = center * forward;
+            return along > -radius && along + reach >= std::abs(center * right)
+                && along + reach >= std::abs(center * up);
+        }
+
+        struct PointShadowSlot
+        {
+            osg::ref_ptr<osg::Camera> mCamera;
+            osg::ref_ptr<osgUtil::CullVisitor> mCull;
+            osg::ref_ptr<osgUtil::StateGraph> mGraph;
+            osg::ref_ptr<osgUtil::RenderStage> mStage;
+            osg::ref_ptr<osg::Viewport> mViewport;
+            DrawPlan mPlan;
+            std::vector<Render::Draw> mDraws;
+            std::vector<std::pair<const osg::RefMatrix*, osg::BoundingSphere>> mCasters;
+            std::array<std::vector<Render::Draw>, 6> mFaces;
+            const SceneUtil::LightSource* mSource = nullptr;
+            osg::Vec3d mWorld;
+            double mRadius = 0;
+            float mStrength = 0;
+            // Shadow caching: the atlas row stays valid while the light, its
+            // casters and their transforms are unchanged (Doom-style caching).
+            std::uint64_t mSignature = 0;
+            std::uint64_t mRenderedSignature = 0;
+            bool mReuse = false;
+        };
+
+        static std::uint64_t mixSignature(std::uint64_t hash, std::uint64_t value)
+        {
+            // splitmix64-style combine; collisions only cost a skipped refresh.
+            hash ^= value + 0x9e3779b97f4a7c15ull + (hash << 6) + (hash >> 2);
+            hash ^= hash >> 31;
+            hash *= 0xbf58476d1ce4e5b9ull;
+            return hash ^ (hash >> 29);
+        }
+
+        // Everything that can change a light's shadow faces. Anything that may
+        // deform without changing its transform (skinning, morphs, particles,
+        // callbacks) makes the signature unique to this frame.
+        std::uint64_t pointShadowSignature(const PointShadowSlot& slot, unsigned index, unsigned faceSize) const
+        {
+            std::uint64_t hash = mixSignature(reinterpret_cast<std::uintptr_t>(slot.mSource), faceSize);
+            hash = mixSignature(hash, mPointAtlasGeneration);
+            for (double value : { slot.mWorld.x(), slot.mWorld.y(), slot.mWorld.z(), slot.mRadius })
+            {
+                const float narrowed = static_cast<float>(value);
+                std::uint32_t bits;
+                std::memcpy(&bits, &narrowed, sizeof(bits));
+                hash = mixSignature(hash, bits);
+            }
+            // Safety refresh roughly every two seconds, staggered per slot.
+            hash = mixSignature(hash, (mSerial + index * 37) / 120);
+            for (const auto& request : slot.mPlan.mLeaves)
+            {
+                const osg::Drawable* drawable = request.mLeaf ? request.mLeaf->_drawable.get() : nullptr;
+                if (!drawable)
+                    continue;
+                hash = mixSignature(hash, reinterpret_cast<std::uintptr_t>(drawable));
+                const bool dynamic = request.mParticles || !request.mGeometry
+                    || drawable->getDataVariance() == osg::Object::DYNAMIC || drawable->getCullCallback()
+                    || drawable->getUpdateCallback();
+                if (dynamic)
+                    hash = mixSignature(hash, mSerial);
+                if (const auto* modelView = request.mLeaf->_modelview.get())
+                    for (unsigned i = 0; i < 16; ++i)
+                    {
+                        const float element = static_cast<float>(modelView->ptr()[i]);
+                        std::uint32_t bits;
+                        std::memcpy(&bits, &element, sizeof(bits));
+                        hash = mixSignature(hash, bits);
+                    }
+            }
+            return hash;
+        }
+
+        SceneUtil::LightManager* lightManager()
+        {
+            if (auto* found = mLightManager.get())
+                return found;
+            std::vector<std::pair<osg::Node*, unsigned>> pending{ { mViewer.getSceneData(), 0u } };
+            while (!pending.empty())
+            {
+                auto [node, depth] = pending.back();
+                pending.pop_back();
+                if (!node)
+                    continue;
+                if (auto* manager = dynamic_cast<SceneUtil::LightManager*>(node))
+                {
+                    mLightManager = manager;
+                    return manager;
+                }
+                if (auto* group = node->asGroup(); group && depth < 6)
+                    for (unsigned i = 0; i < group->getNumChildren(); ++i)
+                        pending.emplace_back(group->getChild(i), depth + 1);
+            }
+            return nullptr;
+        }
+
+        void selectPointLights(const osg::Vec3d& eye, bool exterior)
+        {
+            mPointShadowCount = 0;
+            const auto& settings = Settings::shadows();
+            auto* manager = lightManager();
+            if (!mPbrEnabled || !manager
+                || !(exterior ? settings.mPointLightShadowsExterior : settings.mPointLightShadowsInterior))
+            {
+                for (auto& slot : mPointSlots)
+                {
+                    slot.mSource = nullptr;
+                    slot.mStrength = 0;
+                }
+                return;
+            }
+            // Fade shadows in and out over about a third of a second.
+            const double now = mViewer.getFrameStamp()->getReferenceTime();
+            const double elapsed = mPointFadeTime > 0 ? std::clamp(now - mPointFadeTime, 0.0, 0.25) : 0.0;
+            mPointFadeTime = now;
+            const float step = static_cast<float>(elapsed / 0.3);
+            // A light only deserves a slot if its influence can reach the view.
+            osg::Polytope frustum;
+            frustum.setToUnitFrustum();
+            frustum.transformProvidingInverse(mViewer.getCamera()->getViewMatrix()
+                * mViewer.getCamera()->getProjectionMatrix());
+            const unsigned limit = static_cast<unsigned>(
+                std::clamp<int>(settings.mPointLightShadowCount, 1, Render::PointShadowSet::MaxLights));
+            const double multiplier = manager->getPointLightRadiusMultiplier();
+            const double reach = Settings::shaders().mMaximumLightDistance > 0
+                ? std::min<double>(Settings::shaders().mMaximumLightDistance, 4096)
+                : 4096;
+            const auto frame = mViewer.getFrameStamp()->getFrameNumber();
+            mPointCandidates.clear();
+            for (const auto& transform : manager->getLights())
+            {
+                auto* source = transform.mLightSource;
+                if (!source || source->getEmpty() || !(source->getRadius() > 0))
+                    continue;
+                const auto& diffuse = source->getLight(frame)->getDiffuse();
+                // Negative (darkening) lights and nearly black lights cast nothing.
+                const double brightness = std::max({ diffuse.r(), diffuse.g(), diffuse.b() });
+                if (!(brightness > 0.02))
+                    continue;
+                const osg::Vec3d position = transform.mWorldMatrix.getTrans();
+                const double radius = source->getRadius() * multiplier;
+                const double distance = (position - eye).length();
+                if (!std::isfinite(distance) || distance - radius > reach)
+                    continue;
+                const bool visible = frustum.contains(osg::BoundingSphere(osg::Vec3f(position), radius));
+                double score = radius * std::min(brightness, 2.0) / std::max(distance, radius * 0.25 + 16);
+                // Hysteresis: keep the current set stable while walking past lights.
+                if (std::any_of(mPointSlots.begin(), mPointSlots.end(),
+                        [&](const auto& slot) { return slot.mSource == source; }))
+                    score *= 1.5;
+                mPointCandidates.push_back({ source, position, radius, visible ? score : 0.0 });
+            }
+            const auto wanted = std::min<std::size_t>(limit, mPointCandidates.size());
+            std::partial_sort(mPointCandidates.begin(), mPointCandidates.begin() + wanted, mPointCandidates.end(),
+                [](const auto& a, const auto& b) { return a.mScore > b.mScore; });
+            const auto desired = [&](const SceneUtil::LightSource* source) {
+                for (std::size_t i = 0; i < wanted; ++i)
+                    if (mPointCandidates[i].mSource == source && mPointCandidates[i].mScore > 0)
+                        return true;
+                return false;
+            };
+            // Slots keep their atlas row while active. A light leaving the set
+            // fades out before its slot is reused; newcomers fade in.
+            for (auto& slot : mPointSlots)
+            {
+                if (!slot.mSource)
+                    continue;
+                const auto found = std::find_if(mPointCandidates.begin(), mPointCandidates.end(),
+                    [&](const auto& candidate) { return candidate.mSource == slot.mSource; });
+                if (found == mPointCandidates.end())
+                {
+                    slot.mSource = nullptr; // Removed or out of range: never dereference it again.
+                    slot.mStrength = 0;
+                    continue;
+                }
+                slot.mWorld = found->mPosition;
+                slot.mRadius = found->mRadius;
+                slot.mStrength = std::clamp(slot.mStrength + (desired(slot.mSource) ? step : -step), 0.f, 1.f);
+                if (slot.mStrength <= 0 && !desired(slot.mSource))
+                    slot.mSource = nullptr;
+            }
+            for (std::size_t i = 0; i < wanted; ++i)
+            {
+                const auto& candidate = mPointCandidates[i];
+                if (candidate.mScore <= 0
+                    || std::any_of(mPointSlots.begin(), mPointSlots.end(),
+                        [&](const auto& slot) { return slot.mSource == candidate.mSource; }))
+                    continue;
+                const auto free = std::find_if(
+                    mPointSlots.begin(), mPointSlots.end(), [](const auto& slot) { return !slot.mSource; });
+                if (free == mPointSlots.end())
+                    break; // Waits for an outgoing light to finish fading.
+                free->mSource = candidate.mSource;
+                free->mWorld = candidate.mPosition;
+                free->mRadius = candidate.mRadius;
+                free->mStrength = elapsed > 0 ? 0.f : 1.f;
+            }
+            for (unsigned i = 0; i < mPointSlots.size(); ++i)
+                if (mPointSlots[i].mSource)
+                    mPointShadowCount = i + 1;
+        }
+
+        // One box cull per light around its sphere of influence; every cube
+        // face reuses the result with its own projection.
+        void cullPointCasters(PointShadowSlot& slot, bool exterior, unsigned faceSize)
+        {
+            auto* root = lightManager();
+            if (!root)
+                return;
+            if (!slot.mCull)
+            {
+                slot.mCamera = new osg::Camera;
+                slot.mCamera->setName("PointShadowCamera");
+                slot.mCamera->setReferenceFrame(osg::Camera::ABSOLUTE_RF);
+                slot.mCull = new osgUtil::CullVisitor;
+                slot.mGraph = new osgUtil::StateGraph;
+                slot.mStage = new osgUtil::RenderStage;
+                slot.mStage->setCamera(slot.mCamera);
+                slot.mViewport = new osg::Viewport;
+            }
+            const double r = std::max(slot.mRadius, 1.0);
+            const osg::Matrixd view = osg::Matrixd::translate(-slot.mWorld);
+            const osg::Matrixd box = osg::Matrixd::ortho(-r, r, -r, r, -r, r);
+            slot.mCamera->setViewMatrix(view);
+            slot.mCamera->setProjectionMatrix(box);
+            slot.mViewport->setViewport(0, 0, faceSize, faceSize);
+            unsigned mask = Mask_Scene | Mask_Object | Mask_Static | Mask_Actor | Mask_Player;
+            if (exterior)
+                mask |= Mask_Terrain; // Paged statics live under the terrain quadtree.
+            auto* cv = slot.mCull.get();
+            cv->reset();
+            slot.mGraph->clean();
+            slot.mStage->reset();
+            cv->setFrameStamp(mViewer.getFrameStamp());
+            cv->setTraversalMask(mask);
+            cv->setCullMask(mask);
+            cv->setCullingMode(osg::CullSettings::VIEW_FRUSTUM_CULLING);
+            cv->setComputeNearFarMode(osg::CullSettings::DO_NOT_COMPUTE_NEAR_FAR);
+            cv->setRenderInfo(mSceneView->getRenderInfo());
+            cv->setStateGraph(slot.mGraph.get());
+            cv->setRenderStage(slot.mStage.get());
+            slot.mStage->setViewport(slot.mViewport.get());
+            slot.mStage->setInitialViewMatrix(new osg::RefMatrix(view));
+            cv->pushViewport(slot.mViewport.get());
+            cv->pushProjectionMatrix(new osg::RefMatrix(box));
+            cv->pushModelViewMatrix(new osg::RefMatrix(view), osg::Transform::ABSOLUTE_RF);
+            root->accept(*cv);
+            cv->popModelViewMatrix();
+            cv->popProjectionMatrix();
+            cv->popViewport();
+            slot.mStage->sort();
+            slot.mGraph->prune();
+        }
+
+        void ensurePointAtlas(unsigned faceSize)
+        {
+            if (mPointAtlas && mPointAtlasFace == faceSize)
+                return;
+            if (mPointAtlasDepth)
+                mReplacedTextures.emplace_back(std::move(mPointAtlasDepth));
+            if (mPointAtlas)
+                mReplacedTextures.emplace_back(std::move(mPointAtlas));
+            Render::SamplerState sampling;
+            sampling.mWrapS = sampling.mWrapT = Render::TextureWrap::Clamp;
+            sampling.mMinFilter = sampling.mMagFilter = Render::TextureFilter::Nearest;
+            sampling.mUseMipmaps = false;
+            mPointAtlas = std::make_unique<GpuTexture>(backend());
+            mPointAtlas->mHandle = backend().createRenderTarget(
+                6 * faceSize, Render::PointShadowSet::MaxLights * faceSize, sampling, Render::TargetFormat::ShadowMap);
+            mPointAtlasDepth = std::make_unique<GpuTexture>(backend());
+            mPointAtlasDepth->mHandle = backend().depthTexture(mPointAtlas->mHandle);
+            mPointAtlasFace = faceSize;
+            ++mPointAtlasGeneration; // A new atlas holds no cached rows.
+            for (auto& slot : mPointSlots)
+            {
+                slot.mRenderedSignature = 0;
+                slot.mReuse = false;
+            }
+        }
+
+        unsigned pointFaceSize() const
+        {
+            return static_cast<unsigned>(std::clamp<int>(Settings::shadows().mPointLightShadowResolution, 128, 1024));
+        }
+
+        // Planning phase: choose lights and cull/queue their casters with the
+        // main batch, so caster meshes and images prepare alongside the scene.
+        void planPointShadows(const osg::Vec3d& eye, bool exterior)
+        {
+            selectPointLights(eye, exterior);
+            const auto faceSize = pointFaceSize();
+            for (unsigned i = 0; i < mPointShadowCount; ++i)
+            {
+                auto& slot = mPointSlots[i];
+                slot.mPlan.clear();
+                if (!slot.mSource)
+                    continue;
+                cullPointCasters(slot, exterior, faceSize);
+                slot.mPlan.clear();
+                mShadowCasting = true;
+                mPointShadowCapture = true;
+                mProjectionOutput = nullptr;
+                mDistortionOutput = nullptr;
+                bin(*slot.mStage, slot.mPlan);
+                mPointShadowCapture = false;
+                mShadowCasting = false;
+                // Unchanged since its last render: keep the atlas row as is.
+                slot.mSignature = pointShadowSignature(slot, i, faceSize);
+                slot.mReuse = Settings::shadows().mPointLightShadowCaching && slot.mRenderedSignature != 0
+                    && slot.mSignature == slot.mRenderedSignature;
+            }
+        }
+
+        // After asset preparation: build caster draws and the six face lists.
+        void assemblePointShadows()
+        {
+            if (!mPointShadowCount)
+                return;
+            const auto faceSize = pointFaceSize();
+            ensurePointAtlas(faceSize);
+            for (unsigned i = 0; i < mPointShadowCount; ++i)
+            {
+                auto& slot = mPointSlots[i];
+                slot.mDraws.clear();
+                slot.mCasters.clear();
+                for (auto& face : slot.mFaces)
+                    face.clear();
+                if (!slot.mSource || slot.mReuse)
+                    continue; // Cached rows need no caster draws this frame.
+                mCurrentStage = slot.mStage.get();
+                mParticleOccurrences.clear();
+                mClipPlane.reset();
+                mProjectionOutput = nullptr;
+                mShadowCasting = true;
+                Render::reserveFor(slot.mDraws, slot.mPlan.mLeaves.size());
+                for (const auto& request : slot.mPlan.mLeaves)
+                {
+                    const auto before = slot.mDraws.size();
+                    leaf(request, slot.mDraws);
+                    if (slot.mDraws.size() == before)
+                        continue;
+                    // Point casters lack the directional technique's alpha-test
+                    // uniform; cutout foliage must still cast cutout shadows.
+                    auto& caster = slot.mDraws.back();
+                    caster.mShadowAlphaTest = caster.mShadowAlphaTest
+                        || caster.mAlphaCompare != Render::AlphaCompare::Always;
+                    osg::BoundingSphere bound;
+                    if (request.mGeometry)
+                    {
+                        const auto& source = request.mGeometry->getBound();
+                        const auto& m = *request.mLeaf->_modelview;
+                        const double scale
+                            = std::sqrt(m(0, 0) * m(0, 0) + m(0, 1) * m(0, 1) + m(0, 2) * m(0, 2));
+                        bound.set(osg::Vec3d(source.center()) * m, source.radius() * scale);
+                    }
+                    slot.mCasters.emplace_back(request.mLeaf->_modelview.get(), bound);
+                }
+                mShadowCasting = false;
+                const double far = std::max(slot.mRadius, PointShadowNear + 1);
+                for (unsigned face = 0; face < 6; ++face)
+                {
+                    auto& draws = slot.mFaces[face];
+                    draws.clear();
+                    const auto projection = pointFaceProjection(face, PointShadowNear, far);
+                    for (std::size_t j = 0; j < slot.mDraws.size(); ++j)
+                    {
+                        const auto& [modelView, bound] = slot.mCasters[j];
+                        if (bound.valid() && !pointFaceVisible(face, bound.center(), bound.radius()))
+                            continue;
+                        auto& draw = draws.emplace_back(slot.mDraws[j]);
+                        draw.mClipFromModel = matrix(*modelView * projection);
+                        draw.mDoubleSided = true;
+                        draw.mFlipWinding = false;
+                    }
+                }
+            }
+        }
+
+        std::shared_ptr<Render::PointShadowSet> pointShadowSet(const osg::Matrixd& viewMatrix)
+        {
+            if (!mPointShadowCount || !mPointAtlasDepth)
+                return {};
+            if (!mPointShadowSet)
+                mPointShadowSet = std::make_shared<Render::PointShadowSet>();
+            auto& set = *mPointShadowSet;
+            set = {};
+            const auto faceSize = static_cast<float>(mPointAtlasFace);
+            set.mAtlas = mPointAtlasDepth->mHandle;
+            set.mCount = mPointShadowCount;
+            set.mFaceSize = faceSize;
+            set.mNear = static_cast<float>(PointShadowNear);
+            set.mAtlasSize = { 6 * faceSize, Render::PointShadowSet::MaxLights * faceSize };
+            osg::Matrixd inverse;
+            if (!inverse.invert(viewMatrix))
+                return {};
+            set.mViewToWorld = matrix(inverse);
+            for (unsigned i = 0; i < mPointShadowCount; ++i)
+            {
+                const auto& slot = mPointSlots[i];
+                // Free slots keep their row but can never match a light.
+                const auto position = slot.mSource ? slot.mWorld * viewMatrix : osg::Vec3d(1e30, 1e30, 1e30);
+                set.mLights[i] = { static_cast<float>(position.x()), static_cast<float>(position.y()),
+                    static_cast<float>(position.z()), static_cast<float>(slot.mRadius) };
+                set.mStrength[i] = slot.mSource ? slot.mStrength : 0.f;
+            }
+            static const bool pointLog = std::getenv("OPENMW_DEBUG_POINT_LOG") != nullptr;
+            if (pointLog && mSerial % 300 == 0)
+                logPointShadows(set);
+            return mPointShadowSet;
+        }
+
+        // Diagnostics: compare each shadow slot with the light positions the
+        // window draws actually carry; the shader matches them within 2 units.
+        void logPointShadows(const Render::PointShadowSet& set) const
+        {
+            Log(Debug::Info) << "Point shadows: count " << set.mCount << ", face " << set.mFaceSize << ", candidates "
+                             << mPointCandidates.size();
+            for (unsigned i = 0; i < set.mCount; ++i)
+            {
+                const auto& slot = mPointSlots[i];
+                const osg::Vec3f position(set.mLights[i][0], set.mLights[i][1], set.mLights[i][2]);
+                float nearest = std::numeric_limits<float>::max();
+                std::size_t draws = 0;
+                for (std::size_t v = 0; v < mViewCount; ++v)
+                {
+                    if (!mViews[v].mWindow)
+                        continue;
+                    for (const auto& draw : mViews[v].mDraws)
+                    {
+                        if (!draw.mLights)
+                            continue;
+                        ++draws;
+                        for (const auto& light : draw.mLights->mPoints)
+                            nearest = std::min(nearest,
+                                (osg::Vec3f(light.mPosition[0], light.mPosition[1], light.mPosition[2]) - position)
+                                    .length());
+                    }
+                }
+                std::size_t faceDraws = 0;
+                for (const auto& face : slot.mFaces)
+                    faceDraws += face.size();
+                Log(Debug::Info) << "  slot " << i << ": " << (slot.mSource ? "light" : "empty") << " world "
+                                 << slot.mWorld << " view " << position << " radius " << slot.mRadius << " strength "
+                                 << set.mStrength[i] << (slot.mReuse ? " cached" : " rendered") << ", caster leaves "
+                                 << slot.mPlan.mLeaves.size() << ", face draws " << faceDraws
+                                 << ", nearest scene light " << nearest << " over " << draws << " lit draws";
+            }
+        }
+
+        void appendPointShadowPasses()
+        {
+            for (unsigned i = 0; i < mPointShadowCount; ++i)
+            {
+                auto& slot = mPointSlots[i];
+                if (!slot.mSource)
+                {
+                    slot.mRenderedSignature = 0;
+                    continue;
+                }
+                if (slot.mReuse)
+                {
+                    ++mPointShadowRowsCached;
+                    continue;
+                }
+                for (unsigned face = 0; face < 6; ++face)
+                {
+                    mPasses.push_back({ slot.mFaces[face], mPointAtlas->mHandle, { 1, 1, 1, 1 }, true,
+                        { face * mPointAtlasFace, i * mPointAtlasFace, mPointAtlasFace, mPointAtlasFace } });
+                    mPasses.back().mLabel = "Point light shadows";
+                }
+                slot.mRenderedSignature = slot.mSignature;
+                ++mPointShadowRowsRendered;
+            }
         }
 
         struct FrameTiming
@@ -2538,6 +3273,8 @@ namespace MWRender
                                     << "ms, retire=" << phases[4] << "ms, since submit=" << sinceSubmit
                                     << "ms, last submitted draws=" << mLastSubmittedDraws << ", views=" << mViewCount
                                     << ", PBR scene draws=" << pbrDraws << ", reflection draws=" << reflectionDraws
+                                    << ", point shadow lights rendered/cached=" << mPointShadowRowsRendered << "/"
+                                    << mPointShadowRowsCached
                                     << ", composites=" << mCompositeViewCount << ", mesh uploads=" << mMeshChanges
                                     << ", image uploads=" << mImageChanges << ", retirement cache=" << mRetireName
                                     << ", retired=" << mRetired << ", prepare scene=" << mPrepare.mScene
@@ -2561,6 +3298,7 @@ namespace MWRender
                                     << "ms geometry plan=" << mPrepare.mGeometryPlan
                                     << "ms assembly=" << mPrepare.mAssembly << "ms material=" << mPrepare.mMaterials
                                     << "ms transform=" << mPrepare.mTransformWork << "ms";
+                mPointShadowRowsRendered = mPointShadowRowsCached = 0;
                 const auto diagnostics = backend().effectDiagnostics();
                 if (diagnostics.mGpuAvailable)
                 {
@@ -2607,6 +3345,25 @@ namespace MWRender
             if (!ready)
                 return;
             ++mSerial;
+            {
+                // In-game settings apply on the next frame without a restart.
+                auto* post = dynamic_cast<PostProcessor*>(mViewer.getCamera()->getUserData());
+                mFrameExterior = post && post->isExterior();
+                mWareyaPbr = mPbrEnabled && Settings::shaders().mPbrLightingModel.get() == "wareya";
+                mTerrainBlendActive = mPbrEnabled && mFrameExterior && Settings::terrain().mTerrainBlending;
+                mTerrainBlendDistance = Settings::terrain().mTerrainBlendingDistance;
+                mSmallCasterPixels = Settings::shadows().mShadowSmallCasterPixels;
+                mShadowMapPixels = std::max(1, Settings::shadows().mShadowMapResolution.get());
+                mWeatherShadowDiffusion
+                    = mFrameExterior && Settings::shadows().mWeatherShadowDiffusion ? weatherShadowDiffusion() : 0.f;
+                beginUpscaleFrame();
+                publishOcclusionDepth();
+                mFrameFeatures = (mFrameExterior ? 0u : Render::SceneFeature::Interior)
+                    | (mWareyaPbr ? Render::SceneFeature::WareyaPbr : 0u)
+                    | (mPbrEnabled && Settings::shaders().mPbrParallaxOcclusion
+                            ? Render::SceneFeature::ParallaxOcclusion
+                            : 0u);
+            }
             mProjections.beginFrame();
             mTransforms.beginFrame();
             mShadowSetsUsed = 0;
@@ -2652,9 +3409,14 @@ namespace MWRender
                 {
                     PrepareTimer planning{ mPrepare.mPlan };
                     captureStage(*stage, true);
+                    osg::Vec3d eye, center, up;
+                    camera->getViewMatrixAsLookAt(eye, center, up);
+                    planPointShadows(eye, mFrameExterior);
                 }
                 prepareViews();
-                Render::reserveFor(mPasses, mCompositeViewCount + mViewCount);
+                assemblePointShadows();
+                const auto pointShadows = pointShadowSet(camera->getViewMatrix());
+                Render::reserveFor(mPasses, mCompositeViewCount + mViewCount + 6 * mPointShadowCount);
                 for (std::size_t i = 0; i < mCompositeViewCount; ++i)
                 {
                     const auto& view = mCompositeViews[i];
@@ -2665,12 +3427,46 @@ namespace MWRender
                         mPasses.back().mLabel = "Terrain material bake";
                     }
                 }
+                if (pointShadows)
+                    appendPointShadowPasses();
                 for (std::size_t i = 0; i < mViewCount; ++i)
                 {
                     const auto& view = mViews[i];
                     mPasses.push_back({ view.mDraws, view.mTarget, view.mColor, view.mClear, view.mViewport });
                     mPasses.back().mReversedDepth = view.mReversedDepth;
                     mPasses.back().mEnvironment = view.mEnvironment;
+                    if (view.mProjection)
+                        mPasses.back().mEnvironment.mDepthProjection
+                            = RenderAssets::depthCoefficients(*view.mProjection, true);
+                    if (view.mWindow)
+                    {
+                        if (auto upscale = finishUpscaleFrame(view))
+                        {
+                            // The scene fills the bottom-left render-size region;
+                            // the backend upscales it before interface passes.
+                            mPasses.back().mViewport = { 0, 0, mRenderWidth, mRenderHeight };
+                            mPasses.back().mUpscale = std::move(upscale);
+                        }
+                        mPasses.back().mTerrainSnapshot = mTerrainBlendActive;
+                        if (mGpuOcclusion && view.mProjection)
+                        {
+                            // Remember the unjittered view that produced this
+                            // depth so cull tests project bounds identically.
+                            auto& record = mOcclusionViews[mSerial % mOcclusionViews.size()];
+                            record.mTag = mSerial;
+                            record.mViewProjection = camera->getViewMatrix() * *view.mProjection;
+                            osg::Vec3d eye, center, up;
+                            camera->getViewMatrixAsLookAt(eye, center, up);
+                            record.mEye = eye;
+                            mPasses.back().mOcclusionTag = mSerial;
+                        }
+                        if (pointShadows)
+                        {
+                            mPasses.back().mPointShadows = pointShadows;
+                            mPasses.back().mEnvironment.mFeatures[0] |= Render::SceneFeature::PointShadows;
+                            mPasses.back().mEnvironment.mFeatures[1] = mPointShadowCount;
+                        }
+                    }
                 }
             }
             if (mEffectCanvas.valid())
@@ -2980,6 +3776,225 @@ namespace MWRender
         std::size_t mRetired = 0;
         bool mStopped = false;
         std::optional<std::array<float, 4>> mClipPlane;
+
+        // ---- AMD FSR 3.1 -----------------------------------------------------
+        static float halton(unsigned index, unsigned base)
+        {
+            float fraction = 1, result = 0;
+            while (index > 0)
+            {
+                fraction /= static_cast<float>(base);
+                result += fraction * static_cast<float>(index % base);
+                index /= base;
+            }
+            return result;
+        }
+
+        // Decide render size and this frame's jitter before any view is assembled.
+        void beginUpscaleFrame()
+        {
+            mUpscaleActive = false;
+            mJitterClip = {};
+            const auto* viewport = mViewer.getCamera()->getViewport();
+            if (!Settings::video().mFsrUpscaling || !backend().deviceInfo().mUpscaling || !viewport)
+            {
+                mUpscaleHistory = false;
+                return;
+            }
+            const auto displayWidth = static_cast<unsigned>(std::max(0., viewport->width()));
+            const auto displayHeight = static_cast<unsigned>(std::max(0., viewport->height()));
+            if (!displayWidth || !displayHeight)
+                return;
+            const std::string& quality = Settings::video().mFsrQuality.get();
+            const double ratio = quality == "native aa" ? 1.0
+                : quality == "balanced"                 ? 1.7
+                : quality == "performance"              ? 2.0
+                : quality == "ultra performance"        ? 3.0
+                                                        : 1.5;
+            const auto width = std::max(1u, static_cast<unsigned>(std::lround(displayWidth / ratio)));
+            const auto height = std::max(1u, static_cast<unsigned>(std::lround(displayHeight / ratio)));
+            if (width != mRenderWidth || height != mRenderHeight)
+                mUpscaleHistory = false;
+            mRenderWidth = width;
+            mRenderHeight = height;
+            // FidelityFX's phase count: 8 * (display / render)^2, Halton(2, 3).
+            const double scale = static_cast<double>(displayWidth) / width;
+            const auto phases = std::max(1u, static_cast<unsigned>(std::ceil(8.0 * scale * scale)));
+            const auto index = static_cast<unsigned>(mSerial % phases) + 1;
+            mJitter = { halton(index, 2) - 0.5f, halton(index, 3) - 0.5f };
+            // Pixels to clip space: image y runs down, clip y up.
+            mJitterClip = { 2.0 * mJitter[0] / width, -2.0 * mJitter[1] / height };
+            mUpscaleActive = true;
+        }
+
+        std::shared_ptr<const Render::UpscaleFrame> finishUpscaleFrame(const CapturedView& window)
+        {
+            if (!mUpscaleActive || !window.mProjection)
+                return {};
+            auto* camera = mViewer.getCamera();
+            const osg::Matrixd viewProjection = camera->getViewMatrix() * *window.mProjection;
+            osg::Vec3d eye, center, up;
+            camera->getViewMatrixAsLookAt(eye, center, up);
+            const double time = mViewer.getFrameStamp()->getReferenceTime();
+            auto frame = std::make_shared<Render::UpscaleFrame>();
+            frame->mRenderWidth = mRenderWidth;
+            frame->mRenderHeight = mRenderHeight;
+            frame->mJitter = mJitter;
+            frame->mSharpness = Settings::video().mFsrSharpness;
+            frame->mFrameGeneration = Settings::video().mFsrFrameGeneration && backend().deviceInfo().mFrameGeneration;
+            double fovy = 60, aspect = 1, zNear = 1, zFar = 100000;
+            camera->getProjectionMatrixAsPerspective(fovy, aspect, zNear, zFar);
+            frame->mFovY = static_cast<float>(osg::DegreesToRadians(fovy));
+            frame->mNear = static_cast<float>(std::max(zNear, 0.01));
+            frame->mFar = static_cast<float>(std::max(zFar, zNear + 1));
+            frame->mFrameTimeMs = mUpscaleTime > 0 ? static_cast<float>((time - mUpscaleTime) * 1000) : 16.6f;
+            // Teleports, loads and window changes invalidate the history.
+            frame->mReset = !mUpscaleHistory || (eye - mUpscaleEye).length() > 400;
+            osg::Matrixd inverse;
+            if (!frame->mReset && inverse.invert(viewProjection))
+                frame->mClipToPrevious = matrix(inverse * mPreviousViewProjection);
+            else
+                frame->mReset = true;
+            mPreviousViewProjection = viewProjection;
+            mUpscaleEye = eye;
+            mUpscaleTime = time;
+            mUpscaleHistory = true;
+            return frame;
+        }
+
+        // GPU occlusion: hand the newest completed depth tiles to cull callbacks.
+        void publishOcclusionDepth()
+        {
+            mGpuOcclusion = SceneUtil::Enhanced::occlusionCulling();
+            Render::OcclusionDepth depth;
+            if (!backend().takeOcclusionDepth(depth) || !mGpuOcclusion)
+                return;
+            const auto& record = mOcclusionViews[depth.mTag % mOcclusionViews.size()];
+            if (record.mTag != depth.mTag || depth.mFarthest.size() != std::size_t(depth.mWidth) * depth.mHeight)
+                return;
+            if (!mOcclusionLogged)
+            {
+                mOcclusionLogged = true;
+                Log(Debug::Info) << "Vulkan GPU occlusion culling active: " << depth.mWidth << "x" << depth.mHeight
+                                 << " depth tiles";
+            }
+            // Diagnostics: OPENMW_OCCLUSION_DUMP=<path.pgm> logs tile statistics
+            // every 300 frames and writes the grid (log-scaled, white = empty).
+            if (const char* dump = std::getenv("OPENMW_OCCLUSION_DUMP"); dump && mSerial % 300 == 0)
+            {
+                std::vector<float> finite;
+                for (float value : depth.mFarthest)
+                    if (std::isfinite(value))
+                        finite.push_back(value);
+                std::sort(finite.begin(), finite.end());
+                const auto at = [&](double q) {
+                    return finite.empty() ? 0.f : finite[static_cast<std::size_t>(q * (finite.size() - 1))];
+                };
+                Log(Debug::Info) << "Occlusion tiles " << depth.mWidth << "x" << depth.mHeight << ": empty "
+                                 << depth.mFarthest.size() - finite.size() << ", min " << at(0) << ", median "
+                                 << at(0.5) << ", max " << at(1) << " (frame " << mSerial << ", tag " << depth.mTag
+                                 << ")";
+                if (std::FILE* file = std::fopen(dump, "wb"))
+                {
+                    std::fprintf(file, "P5\n%u %u\n255\n", depth.mWidth, depth.mHeight);
+                    // PGM rows run top-down; tile row 0 is the bottom of the screen.
+                    for (unsigned y = depth.mHeight; y-- > 0;)
+                        for (unsigned x = 0; x < depth.mWidth; ++x)
+                        {
+                            const float value = depth.mFarthest[std::size_t(y) * depth.mWidth + x];
+                            const float scaled = std::isfinite(value)
+                                ? std::clamp(std::log2(std::max(value, 1.f)) / 16.f, 0.f, 0.95f)
+                                : 1.f;
+                            std::fputc(static_cast<int>(scaled * 255), file);
+                        }
+                    std::fclose(file);
+                }
+            }
+            auto published = std::make_shared<SceneUtil::GpuOcclusionDepth>();
+            published->mWidth = depth.mWidth;
+            published->mHeight = depth.mHeight;
+            published->mFarthest = std::move(depth.mFarthest);
+            published->mViewProjection = record.mViewProjection;
+            published->mEye = record.mEye;
+            SceneUtil::GpuOcclusionFeed::publish(std::move(published));
+        }
+
+        struct OcclusionView
+        {
+            std::uint64_t mTag = 0;
+            osg::Matrixd mViewProjection;
+            osg::Vec3d mEye;
+        };
+        std::array<OcclusionView, 8> mOcclusionViews{};
+        bool mGpuOcclusion = false;
+        bool mOcclusionLogged = false;
+
+        bool mUpscaleActive = false;
+        bool mJitterActive = false;
+        bool mUpscaleHistory = false;
+        unsigned mRenderWidth = 0, mRenderHeight = 0;
+        std::array<float, 2> mJitter{};
+        std::array<double, 2> mJitterClip{};
+        osg::Matrixd mPreviousViewProjection;
+        osg::Vec3d mUpscaleEye;
+        double mUpscaleTime = 0;
+
+        // 0 = clear sky (crisp sun shadows) .. 1 = fully overcast/stormy.
+        static float weatherShadowDiffusion()
+        {
+            // Only called for exterior frames, after the world exists.
+            MWBase::World* world = MWBase::Environment::get().getWorld();
+            // Script ids: clear, cloudy, foggy, overcast, rain, thunder, ash,
+            // blight, snow, blizzard.
+            constexpr std::array<float, 10> diffusion{ 0, .5f, .85f, .9f, .9f, 1, .8f, .8f, .9f, 1 };
+            const auto value = [&](int id) {
+                return id >= 0 && id < static_cast<int>(diffusion.size()) ? diffusion[id] : .5f;
+            };
+            float result = value(world->getCurrentWeatherScriptId());
+            if (const int next = world->getNextWeatherScriptId(); next >= 0)
+            {
+                // The transition factor runs from 1 (current) to 0 (next).
+                const float toNext = std::clamp(1 - world->getWeatherTransition(), 0.f, 1.f);
+                result += (value(next) - result) * toNext;
+            }
+            // Weather records with a hidden sun disc also scatter strongly.
+            result = std::max(result, 1 - std::clamp(world->getSunVisibility(), 0.f, 1.f));
+            return std::isfinite(result) ? std::clamp(result, 0.f, 1.f) : 0.f;
+        }
+        float mWeatherShadowDiffusion = 0;
+        double mSmallCasterPixels = 0;
+        double mShadowMapPixels = 1024;
+
+        // Per-frame settings snapshot (wareya PBR, parallax, terrain blending).
+        bool mFrameExterior = false;
+        bool mWareyaPbr = false;
+        bool mTerrainBlendActive = false;
+        bool mTerrainBlendCapture = false;
+        float mTerrainBlendDistance = 40;
+        std::uint32_t mFrameFeatures = 0;
+        std::vector<LeafRequest> mDeferredLeaves;
+        std::unordered_map<const osg::Drawable*, bool> mStaticSurfaces;
+
+        // Point-light shadows.
+        struct PointCandidate
+        {
+            const SceneUtil::LightSource* mSource;
+            osg::Vec3d mPosition;
+            double mRadius;
+            double mScore;
+        };
+        bool mPointShadowCapture = false;
+        std::array<PointShadowSlot, Render::PointShadowSet::MaxLights> mPointSlots;
+        unsigned mPointShadowCount = 0;
+        std::vector<PointCandidate> mPointCandidates;
+        double mPointFadeTime = 0;
+        std::unique_ptr<GpuTexture> mPointAtlas, mPointAtlasDepth;
+        unsigned mPointAtlasFace = 0;
+        std::shared_ptr<Render::PointShadowSet> mPointShadowSet;
+        std::uint64_t mPointAtlasGeneration = 1;
+        // Lights redrawn / reused from cache since the last diagnostics report.
+        unsigned mPointShadowRowsRendered = 0, mPointShadowRowsCached = 0;
+        osg::observer_ptr<SceneUtil::LightManager> mLightManager;
     };
 
     VulkanFrameDriver::VulkanFrameDriver(osgViewer::Viewer& viewer, const Render::BackendOptions& options)

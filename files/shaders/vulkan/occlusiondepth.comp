@@ -1,0 +1,56 @@
+#version 450
+// GPU occlusion culling input: reduce the scene depth of a finished frame to the
+// farthest view distance in each screen tile. The CPU cull tests object bounds
+// against this grid a frame or two later (conservative: farthest per tile).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D sceneDepth;
+layout(std430, set = 0, binding = 1) writeonly buffer Tiles
+{
+    float farthest[];
+};
+
+layout(push_constant) uniform Parameters
+{
+    vec4 depthProjection; // view distance from depth d: |(y - d*w) / (d*z - x)|
+    ivec4 region; // scene x, y (texels), width, height
+    ivec4 tiles; // tile width, tile height, tiles x, tiles y
+    ivec4 flags; // x: source rows run bottom-up, y: reversed depth, z: ignore nearer than
+}
+p;
+
+void main()
+{
+    ivec2 tile = ivec2(gl_GlobalInvocationID.xy);
+    if (tile.x >= p.tiles.z || tile.y >= p.tiles.w)
+        return;
+    ivec2 limit = textureSize(sceneDepth, 0) - 1;
+    float result = 0.0;
+    for (int y = 0; y < p.tiles.y; ++y)
+    {
+        // Screen row counted from the bottom of the scene region.
+        int row = tile.y * p.tiles.y + y;
+        if (row >= p.region.w)
+            break;
+        int sourceRow = p.flags.x != 0 ? p.region.y + row : p.region.y + p.region.w - 1 - row;
+        for (int x = 0; x < p.tiles.x; ++x)
+        {
+            int column = tile.x * p.tiles.x + x;
+            if (column >= p.region.z)
+                break;
+            float depth = texelFetch(sceneDepth, clamp(ivec2(p.region.x + column, sourceRow), ivec2(0), limit), 0).r;
+            bool empty = p.flags.y != 0 ? depth <= 0.0 : depth >= 1.0;
+            float denominator = depth * p.depthProjection.z - p.depthProjection.x;
+            float distance = empty || abs(denominator) < 1e-12
+                ? uintBitsToFloat(0x7f800000u)
+                : abs((p.depthProjection.y - depth * p.depthProjection.w) / denominator);
+            // Camera-attached geometry (first-person arms, weapons) moves with
+            // the view, so it must never occlude anything in a later frame.
+            if (distance < float(p.flags.z))
+                distance = uintBitsToFloat(0x7f800000u);
+            result = max(result, distance);
+        }
+    }
+    farthest[tile.y * p.tiles.z + tile.x] = result;
+}

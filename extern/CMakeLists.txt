@@ -192,6 +192,11 @@ endif()
 add_subdirectory(smhasher)
 add_subdirectory(maskedoc)
 
+option(OPENMW_BUILD_FSR "Build AMD FidelityFX FSR 3.1 for the Vulkan renderer" ON)
+if(OPENMW_BUILD_VULKAN_RENDERER AND OPENMW_BUILD_FSR)
+    add_subdirectory(fidelityfx)
+endif()
+
 if (BUILD_BENCHMARKS AND NOT OPENMW_USE_SYSTEM_BENCHMARK)
 
     set(BENCHMARK_ENABLE_TESTING OFF)

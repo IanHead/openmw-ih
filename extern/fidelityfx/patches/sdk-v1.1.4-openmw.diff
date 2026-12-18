@@ -1,0 +1,389 @@
+diff -ruN a/sdk/include/FidelityFX/gpu/fsr1/ffx_fsr1.h b/sdk/include/FidelityFX/gpu/fsr1/ffx_fsr1.h
+--- a/sdk/include/FidelityFX/gpu/fsr1/ffx_fsr1.h	2026-12-18 13:21:43.832438540 +1100
++++ b/sdk/include/FidelityFX/gpu/fsr1/ffx_fsr1.h	2026-12-18 13:21:43.844438484 +1100
+@@ -748,9 +748,10 @@
+      // Immediate constants for peak range.
+      FfxFloat32x2 peakC = FfxFloat32x2(1.0, -1.0 * 4.0);
+      // Limiters, these need to be high precision RCPs.
+-     FfxFloat32 hitMinR = mn4R * ffxReciprocal(FfxFloat32(4.0) * mx4R);
+-     FfxFloat32 hitMinG = mn4G * ffxReciprocal(FfxFloat32(4.0) * mx4G);
+-     FfxFloat32 hitMinB = mn4B * ffxReciprocal(FfxFloat32(4.0) * mx4B);
++     const FfxFloat32 lowerLimiterMultiplier = ffxSaturate(eL / ffxMin(ffxMin3(bL, dL, fL), hL));
++     FfxFloat32 hitMinR = mn4R * ffxReciprocal(FfxFloat32(4.0) * mx4R) * lowerLimiterMultiplier;
++     FfxFloat32 hitMinG = mn4G * ffxReciprocal(FfxFloat32(4.0) * mx4G) * lowerLimiterMultiplier;
++     FfxFloat32 hitMinB = mn4B * ffxReciprocal(FfxFloat32(4.0) * mx4B) * lowerLimiterMultiplier;
+      FfxFloat32 hitMaxR = (peakC.x - mx4R) * ffxReciprocal(FfxFloat32(4.0) * mn4R + peakC.y);
+      FfxFloat32 hitMaxG = (peakC.x - mx4G) * ffxReciprocal(FfxFloat32(4.0) * mn4G + peakC.y);
+      FfxFloat32 hitMaxB = (peakC.x - mx4B) * ffxReciprocal(FfxFloat32(4.0) * mn4B + peakC.y);
+@@ -848,9 +849,10 @@
+   // Immediate constants for peak range.
+   FfxFloat16x2 peakC=FfxFloat16x2(1.0,-1.0*4.0);
+   // Limiters, these need to be high precision RCPs.
+-  FfxFloat16 hitMinR=mn4R*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mx4R);
+-  FfxFloat16 hitMinG=mn4G*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mx4G);
+-  FfxFloat16 hitMinB=mn4B*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mx4B);
++  const FfxFloat16 lowerLimiterMultiplier = ffxSaturate(eL / min(ffxMin3Half(bL, dL, fL), hL));
++  FfxFloat16 hitMinR=mn4R*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mx4R) * lowerLimiterMultiplier;
++  FfxFloat16 hitMinG=mn4G*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mx4G) * lowerLimiterMultiplier;
++  FfxFloat16 hitMinB=mn4B*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mx4B) * lowerLimiterMultiplier;
+   FfxFloat16 hitMaxR=(peakC.x-mx4R)*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mn4R+peakC.y);
+   FfxFloat16 hitMaxG=(peakC.x-mx4G)*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mn4G+peakC.y);
+   FfxFloat16 hitMaxB=(peakC.x-mx4B)*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16(4.0)*mn4B+peakC.y);
+@@ -967,9 +969,10 @@
+   // Immediate constants for peak range.
+   FfxFloat16x2 peakC=FfxFloat16x2(1.0,-1.0*4.0);
+   // Limiters, these need to be high precision RCPs.
+-  FfxFloat16x2 hitMinR=mn4R*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mx4R);
+-  FfxFloat16x2 hitMinG=mn4G*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mx4G);
+-  FfxFloat16x2 hitMinB=mn4B*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mx4B);
++  const FfxFloat16x2 lowerLimiterMultiplier = ffxSaturate(eL / min(ffxMin3Half(bL, dL, fL), hL));
++  FfxFloat16x2 hitMinR=mn4R*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mx4R) * lowerLimiterMultiplier;
++  FfxFloat16x2 hitMinG=mn4G*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mx4G) * lowerLimiterMultiplier;
++  FfxFloat16x2 hitMinB=mn4B*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mx4B) * lowerLimiterMultiplier;
+   FfxFloat16x2 hitMaxR=(peakC.x-mx4R)*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mn4R+peakC.y);
+   FfxFloat16x2 hitMaxG=(peakC.x-mx4G)*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mn4G+peakC.y);
+   FfxFloat16x2 hitMaxB=(peakC.x-mx4B)*ffxReciprocalHalf(FFX_BROADCAST_FLOAT16X2(4.0)*mn4B+peakC.y);
+diff -ruN a/sdk/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h b/sdk/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h
+--- a/sdk/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h	2026-12-18 13:21:43.936438051 +1100
++++ b/sdk/include/FidelityFX/gpu/fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h	2026-12-18 13:21:43.951784149 +1100
+@@ -395,7 +395,10 @@
+ #endif
+ 
+ #if defined(FSR3UPSCALER_BIND_UAV_LUMA_HISTORY)
+-layout (set = 0, binding = FSR3UPSCALER_BIND_UAV_LUMA_HISTORY, rgba8) uniform image2D  rw_luma_history;
++// OpenMW: was rgba8, but the host creates FSR3UPSCALER_LumaHistory1/2 as R16G16B16A16_FLOAT (ffx_fsr3upscaler.cpp) and the
++// HLSL path declares an untyped float4 UAV. A Format operand that differs from the view format is undefined behaviour
++// (flagged by the Vulkan validation layer).
++layout (set = 0, binding = FSR3UPSCALER_BIND_UAV_LUMA_HISTORY, rgba16f) uniform image2D  rw_luma_history;
+ 
+ void StoreLumaHistory(FfxInt32x2 iPxPos, FfxFloat32x4 fLumaHistory)
+ {
+diff -ruN a/sdk/include/FidelityFX/host/backends/vk/ffx_vk.h b/sdk/include/FidelityFX/host/backends/vk/ffx_vk.h
+--- a/sdk/include/FidelityFX/host/backends/vk/ffx_vk.h	2026-12-18 13:21:45.356431343 +1100
++++ b/sdk/include/FidelityFX/host/backends/vk/ffx_vk.h	2026-12-18 13:21:45.372431264 +1100
+@@ -102,6 +102,27 @@
+ /// @ingroup VKBackend
+ FFX_API FfxDevice ffxGetDeviceVK(VkDeviceContext* vkDeviceContext);
+ 
++/// OpenMW addition (not upstream): the optional device features the host actually ENABLED on its VkDevice.
++///
++/// Upstream's capability query reports what the physical device SUPPORTS, and the effects choose shader
++/// variants from that (fp16 permutations, wave64 via VK_EXT_subgroup_size_control, AMD device-coherent
++/// memory, synchronization2 / buffer markers for breadcrumbs). Inside a host that did not enable those
++/// features that is invalid usage. Every flag here is ANDed with the detected support. Until this function
++/// is called all of them are treated as false (fp32 shaders, driver-default subgroup size, no breadcrumbs
++/// extras), which works on any device that meets the base requirements.
++typedef struct FfxVkEnabledFeaturesOMW {
++    bool shaderFloat16AndInt16;          ///< VkPhysicalDeviceVulkan12Features::shaderFloat16 AND VkPhysicalDeviceFeatures::shaderInt16 enabled (the 16-bit SPIR-V declares Float16 + Int16).
++    bool subgroupSizeControl;            ///< VK_EXT_subgroup_size_control (or VK 1.3) with the subgroupSizeControl feature enabled.
++    bool deviceCoherentMemoryAMD;        ///< VK_AMD_device_coherent_memory with deviceCoherentMemory enabled (breadcrumbs only).
++    bool synchronization2;               ///< VK_KHR_synchronization2 with synchronization2 enabled (breadcrumbs only).
++    bool bufferMarkerAMD;                ///< VK_AMD_buffer_marker enabled (breadcrumbs only).
++    bool storageBufferArrayNonUniformIndexing; ///< descriptorIndexing: shaderStorageBufferArrayNonUniformIndexing enabled.
++} FfxVkEnabledFeaturesOMW;
++
++/// OpenMW addition: declare the enabled features (see <c><i>FfxVkEnabledFeaturesOMW</i></c>). Process-global;
++/// call before creating any effect context. Passing NULL restores the conservative all-false default.
++FFX_API void ffxSetEnabledFeaturesVKOMW(const FfxVkEnabledFeaturesOMW* enabledFeatures);
++
+ /// Populate an interface with pointers for the VK backend.
+ ///
+ /// @param [out] backendInterface           A pointer to a <c><i>FfxInterface</i></c> structure to populate with pointers.
+diff -ruN a/sdk/include/FidelityFX/host/ffx_fsr3upscaler.h b/sdk/include/FidelityFX/host/ffx_fsr3upscaler.h
+--- a/sdk/include/FidelityFX/host/ffx_fsr3upscaler.h	2026-12-18 13:21:45.548430436 +1100
++++ b/sdk/include/FidelityFX/host/ffx_fsr3upscaler.h	2026-12-18 13:21:45.560430378 +1100
+@@ -43,7 +43,7 @@
+ /// FidelityFX Super Resolution 3 patch version.
+ ///
+ /// @ingroup ffxFsr3Upscaler
+-#define FFX_FSR3UPSCALER_VERSION_PATCH      (4)
++#define FFX_FSR3UPSCALER_VERSION_PATCH      (5)
+ 
+ /// FidelityFX Super Resolution 3 context count
+ /// 
+diff -ruN a/sdk/include/FidelityFX/host/ffx_types.h b/sdk/include/FidelityFX/host/ffx_types.h
+--- a/sdk/include/FidelityFX/host/ffx_types.h	2026-12-18 13:21:45.776429358 +1100
++++ b/sdk/include/FidelityFX/host/ffx_types.h	2026-12-18 13:21:45.789838168 +1100
+@@ -77,7 +77,15 @@
+ #define FFX_API __declspec(dllexport)
+ #endif // #if defined (FFX_GCC)
+ 
++#ifndef FFX_SDK_DEFAULT_CONTEXT_SIZE  // Linux port: overridable; wchar_t is 4 bytes, so the private contexts are larger
++#if defined(_WIN32)
+ #define FFX_SDK_DEFAULT_CONTEXT_SIZE (1024 * 128)
++#else
++// OpenMW: default to the doubled size on non-Windows so every consumer sees the same value even
++// without the PUBLIC compile definition (measured FSR3 upscaler private context: 837,848 bytes).
++#define FFX_SDK_DEFAULT_CONTEXT_SIZE (1024 * 256)
++#endif
++#endif
+ 
+ /// Maximum supported number of simultaneously bound SRVs.
+ ///
+diff -ruN a/sdk/include/FidelityFX/host/ffx_util.h b/sdk/include/FidelityFX/host/ffx_util.h
+--- a/sdk/include/FidelityFX/host/ffx_util.h	2026-12-18 13:21:45.846887672 +1100
++++ b/sdk/include/FidelityFX/host/ffx_util.h	2026-12-18 13:21:45.864428942 +1100
+@@ -22,6 +22,11 @@
+ 
+ #pragma once
+ 
++// FidelityFX-SDK-Linux (ychwch) fix: std::popcount (used below in C++20 mode) needs <bit>; MSVC pulls it in
++// transitively, libstdc++ does not.
++#if __cplusplus >= 202002L
++#include <bit>
++#endif
+ #include <FidelityFX/host/ffx_types.h>
+ 
+ /// @defgroup Utils Utilities
+diff -ruN a/sdk/src/backends/vk/ffx_vk.cpp b/sdk/src/backends/vk/ffx_vk.cpp
+--- a/sdk/src/backends/vk/ffx_vk.cpp	2026-12-18 13:21:46.764424688 +1100
++++ b/sdk/src/backends/vk/ffx_vk.cpp	2026-12-18 13:21:46.784424596 +1100
+@@ -35,6 +35,18 @@
+ 
+ #include <vulkan/vulkan.h>
+ 
++// Linux port: the scratch sub-arrays were aligned to 4 bytes. GCC stores to these structs with
++// 16-byte aligned SSE instructions (movaps), which fault on a 4- or 8-byte aligned address.
++#define FFX_VK_SCRATCH_ALIGNMENT 64
++// Linux port: the pool held maxContexts * 512 resources * 50 passes * 4 frames * 10 = 1,024,000
++// descriptors of each type. Measured on RX 9070 XT (RADV, VK_EXT_memory_budget): that pool takes
++// 125.0 MiB of GPU heap inside the host application; this size takes 3.9 MiB. Every set is a pipeline's single layout, whose per-type count is at
++// most FFX_MAX_SAMPLERS (16) static samplers or the shader's reflected bindings (FSR 3.1 maxima,
++// measured from the generated headers: 9 sampled images, 7 storage images, 2 uniform buffers).
++#define FFX_VK_DESCRIPTORS_PER_SET 16
++#define FFX_VK_POOL_DESCRIPTORS_PER_TYPE(contexts) \
++    ((contexts) * FFX_MAX_PASS_COUNT * MAX_PIPELINE_USAGE_PER_FRAME * FFX_MAX_QUEUED_FRAMES * FFX_VK_DESCRIPTORS_PER_SET)
++
+ // prototypes for functions in the interface
+ FfxVersionNumber       GetSDKVersionVK(FfxInterface* backendInterface);
+ FfxErrorCode           GetEffectGpuMemoryUsageVK(FfxInterface* backendInterface, FfxUInt32 effectContextId, FfxEffectMemoryUsage* outVramUsage);
+@@ -64,7 +76,19 @@
+ 
+ static VkDeviceContext sVkDeviceContext = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE };
+ 
++// OpenMW: features the host enabled on its VkDevice; all false until ffxSetEnabledFeaturesVKOMW is called.
++static FfxVkEnabledFeaturesOMW s_enabledFeaturesOMW = {};
++
++FFX_API void ffxSetEnabledFeaturesVKOMW(const FfxVkEnabledFeaturesOMW* enabledFeatures)
++{
++    s_enabledFeaturesOMW = enabledFeatures ? *enabledFeatures : FfxVkEnabledFeaturesOMW{};
++}
++
+ #define MAX_PIPELINE_USAGE_PER_FRAME      (10) // Required to make sure passes that are called more than once per-frame don't have their descriptors overwritten.
++// FidelityFX-SDK-Linux (ychwch) fix: dynamic image views are destroyed FFX_VK_VIEW_QUEUED_FRAMES unregisters after
++// creation. Frame interpolation unregisters twice per frame (prepare and dispatch), so a ring of FFX_MAX_QUEUED_FRAMES
++// slots destroyed views still referenced by in-flight command buffers. The ring holds two unregisters per queued frame.
++#define FFX_VK_VIEW_QUEUED_FRAMES         (FFX_MAX_QUEUED_FRAMES * 2)
+ #define MAX_DESCRIPTOR_SET_LAYOUTS        (64)
+ #define FFX_MAX_BINDLESS_DESCRIPTOR_COUNT (65536)
+ 
+@@ -211,7 +235,7 @@
+ 
+         // UAV offsets
+         uint32_t              nextStaticResourceView;
+-        uint32_t              nextDynamicResourceView[FFX_MAX_QUEUED_FRAMES];
++        uint32_t              nextDynamicResourceView[FFX_VK_VIEW_QUEUED_FRAMES];
+ 
+         // Bindless descriptors
+         uint32_t              bindlessTextureSrvHeapStart;
+@@ -280,14 +304,14 @@
+         vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &numExtensions, nullptr);
+ 
+     uint32_t extensionPropArraySize = sizeof(VkExtensionProperties) * numExtensions;
+-    uint32_t gpuJobDescArraySize = FFX_ALIGN_UP(maxContexts * FFX_MAX_GPU_JOBS * sizeof(FfxGpuJobDescription), sizeof(uint32_t));
+-    uint32_t resourceViewArraySize = FFX_ALIGN_UP(((maxContexts * FFX_MAX_QUEUED_FRAMES * FFX_MAX_RESOURCE_COUNT * 2) + FFX_MAX_BINDLESS_DESCRIPTOR_COUNT) * sizeof(BackendContext_VK::VkResourceView), sizeof(uint32_t));
+-    uint32_t stagingRingBufferArraySize = FFX_ALIGN_UP(maxContexts * FFX_CONSTANT_BUFFER_RING_BUFFER_SIZE, sizeof(uint32_t));
+-    uint32_t pipelineArraySize = FFX_ALIGN_UP(maxContexts * FFX_MAX_PASS_COUNT * sizeof(BackendContext_VK::PipelineLayout), sizeof(uint32_t));
+-    uint32_t resourceArraySize = FFX_ALIGN_UP(maxContexts * FFX_MAX_RESOURCE_COUNT * sizeof(BackendContext_VK::Resource), sizeof(uint32_t));
+-    uint32_t contextArraySize = FFX_ALIGN_UP(maxContexts * sizeof(BackendContext_VK::EffectContext), sizeof(uint32_t));
++    uint32_t gpuJobDescArraySize = FFX_ALIGN_UP(maxContexts * FFX_MAX_GPU_JOBS * sizeof(FfxGpuJobDescription), FFX_VK_SCRATCH_ALIGNMENT);
++    uint32_t resourceViewArraySize = FFX_ALIGN_UP(((maxContexts * FFX_VK_VIEW_QUEUED_FRAMES * FFX_MAX_RESOURCE_COUNT * 2) + FFX_MAX_BINDLESS_DESCRIPTOR_COUNT) * sizeof(BackendContext_VK::VkResourceView), FFX_VK_SCRATCH_ALIGNMENT);
++    uint32_t stagingRingBufferArraySize = FFX_ALIGN_UP(maxContexts * FFX_CONSTANT_BUFFER_RING_BUFFER_SIZE, FFX_VK_SCRATCH_ALIGNMENT);
++    uint32_t pipelineArraySize = FFX_ALIGN_UP(maxContexts * FFX_MAX_PASS_COUNT * sizeof(BackendContext_VK::PipelineLayout), FFX_VK_SCRATCH_ALIGNMENT);
++    uint32_t resourceArraySize = FFX_ALIGN_UP(maxContexts * FFX_MAX_RESOURCE_COUNT * sizeof(BackendContext_VK::Resource), FFX_VK_SCRATCH_ALIGNMENT);
++    uint32_t contextArraySize = FFX_ALIGN_UP(maxContexts * sizeof(BackendContext_VK::EffectContext), FFX_VK_SCRATCH_ALIGNMENT);
+     
+-    return FFX_ALIGN_UP(sizeof(BackendContext_VK) + extensionPropArraySize + gpuJobDescArraySize + resourceViewArraySize + stagingRingBufferArraySize +
++    return FFX_ALIGN_UP(sizeof(BackendContext_VK) + FFX_VK_SCRATCH_ALIGNMENT + extensionPropArraySize + gpuJobDescArraySize + resourceViewArraySize + stagingRingBufferArraySize +
+                             pipelineArraySize + resourceArraySize + contextArraySize,
+                         sizeof(uint64_t));
+ }
+@@ -410,6 +434,11 @@
+             if (requestedProperties == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT && (memProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+                 continue;
+ 
++            // FidelityFX-SDK-Linux (ychwch) fix: AMD device-coherent types need the deviceCoherentMemory feature, which
++            // the host normally does not enable. This loop keeps the *last* match, which on AMD is such a type.
++            if (!(requestedProperties & VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD) && (memProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD))
++                continue;
++
+             bestCandidate = i;
+             outProperties = memProperties.memoryTypes[i].propertyFlags;
+ 
+@@ -419,6 +448,21 @@
+         }
+     }
+ 
++    // Linux port: unified-memory devices (integrated GPUs, Lavapipe) have no device-local type that
++    // is not also host-visible, so the loop above finds nothing. Accept a host-visible one then.
++    if (bestCandidate == UINT32_MAX && requestedProperties == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
++    {
++        for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++)
++        {
++            if ((memRequirements.memoryTypeBits & (1 << i)) && (memProperties.memoryTypes[i].propertyFlags & requestedProperties)
++                && !(memProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD))
++            {
++                bestCandidate = i;
++                outProperties = memProperties.memoryTypes[i].propertyFlags;
++            }
++        }
++    }
++
+     return bestCandidate;
+ }
+ 
+@@ -960,7 +1004,7 @@
+ uint32_t getDynamicResourceViewsStartIndex(uint32_t effectContextId, uint32_t frameIndex)
+ {
+     // dynamic resource views are tracked from the max index
+-    return (effectContextId * FFX_MAX_QUEUED_FRAMES * FFX_MAX_RESOURCE_COUNT * 2) + (frameIndex * FFX_MAX_RESOURCE_COUNT * 2) + (FFX_MAX_RESOURCE_COUNT * 2) - 1;
++    return (effectContextId * FFX_VK_VIEW_QUEUED_FRAMES * FFX_MAX_RESOURCE_COUNT * 2) + (frameIndex * FFX_MAX_RESOURCE_COUNT * 2) + (FFX_MAX_RESOURCE_COUNT * 2) - 1;
+ }
+ 
+ void destroyDynamicViews(BackendContext_VK* backendContext, uint32_t effectContextId, uint32_t frameIndex)
+@@ -1402,13 +1446,13 @@
+         new (&backendContext->uniformBufferMutex) std::mutex();
+ 
+         // Map all of our pointers
+-        uint32_t gpuJobDescArraySize   = FFX_ALIGN_UP(backendContext->maxEffectContexts * FFX_MAX_GPU_JOBS * sizeof(FfxGpuJobDescription), sizeof(uint32_t));
+-        uint32_t resourceViewArraySize = FFX_ALIGN_UP(((backendContext->maxEffectContexts * FFX_MAX_QUEUED_FRAMES * FFX_MAX_RESOURCE_COUNT * 2) + FFX_MAX_BINDLESS_DESCRIPTOR_COUNT) * sizeof(BackendContext_VK::VkResourceView), sizeof(uint32_t));
+-        uint32_t stagingRingBufferArraySize = FFX_ALIGN_UP(backendContext->maxEffectContexts * FFX_CONSTANT_BUFFER_RING_BUFFER_SIZE, sizeof(uint32_t));
+-        uint32_t pipelineArraySize = FFX_ALIGN_UP(backendContext->maxEffectContexts * FFX_MAX_PASS_COUNT * sizeof(BackendContext_VK::PipelineLayout), sizeof(uint32_t));
+-        uint32_t resourceArraySize = FFX_ALIGN_UP(backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * sizeof(BackendContext_VK::Resource), sizeof(uint32_t));
+-        uint32_t contextArraySize = FFX_ALIGN_UP(backendContext->maxEffectContexts * sizeof(BackendContext_VK::EffectContext), sizeof(uint32_t));
+-        uint8_t* pMem = (uint8_t*)((BackendContext_VK*)(backendContext + 1));
++        uint32_t gpuJobDescArraySize   = FFX_ALIGN_UP(backendContext->maxEffectContexts * FFX_MAX_GPU_JOBS * sizeof(FfxGpuJobDescription), FFX_VK_SCRATCH_ALIGNMENT);
++        uint32_t resourceViewArraySize = FFX_ALIGN_UP(((backendContext->maxEffectContexts * FFX_VK_VIEW_QUEUED_FRAMES * FFX_MAX_RESOURCE_COUNT * 2) + FFX_MAX_BINDLESS_DESCRIPTOR_COUNT) * sizeof(BackendContext_VK::VkResourceView), FFX_VK_SCRATCH_ALIGNMENT);
++        uint32_t stagingRingBufferArraySize = FFX_ALIGN_UP(backendContext->maxEffectContexts * FFX_CONSTANT_BUFFER_RING_BUFFER_SIZE, FFX_VK_SCRATCH_ALIGNMENT);
++        uint32_t pipelineArraySize = FFX_ALIGN_UP(backendContext->maxEffectContexts * FFX_MAX_PASS_COUNT * sizeof(BackendContext_VK::PipelineLayout), FFX_VK_SCRATCH_ALIGNMENT);
++        uint32_t resourceArraySize = FFX_ALIGN_UP(backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * sizeof(BackendContext_VK::Resource), FFX_VK_SCRATCH_ALIGNMENT);
++        uint32_t contextArraySize = FFX_ALIGN_UP(backendContext->maxEffectContexts * sizeof(BackendContext_VK::EffectContext), FFX_VK_SCRATCH_ALIGNMENT);
++        uint8_t* pMem = (uint8_t*)FFX_ALIGN_UP((uintptr_t)((BackendContext_VK*)(backendContext + 1)), FFX_VK_SCRATCH_ALIGNMENT);
+ 
+         // Map gpu job array
+         backendContext->pGpuJobs = (FfxGpuJobDescription*)pMem;
+@@ -1485,6 +1529,10 @@
+         backendContext->vkFunctionTable.vkDestroyShaderModule = (PFN_vkDestroyShaderModule)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkDestroyShaderModule");
+         backendContext->vkFunctionTable.vkGetBufferMemoryRequirements = (PFN_vkGetBufferMemoryRequirements)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkGetBufferMemoryRequirements");
+         backendContext->vkFunctionTable.vkGetBufferMemoryRequirements2KHR = (PFN_vkGetBufferMemoryRequirements2KHR)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkGetBufferMemoryRequirements2KHR");
++        // OpenMW: the KHR alias is NULL unless VK_KHR_get_memory_requirements2 was enabled on the device, but the breadcrumbs
++        // setup below calls it whenever the GPU merely lists VK_KHR_dedicated_allocation. Fall back to the Vulkan 1.1 core entry point.
++        if (!backendContext->vkFunctionTable.vkGetBufferMemoryRequirements2KHR)
++            backendContext->vkFunctionTable.vkGetBufferMemoryRequirements2KHR = (PFN_vkGetBufferMemoryRequirements2KHR)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkGetBufferMemoryRequirements2");
+         backendContext->vkFunctionTable.vkGetImageMemoryRequirements = (PFN_vkGetImageMemoryRequirements)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkGetImageMemoryRequirements");
+         backendContext->vkFunctionTable.vkAllocateDescriptorSets = (PFN_vkAllocateDescriptorSets)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkAllocateDescriptorSets");
+         backendContext->vkFunctionTable.vkFreeDescriptorSets = (PFN_vkFreeDescriptorSets)vkDeviceContext->vkDeviceProcAddr(backendContext->device, "vkFreeDescriptorSets");
+@@ -1518,18 +1566,18 @@
+         // create a global descriptor pool to hold all descriptors we'll need
+         VkDescriptorPoolCreateInfo descriptorPoolCreateInfo = {};
+         VkDescriptorPoolSize poolSizes[] = {
+-            { VK_DESCRIPTOR_TYPE_SAMPLER, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
+-            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
+-            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
+-            { VK_DESCRIPTOR_TYPE_SAMPLER, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
+-            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
+-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
++            { VK_DESCRIPTOR_TYPE_SAMPLER, FFX_VK_POOL_DESCRIPTORS_PER_TYPE(backendContext->maxEffectContexts) },
++            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, FFX_VK_POOL_DESCRIPTORS_PER_TYPE(backendContext->maxEffectContexts) },
++            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, FFX_VK_POOL_DESCRIPTORS_PER_TYPE(backendContext->maxEffectContexts) },
++            { VK_DESCRIPTOR_TYPE_SAMPLER, FFX_VK_POOL_DESCRIPTORS_PER_TYPE(backendContext->maxEffectContexts) },
++            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, FFX_VK_POOL_DESCRIPTORS_PER_TYPE(backendContext->maxEffectContexts) },
++            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, FFX_VK_POOL_DESCRIPTORS_PER_TYPE(backendContext->maxEffectContexts) },
+         };
+ 
+         descriptorPoolCreateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+         descriptorPoolCreateInfo.pNext = nullptr;
+         descriptorPoolCreateInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+-        descriptorPoolCreateInfo.poolSizeCount = 5;
++        descriptorPoolCreateInfo.poolSizeCount = sizeof(poolSizes) / sizeof(poolSizes[0]);  // Linux port: was 5, which dropped STORAGE_BUFFER
+         descriptorPoolCreateInfo.pPoolSizes = poolSizes;
+         descriptorPoolCreateInfo.maxSets = backendContext->maxEffectContexts * FFX_MAX_PASS_COUNT * MAX_PIPELINE_USAGE_PER_FRAME * FFX_MAX_QUEUED_FRAMES;
+ 
+@@ -1538,7 +1586,7 @@
+         }
+ 
+         // set bindless resource view to base
+-        backendContext->bindlessBase = (backendContext->maxEffectContexts * FFX_MAX_QUEUED_FRAMES * FFX_MAX_RESOURCE_COUNT * 2);
++        backendContext->bindlessBase = (backendContext->maxEffectContexts * FFX_VK_VIEW_QUEUED_FRAMES * FFX_MAX_RESOURCE_COUNT * 2);
+ 
+         // allocate dynamic uniform buffer
+         {
+@@ -1735,8 +1783,8 @@
+ 
+             effectContext.nextStaticResource = (i * FFX_MAX_RESOURCE_COUNT) + 1;
+             effectContext.nextDynamicResource = getDynamicResourcesStartIndex(i);
+-            effectContext.nextStaticResourceView = (i * FFX_MAX_QUEUED_FRAMES * FFX_MAX_RESOURCE_COUNT * 2);
+-            for (uint32_t frameIndex = 0; frameIndex < FFX_MAX_QUEUED_FRAMES; ++frameIndex)
++            effectContext.nextStaticResourceView = (i * FFX_VK_VIEW_QUEUED_FRAMES * FFX_MAX_RESOURCE_COUNT * 2);
++            for (uint32_t frameIndex = 0; frameIndex < FFX_VK_VIEW_QUEUED_FRAMES; ++frameIndex)
+             {
+                 effectContext.nextDynamicResourceView[frameIndex] = getDynamicResourceViewsStartIndex(i, frameIndex);
+             }
+@@ -2087,6 +2135,22 @@
+         }
+     }
+ 
++    // OpenMW: only report what the host enabled on its VkDevice (see ffxSetEnabledFeaturesVKOMW).
++    const FfxVkEnabledFeaturesOMW& enabled = s_enabledFeaturesOMW;
++    deviceCapabilities->fp16Supported = deviceCapabilities->fp16Supported && enabled.shaderFloat16AndInt16;
++    if (!enabled.subgroupSizeControl)
++    {
++        // Same values upstream reports when VK_EXT_subgroup_size_control is absent: no required subgroup size is
++        // ever requested, and the LUT-Lanczos (wave32/64) selection stays off.
++        deviceCapabilities->waveLaneCountMin = 32;
++        deviceCapabilities->waveLaneCountMax = 32;
++    }
++    deviceCapabilities->deviceCoherentMemorySupported = deviceCapabilities->deviceCoherentMemorySupported && enabled.deviceCoherentMemoryAMD;
++    deviceCapabilities->extendedSynchronizationSupported = deviceCapabilities->extendedSynchronizationSupported && enabled.synchronization2;
++    deviceCapabilities->bufferMarkerSupported = deviceCapabilities->bufferMarkerSupported && enabled.bufferMarkerAMD;
++    deviceCapabilities->shaderStorageBufferArrayNonUniformIndexing =
++        deviceCapabilities->shaderStorageBufferArrayNonUniformIndexing && enabled.storageBufferArrayNonUniformIndexing;
++
+     return FFX_OK;
+ }
+ 
+@@ -2107,7 +2171,7 @@
+         }
+     }
+ 
+-    for (uint32_t frameIndex = 0; frameIndex < FFX_MAX_QUEUED_FRAMES; ++frameIndex)
++    for (uint32_t frameIndex = 0; frameIndex < FFX_VK_VIEW_QUEUED_FRAMES; ++frameIndex)
+         destroyDynamicViews(backendContext, effectContextId, frameIndex);
+ 
+     // clean up descriptor set layouts
+@@ -2843,7 +2907,7 @@
+     effectContext.nextDynamicResource = dynamicResourceIndexStart;
+ 
+     // destroy the views of the next frame
+-    effectContext.frameIndex = (effectContext.frameIndex + 1) % FFX_MAX_QUEUED_FRAMES;
++    effectContext.frameIndex = (effectContext.frameIndex + 1) % FFX_VK_VIEW_QUEUED_FRAMES;
+     destroyDynamicViews(backendContext, effectContextId, effectContext.frameIndex);
+ 
+     return FFX_OK;
+diff -ruN a/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp b/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp
+--- a/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp	2026-12-18 13:21:49.024414011 +1100
++++ b/sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp	2026-12-18 13:21:49.066140540 +1100
+@@ -423,6 +423,13 @@
+         canForceWave64 = false;
+     }
+ 
++    // OpenMW (from FidelityFX-SDK-Linux, ychwch): always use the analytic ("reference") Lanczos permutations.
++    // Built with glslang, the REPROJECT_USE_LANCZOS_TYPE=1 (LUT) permutations miscompile: the history resample
++    // degenerates into a strong low-pass and the converged output is visibly soft. The OpenMW shader build also
++    // aliases the LUT permutations to the analytic ones (tools/ffx_gen_permutations.py --alias), so they cannot
++    // be selected even if this line is removed.
++    useLut = false;
++
+     // Work out what permutation to load.
+     uint32_t contextFlags = context->contextDescription.flags;
+ 

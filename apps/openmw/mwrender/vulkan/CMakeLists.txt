@@ -42,12 +42,33 @@ foreach(shader basic.vert basic.frag pbr.vert pbr.frag)
         DEPENDS "${source}" "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/heightfog.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/sceneinstance.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/pbr.glsl"
+            "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/pbrwareya.glsl"
+            "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/pointshadows.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/pbrenvironment.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/srgb.glsl"
         VERBATIM
     )
     list(APPEND vulkan_shader_outputs "${output}")
 endforeach()
+# Compute passes: FSR input preparation and GPU occlusion depth reduction.
+foreach(compute fsrprepare occlusiondepth)
+    set(compute_output "${vulkan_resource_root}/resources/shaders/vulkan/${compute}.comp.spv")
+    add_custom_command(OUTPUT "${compute_output}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${vulkan_resource_root}/resources/shaders/vulkan"
+        COMMAND "${OPENMW_GLSLANG_VALIDATOR}" --target-env vulkan1.1 -V
+            "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/${compute}.comp" -o "${compute_output}"
+        DEPENDS "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/${compute}.comp"
+        VERBATIM
+    )
+    list(APPEND vulkan_shader_outputs "${compute_output}")
+endforeach()
+
+# AMD FidelityFX FSR 3.1 (extern/fidelityfx), optional.
+if(TARGET openmw_ffx)
+    target_link_libraries(openmw-renderer-vulkan PRIVATE openmw_ffx)
+    target_compile_definitions(openmw-renderer-vulkan PRIVATE OPENMW_VULKAN_FSR=1)
+endif()
+
 add_custom_target(openmw-vulkan-shaders DEPENDS ${vulkan_shader_outputs})
 add_dependencies(openmw-renderer-vulkan openmw-vulkan-shaders)
 

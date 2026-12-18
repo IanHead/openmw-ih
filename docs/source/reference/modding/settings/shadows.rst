@@ -193,3 +193,89 @@ Shadows Settings
 
    Minimum near/far ratio for Light Space Perspective Shadow Map.
    Controls distribution of shadow detail near and far from the camera.
+
+.. omw-setting::
+   :title: shadow caster extrusion limit
+   :type: float
+   :range: 0 or greater
+   :default: 8192
+
+   Caps how far towards the sun the shadow volume extends to catch casters
+   outside the view. Lower values draw fewer casters; 0 removes the cap.
+
+.. omw-setting::
+   :title: shadow small caster pixels
+   :type: float
+   :range: 0 to 8
+   :default: 1.5
+
+   Vulkan only. Casters covering fewer shadow-map texels than this are not
+   drawn into the shadow map. 0 draws every caster.
+
+.. omw-setting::
+   :title: weather shadow diffusion
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan only. Overcast, foggy and stormy weather softens and lightens sun
+   shadows, blending smoothly through weather transitions.
+
+.. omw-setting::
+   :title: point light shadows interior
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan only. The nearest local lights cast shadows in interiors.
+
+.. omw-setting::
+   :title: point light shadows exterior
+   :type: boolean
+   :range: true, false
+   :default: false
+
+   Vulkan only. The nearest local lights cast shadows in exteriors.
+
+.. omw-setting::
+   :title: point light shadow count
+   :type: int
+   :range: 1 to 4
+   :default: 4
+
+   Maximum number of shadowed point lights. Each one renders six shadow map
+   faces per frame.
+
+.. omw-setting::
+   :title: point light shadow resolution
+   :type: int
+   :range: 128 to 1024
+   :default: 512
+
+   Size in texels of each point-light shadow face.
+
+.. omw-setting::
+   :title: shadow filtering
+   :type: string
+   :range: pcss, pcf, hard
+   :default: pcss
+
+   Vulkan only. How sun shadows are sampled. ``pcss`` (percentage-closer soft
+   shadows) sizes the blur from the sun's real angular size and the distance
+   between caster and receiver. Shadows stay crisp where objects meet the
+   ground and soften further away, which also removes the stair-stepped edges
+   of the shadow map. Overcast weather enlarges the effective light (see
+   ``weather shadow diffusion``). ``pcf`` uses a fixed soft filter, and
+   ``hard`` the single bilinear lookup of the classic renderer, which still
+   softens when ``soft shadows`` is enabled or under cloud.
+
+.. omw-setting::
+   :title: point light shadow caching
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan only. Keeps a light's six shadow faces from earlier frames while the
+   light and every shadow caster in its range are unchanged, and redraws them
+   only when something moves, animates or appears. A torch in a still room then
+   costs almost nothing after its first frame.

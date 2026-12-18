@@ -8,6 +8,8 @@
 #include <osg/Vec3f>
 
 #include <atomic>
+#include <memory>
+#include <mutex>
 #include <vector>
 
 namespace osgUtil
@@ -24,6 +26,38 @@ class MaskedOcclusionCulling;
 
 namespace SceneUtil
 {
+    /// Farthest view distance per screen tile of a rendered frame, built on the
+    /// GPU from the real scene depth and read back asynchronously (Vulkan).
+    struct GpuOcclusionDepth
+    {
+        unsigned mWidth = 0, mHeight = 0;
+        /// Row 0 is the bottom of the screen; sky/unwritten tiles are +infinity.
+        std::vector<float> mFarthest;
+        /// Unjittered view-projection of the frame that produced the depth.
+        osg::Matrixd mViewProjection;
+        osg::Vec3d mEye;
+    };
+
+    /// Single-producer publication point between the renderer and cull callbacks.
+    class GpuOcclusionFeed
+    {
+    public:
+        static void publish(std::shared_ptr<const GpuOcclusionDepth> depth)
+        {
+            std::lock_guard lock(sMutex);
+            sLatest = std::move(depth);
+        }
+        static std::shared_ptr<const GpuOcclusionDepth> latest()
+        {
+            std::lock_guard lock(sMutex);
+            return sLatest;
+        }
+
+    private:
+        static inline std::mutex sMutex;
+        static inline std::shared_ptr<const GpuOcclusionDepth> sLatest;
+    };
+
     /// Wraps Intel's Masked Software Occlusion Culling library.
     /// Provides a CPU-based hierarchical depth buffer for occlusion testing during cull traversal.
     class OcclusionCuller : public osg::Referenced
@@ -70,7 +104,12 @@ namespace SceneUtil
         /// Use for conservative object and drawable bounds of any size.
         bool testVisibleAABB(const osg::BoundingBox& worldBB) const;
 
-        bool isActive() const { return mMOC != nullptr; }
+        bool isActive() const { return mMOC != nullptr || mGpuMode; }
+
+        /// GPU mode (Vulkan): no CPU occluder rasterization; occludees are tested
+        /// against the latest GpuOcclusionFeed depth in the view that produced it.
+        void setGpuMode(bool enabled) { mGpuMode = enabled; }
+        bool gpuMode() const { return mGpuMode; }
         bool isFrameActive() const { return mFrameActive; }
         void endFrame()
         {
@@ -176,7 +215,11 @@ namespace SceneUtil
 
     private:
         bool testVisibleAABBImpl(MaskedOcclusionCulling* moc, const ProjectedBounds& projected) const;
+        bool testVisibleGpu(const osg::BoundingBox& worldBB) const;
 
+        bool mGpuMode = false;
+        std::shared_ptr<const GpuOcclusionDepth> mGpuDepth;
+        double mGpuMargin = 0;
         MaskedOcclusionCulling* mMOC;
         MaskedOcclusionCulling* mMOCTerrainOnly; // terrain-only snapshot for building visibility tests
         osg::Matrixd mViewProjection;

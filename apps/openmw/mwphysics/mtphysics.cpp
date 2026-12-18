@@ -183,6 +183,7 @@ namespace
                 }
                 actor->updateCollisionObjectPosition();
                 frameData.mOldHeight = frameData.mPosition.z();
+                frameData.mStepDelta = 0;
                 const auto rotation = actor->getPtr().getRefData().getPosition().asRotationVec3();
                 frameData.mRotation = osg::Vec2f(rotation.x(), rotation.z());
                 frameData.mInertia = actor->getInertialForce();
@@ -271,6 +272,8 @@ namespace
                 actor->setStuckFrames(frameData.mStuckFrames);
                 if (mAdvanceSimulation)
                 {
+                    if (frameData.mStepDelta != 0 && Settings::game().mSmoothStepping)
+                        actor->addStepSnap(frameData.mStepDelta, 64.f);
                     MWWorld::Ptr standingOn;
                     if (frameData.mStandingOn != nullptr)
                     {

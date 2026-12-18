@@ -21,6 +21,9 @@ layout(push_constant) uniform SceneState
     vec4 worldUp;
     vec4 hemisphere;
     vec4 heightFog;
+    vec4 viewUp;
+    uvec4 features;
+    vec4 depthProjection;
 } fog;
 
 layout(location = 0) in vec3 inPosition;

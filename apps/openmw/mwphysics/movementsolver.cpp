@@ -22,6 +22,8 @@
 #include "stepper.hpp"
 #include "trace.h"
 
+#include <osg/Vec2f>
+
 #include <algorithm>
 #include <cmath>
 
@@ -186,6 +188,16 @@ namespace MWPhysics
         }
 
         Stepper stepper(collisionWorld, actor.mCollisionObject);
+        // Vertical jumps that walking a walkable slope cannot explain (stairs,
+        // ledges). Reported for visual smoothing only; physics is unaffected.
+        float stepDelta = 0;
+        const auto discontinuity = [](const osg::Vec3f& from, const osg::Vec3f& to) {
+            const float rise = to.z() - from.z();
+            const float horizontal = osg::Vec2f(to.x() - from.x(), to.y() - from.y()).length();
+            // Steepest walkable slope (46 degrees) plus a little ground-offset slack.
+            const float excess = std::abs(rise) - horizontal * 1.1f - 2.f * sGroundOffset;
+            return excess > 0 ? std::copysign(excess, rise) : 0.f;
+        };
         osg::Vec3f origVelocity = velocity;
         osg::Vec3f newPosition = actor.mPosition;
         /*
@@ -264,8 +276,12 @@ namespace MWPhysics
             {
                 if (actor.mIsAquatic && newPosition.z() + actor.mHalfExtentsZ > actor.mWaterlevel)
                     newPosition = oldPosition;
-                else if (!actor.mFlying && actor.mPosition.z() >= swimlevel)
-                    forceGroundTest = true;
+                else
+                {
+                    stepDelta += discontinuity(oldPosition, newPosition);
+                    if (!actor.mFlying && actor.mPosition.z() >= swimlevel)
+                        forceGroundTest = true;
+                }
             }
             else
             {
@@ -397,6 +413,7 @@ namespace MWPhysics
                         actor.mWalkingOnWater = true;
                     if (!actor.mFlying && !isOnSlope)
                     {
+                        const osg::Vec3f beforeSnap = newPosition;
                         if (tracer.mFraction * dropDistance > sGroundOffset)
                             newPosition.z() = tracer.mEndPos.z() + sGroundOffset;
                         else
@@ -405,6 +422,16 @@ namespace MWPhysics
                             tracer.doTrace(actor.mCollisionObject, newPosition,
                                 newPosition + osg::Vec3f(0, 0, 2 * sGroundOffset), collisionWorld);
                             newPosition = (newPosition + tracer.mEndPos) / 2.0;
+                        }
+                        // Stepping down a ledge while walking: measure against this
+                        // tick's horizontal travel so slopes do not count.
+                        if (actor.mIsOnGround)
+                        {
+                            osg::Vec3f from = actor.mPosition;
+                            from.z() = beforeSnap.z();
+                            const float drop = discontinuity(from, newPosition);
+                            if (drop < 0)
+                                stepDelta += drop;
                         }
                     }
                 }
@@ -444,6 +471,7 @@ namespace MWPhysics
 
         actor.mIsOnGround = isOnGround;
         actor.mIsOnSlope = isOnSlope;
+        actor.mStepDelta += stepDelta;
 
         actor.mPosition = newPosition;
         // remove what was added earlier in compensating for doTrace not taking interior transformation into account

@@ -456,6 +456,49 @@
                             <Property key="TextAlign" value="Right"/>
                         </Widget>
 
+                        <!-- Terrain Blending (Vulkan) -->
+                        <Widget type="HBox" position="0 178 352 24" align="Left Top HStretch">
+                            <Widget type="AutoSizedButton" skin="MW_Button">
+                                <UserString key="SettingCategory" value="Terrain"/>
+                                <UserString key="SettingName" value="terrain blending"/>
+                                <UserString key="SettingType" value="CheckButton"/>
+                            </Widget>
+                            <Widget type="AutoSizedTextBox" skin="SandText">
+                                <Property key="Caption" value="#{OMWEngine:TerrainBlending}"/>
+                                <UserString key="ToolTipType" value="Layout"/>
+                                <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                <UserString key="Caption_Text" value="#{OMWEngine:TerrainBlendingTooltip}"/>
+                            </Widget>
+                        </Widget>
+
+                        <!-- AMD FSR 3.1 (Vulkan) -->
+                        <Widget type="HBox" position="0 208 352 24" align="Left Top HStretch">
+                            <Widget type="AutoSizedButton" skin="MW_Button">
+                                <UserString key="SettingCategory" value="Video"/>
+                                <UserString key="SettingName" value="fsr upscaling"/>
+                                <UserString key="SettingType" value="CheckButton"/>
+                            </Widget>
+                            <Widget type="AutoSizedTextBox" skin="SandText">
+                                <Property key="Caption" value="#{OMWEngine:FsrUpscaling}"/>
+                                <UserString key="ToolTipType" value="Layout"/>
+                                <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                <UserString key="Caption_Text" value="#{OMWEngine:FsrUpscalingTooltip}"/>
+                            </Widget>
+                        </Widget>
+                        <Widget type="HBox" position="0 238 352 24" align="Left Top HStretch">
+                            <Widget type="AutoSizedButton" skin="MW_Button">
+                                <UserString key="SettingCategory" value="Video"/>
+                                <UserString key="SettingName" value="fsr frame generation"/>
+                                <UserString key="SettingType" value="CheckButton"/>
+                            </Widget>
+                            <Widget type="AutoSizedTextBox" skin="SandText">
+                                <Property key="Caption" value="#{OMWEngine:FsrFrameGeneration}"/>
+                                <UserString key="ToolTipType" value="Layout"/>
+                                <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                <UserString key="Caption_Text" value="#{OMWEngine:FsrFrameGenerationTooltip}"/>
+                            </Widget>
+                        </Widget>
+
                     </Widget>
                     <Widget type="TabItem">
                         <Property key="Caption" value=" #{OMWEngine:Water} "/>
@@ -842,25 +885,6 @@
                                 </Widget>
                             </Widget>
 
-                            <!-- Shadow Update Interval -->
-                            <Widget type="HBox" align="Stretch">
-                                <UserString key="HStretch" value="true"/>
-                                <UserString key="VStretch" value="false"/>
-                                <Widget type="AutoSizedTextBox" skin="SandText">
-                                    <Property key="Caption" value="#{OMWEngine:ShadowUpdateInterval}"/>
-                                    <UserString key="ToolTipType" value="Layout"/>
-                                    <UserString key="ToolTipLayout" value="TextToolTip"/>
-                                    <UserString key="Caption_Text" value="#{OMWEngine:ShadowUpdateIntervalTooltip}"/>
-                                </Widget>
-                                <Widget type="ComboBox" skin="MW_ComboBox" position="0 0 80 24" align="Right Top" name="ShadowUpdateInterval">
-                                    <Property key="ReadOnly" value="true"/>
-                                    <Property key="AddItem" value="Off"/>
-                                    <Property key="AddItem" value="2"/>
-                                    <Property key="AddItem" value="3"/>
-                                    <Property key="AddItem" value="4"/>
-                                </Widget>
-                            </Widget>
-
                             <Widget type="HBox" align="Stretch">
                                 <UserString key="HStretch" value="true"/>
                                 <UserString key="VStretch" value="false"/>
@@ -938,6 +962,39 @@
                                     <UserString key="ToolTipType" value="Layout"/>
                                     <UserString key="ToolTipLayout" value="TextToolTip"/>
                                     <UserString key="Caption_Text" value="#{OMWEngine:IndoorShadowsTooltip}"/>
+                                </Widget>
+                            </Widget>
+
+                            <!-- Point Light Shadows (Vulkan) -->
+                            <Widget type="HBox" align="Stretch">
+                                <UserString key="HStretch" value="true"/>
+                                <UserString key="VStretch" value="false"/>
+                                <Widget type="AutoSizedButton" skin="MW_Button">
+                                    <UserString key="SettingCategory" value="Shadows"/>
+                                    <UserString key="SettingName" value="point light shadows interior"/>
+                                    <UserString key="SettingType" value="CheckButton"/>
+                                </Widget>
+                                <Widget type="AutoSizedTextBox" skin="SandText">
+                                    <Property key="Caption" value="#{OMWEngine:PointLightShadowsInterior}"/>
+                                    <UserString key="ToolTipType" value="Layout"/>
+                                    <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                    <UserString key="Caption_Text" value="#{OMWEngine:PointLightShadowsTooltip}"/>
+                                </Widget>
+                            </Widget>
+
+                            <Widget type="HBox" align="Stretch">
+                                <UserString key="HStretch" value="true"/>
+                                <UserString key="VStretch" value="false"/>
+                                <Widget type="AutoSizedButton" skin="MW_Button">
+                                    <UserString key="SettingCategory" value="Shadows"/>
+                                    <UserString key="SettingName" value="point light shadows exterior"/>
+                                    <UserString key="SettingType" value="CheckButton"/>
+                                </Widget>
+                                <Widget type="AutoSizedTextBox" skin="SandText">
+                                    <Property key="Caption" value="#{OMWEngine:PointLightShadowsExterior}"/>
+                                    <UserString key="ToolTipType" value="Layout"/>
+                                    <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                    <UserString key="Caption_Text" value="#{OMWEngine:PointLightShadowsTooltip}"/>
                                 </Widget>
                             </Widget>
 

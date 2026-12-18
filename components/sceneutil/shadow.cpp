@@ -72,9 +72,7 @@ namespace SceneUtil
         mShadowTechnique->setSplitPointUniformLogarithmicRatio(settings.mSplitPointUniformLogarithmicRatio);
         mShadowTechnique->setSplitPointDeltaBias(settings.mSplitPointBias);
 
-        mShadowTechnique->setShadowUpdateInterval(settings.mShadowUpdateInterval);
-        mShadowTechnique->setFrustumExpansion(
-            settings.mShadowFrustumExpansionBase, settings.mShadowFrustumExpansionPerSkip);
+        mShadowTechnique->setCasterExtrusionLimit(settings.mShadowCasterExtrusionLimit);
 
         mShadowTechnique->setPolygonOffset(settings.mPolygonOffsetFactor, settings.mPolygonOffsetUnits);
 

@@ -152,7 +152,21 @@ openmw_configure() {
         "${launcher[@]}" "$@"
 }
 
+is_ubuntu2404_toolchain() {
+    [[ "${OPENMW_ENHANCED_TOOLCHAIN:-archlinux}" == ubuntu2404 ]]
+}
+
+# OPENMW_ENHANCED_TOOLCHAIN=ubuntu2404 (set only by Dockerfile.ubuntu2404)
+# selects the portable Ubuntu 24.04 AppImage toolchain. Unset keeps Arch.
 require_arch_container() {
+    if is_ubuntu2404_toolchain; then
+        if ! grep -qx 'ID=ubuntu' /etc/os-release 2>/dev/null \
+            || ! grep -qx 'VERSION_ID="24.04"' /etc/os-release; then
+            echo 'OPENMW_ENHANCED_TOOLCHAIN=ubuntu2404 requires the Ubuntu 24.04 toolchain container.' >&2
+            exit 1
+        fi
+        return 0
+    fi
     if [[ ! -f /etc/arch-release ]]; then
         echo 'The build container must be Arch Linux. Rebuild the Arch toolchain image.' >&2
         exit 1
@@ -182,6 +196,22 @@ ensure_cmake_build_dir() {
         fi
         if [[ -f "$cache_file" && "$toolchain" != "$old_toolchain" ]]; then
             echo "Arch toolchain packages changed; discarding incompatible CMake objects in ${build_dir}." >&2
+            rm -rf -- "$build_dir"
+        fi
+    elif is_ubuntu2404_toolchain && command -v dpkg-query >/dev/null 2>&1; then
+        # Same invalidation rule for the Ubuntu image: apt packages plus the
+        # manifest of source-built dependencies in /usr/local.
+        toolchain="$(
+            {
+                dpkg-query -W -f '${Package} ${Version}\n' | LC_ALL=C sort
+                cat /usr/local/share/openmw-enhanced/ubuntu2404-deps.txt 2>/dev/null || true
+            } | sha256sum | cut -d ' ' -f 1
+        )"
+        if [[ -f "${build_dir}/.openmw-toolchain" ]]; then
+            read -r old_toolchain < "${build_dir}/.openmw-toolchain" || old_toolchain=""
+        fi
+        if [[ -f "$cache_file" && "$toolchain" != "$old_toolchain" ]]; then
+            echo "Ubuntu toolchain packages changed; discarding incompatible CMake objects in ${build_dir}." >&2
             rm -rf -- "$build_dir"
         fi
     fi

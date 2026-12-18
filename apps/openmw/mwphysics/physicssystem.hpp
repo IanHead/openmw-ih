@@ -90,6 +90,8 @@ namespace MWPhysics
         const float mWaterlevel;
         const float mHalfExtentsZ;
         float mOldHeight;
+        // Vertical discontinuity from stepping/ground snapping in this frame's ticks.
+        float mStepDelta = 0;
         unsigned int mStuckFrames;
         const bool mFlying;
         const bool mWasOnGround;
@@ -193,7 +195,8 @@ namespace MWPhysics
             unsigned int frameNumber, Misc::FrameStats& stats);
 
         /// Apply new positions to actors
-        void moveActors();
+        /// @param dt frame time, for easing visual step offsets.
+        void moveActors(float dt);
         void debugDraw();
 
         std::vector<MWWorld::Ptr> getCollisions(const MWWorld::ConstPtr& ptr, int collisionGroup,

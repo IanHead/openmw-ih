@@ -354,9 +354,13 @@ namespace MWRender
             // Create a no-op placeholder so get() safely returns false until then.
             mOcclusionStorage = std::make_unique<OcclusionStorage>("", mResourceSystem->getVFS());
 
-            const int bufW = SceneUtil::Enhanced::occlusionBufferWidth();
-            const int bufH = SceneUtil::Enhanced::occlusionBufferHeight();
+            // Vulkan tests occludees against real GPU scene depth that the
+            // renderer reads back; no CPU occluder rasterization is needed.
+            const bool gpuOcclusion = Settings::video().mRenderer.get() == "vulkan";
+            const int bufW = gpuOcclusion ? 8 : SceneUtil::Enhanced::occlusionBufferWidth();
+            const int bufH = gpuOcclusion ? 4 : SceneUtil::Enhanced::occlusionBufferHeight();
             mOcclusionCuller = new SceneUtil::OcclusionCuller(bufW, bufH);
+            mOcclusionCuller->setGpuMode(gpuOcclusion);
 
             const float cellWorldSize = Constants::CellSizeInUnits;
             mTerrainOccluder = std::make_unique<Terrain::TerrainOccluder>(mTerrainStorage.get(), cellWorldSize);
@@ -364,7 +368,7 @@ namespace MWRender
             mTerrainOccluder->setLodLevel(SceneUtil::Enhanced::occlusionTerrainLod());
 
             const int radius = SceneUtil::Enhanced::occlusionTerrainRadius();
-            const bool enableTerrain = SceneUtil::Enhanced::occlusionCullingTerrain();
+            const bool enableTerrain = !gpuOcclusion && SceneUtil::Enhanced::occlusionCullingTerrain();
             const bool debugOverlay = SceneUtil::Enhanced::occlusionDebugOverlay();
             const bool debugMessages = SceneUtil::Enhanced::occlusionDebugMessages();
             const bool enableInteriors = SceneUtil::Enhanced::occlusionCullingInteriors();
@@ -384,7 +388,8 @@ namespace MWRender
             const int occluderMeshRes = SceneUtil::Enhanced::occlusionOccluderMeshResolution();
             const int occluderMaxMeshRes = SceneUtil::Enhanced::occlusionOccluderMaxMeshResolution();
             const float occluderMaxDistance = SceneUtil::Enhanced::occlusionOccluderMaxDistance();
-            const bool enableStatics = SceneUtil::Enhanced::occlusionCullingStaticOccluders();
+            const bool enableStatics = !gpuOcclusion && SceneUtil::Enhanced::occlusionCullingStaticOccluders();
+            mOcclusionCuller->setStaticOccludersEnabled(enableStatics);
             mObjects->setOcclusionCuller(mOcclusionCuller, occluderMinRadius, occluderMaxRadius, occluderShrinkFactor,
                 occluderMeshRes, occluderMaxMeshRes, occluderMaxDistance, enableStatics, mOcclusionStorage.get());
             if (mObjectPaging)
@@ -1843,7 +1848,8 @@ namespace MWRender
         const int occluderMeshRes = SceneUtil::Enhanced::occlusionOccluderMeshResolution();
         const int occluderMaxMeshRes = SceneUtil::Enhanced::occlusionOccluderMaxMeshResolution();
         const float occluderMaxDistance = SceneUtil::Enhanced::occlusionOccluderMaxDistance();
-        const bool enableStatics = SceneUtil::Enhanced::occlusionCullingStaticOccluders();
+        const bool enableStatics
+            = !mOcclusionCuller->gpuMode() && SceneUtil::Enhanced::occlusionCullingStaticOccluders();
         mObjects->setOcclusionCuller(mOcclusionCuller, occluderMinRadius, occluderMaxRadius, occluderShrinkFactor,
             occluderMeshRes, occluderMaxMeshRes, occluderMaxDistance, enableStatics, mOcclusionStorage.get());
         if (mSceneOcclusionCallback)

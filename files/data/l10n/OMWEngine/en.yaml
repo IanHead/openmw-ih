@@ -217,11 +217,6 @@ ShadowSoftShadows: "Soft Shadows"
 ShadowSoftShadowsTooltip: "Smooth shadow edges. Decreases performance slightly but allows you to use a lower Shadow Map Resolution to compensate."
 ShadowTerrain: "Terrain Shadows"
 ShadowTerrainTooltip: "Cast shadows from terrain heightmaps."
-ShadowUpdateInterval: "Shadow Temporal Reuse"
-ShadowUpdateIntervalTooltip: |-
-    Reuse shadow maps across frames instead of recalculating every frame.
-    Significantly improves CPU performance at the cost of slightly delayed shadow updates.
-    Automatically disabled at very low FPS. Requires restart.
 TestingExteriorCells: "Testing Exterior Cells"
 TestingInteriorCells: "Testing Interior Cells"
 TextureFiltering: "Texture Filtering"
@@ -264,6 +259,15 @@ ObjectShadows: "Enable Object Shadows"
 ObjectShadowsTooltip: "Enable shadows for primarily inanimate objects. May have a significant performance impact."
 IndoorShadows: "Enable Indoor Shadows"
 IndoorShadowsTooltip: "Due to limitations with Morrowind's data, only actors can cast shadows indoors, which some might feel is distracting. Has no effect if actor/player shadows are not enabled."
+PointLightShadowsInterior: "Point Light Shadows (Interiors)"
+PointLightShadowsExterior: "Point Light Shadows (Exteriors)"
+PointLightShadowsTooltip: "Vulkan renderer only. The strongest nearby torches, candles and lanterns cast omnidirectional shadows from objects and actors. Independent of sun shadows. Number and resolution are set in settings.cfg ([Shadows] point light shadow count / resolution)."
+FsrUpscaling: "AMD FSR 3.1 Upscaling"
+FsrUpscalingTooltip: "Vulkan renderer only. Renders the 3D scene at a lower resolution and reconstructs it with AMD FidelityFX Super Resolution 3.1 temporal upscaling and anti-aliasing. The quality preset and sharpness are set in settings.cfg ([Video] fsr quality / fsr sharpness)."
+FsrFrameGeneration: "AMD FSR 3.1 Frame Generation"
+FsrFrameGenerationTooltip: "Vulkan renderer only; requires FSR upscaling. Inserts an interpolated frame between rendered frames, roughly doubling the displayed frame rate at the cost of about half a frame of extra latency. Works best with VSync enabled."
+TerrainBlending: "Terrain Blending"
+TerrainBlendingTooltip: "Vulkan renderer only. Rocks, plants and building foundations fade into the ground texture where they meet the terrain, hiding hard seams. The blend height is set by [Terrain] terrain blending distance."
 ShadowPlanesComputationMethod: "Shadow Planes Computation Method"
 ShadowPlanesComputationMethodTooltip: |-
     Type of "compute scene bounds" computation method to be used. Bounds (default) for a good balance between performance and shadow quality, primitives for better-looking shadows or none for no computation.

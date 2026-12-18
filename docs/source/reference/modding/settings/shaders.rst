@@ -10,6 +10,7 @@ Shaders Settings
    Select physically based materials for the Vulkan world renderer. Sun and
    local lights shade eligible objects and terrain per pixel. Existing normal,
    specular and emissive maps contribute where their UV bindings are supported.
+   See ``pbr lighting model`` below for the shading model used.
    To disable it, set ``native pbr = false`` under ``[Shaders]`` in
    ``settings.cfg`` and restart OpenMW. The existing automatic object and
    terrain map settings control discovery of loose legacy maps.
@@ -34,6 +35,29 @@ Shaders Settings
    ambient data. Roughness is bounded to reduce distant specular shimmer.
    Vulkan uses the lightweight legacy lighting path for materials with only
    albedo. Mapped and authored PBR materials use linear-light shading.
+
+.. omw-setting::
+   :title: pbr lighting model
+   :type: string
+   :range: wareya, native
+   :default: wareya
+
+   Vulkan only; requires ``native pbr``. ``wareya`` shades every lit surface
+   with the lighting model from wareya's OpenMW-PBR shaders (GPL-3.0; see
+   ``files/shaders/vulkan/PBR-CREDITS.md``). ``native`` keeps the original
+   native PBR path, which uses lightweight legacy lighting for albedo-only
+   materials.
+
+.. omw-setting::
+   :title: pbr parallax occlusion
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan only, with the ``wareya`` lighting model. Materials with a
+   normal-height map (``normal height map pattern``, height in the alpha
+   channel) get parallax occlusion mapping and parallax self-shadowing from
+   the sun.
 
 .. omw-setting::
    :title: native hemisphere lighting strength

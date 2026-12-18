@@ -27,6 +27,12 @@ layout(push_constant) uniform SceneState
     vec4 worldUp;
     vec4 hemisphere;
     vec4 heightFog;
+    // xyz: unit view-space world up; w: terrain blending distance.
+    vec4 viewUp;
+    // x: Render::SceneFeature bits; y: point-light shadow count.
+    uvec4 features;
+    // View distance from depth d: |(y - d*w) / (d*z - x)|.
+    vec4 depthProjection;
 }
 fog;
 
@@ -70,46 +76,87 @@ layout(set = 2, binding = 8) uniform sampler2D shadowMap5;
 layout(set = 2, binding = 9) uniform sampler2D shadowMap6;
 layout(set = 2, binding = 10) uniform sampler2D shadowMap7;
 
+// Bilinear percentage-closer comparison of the 2x2 texels around position, in
+// one gather. Gather components: x (i0,j1), y (i1,j1), z (i1,j0), w (i0,j0).
 float shadowCompare(sampler2D map, vec3 position)
 {
     vec2 size = vec2(textureSize(map, 0));
     vec2 pixel = position.xy * size - .5;
-    ivec2 base = ivec2(floor(pixel));
-    ivec2 limit = ivec2(size) - 1;
     vec2 blend = fract(pixel);
-    vec4 depths = vec4(texelFetch(map, clamp(base, ivec2(0), limit), 0).r,
-        texelFetch(map, clamp(base + ivec2(1, 0), ivec2(0), limit), 0).r,
-        texelFetch(map, clamp(base + ivec2(0, 1), ivec2(0), limit), 0).r,
-        texelFetch(map, clamp(base + ivec2(1, 1), ivec2(0), limit), 0).r);
+    vec4 depths = textureGather(map, (floor(pixel) + 1.0) / size, 0);
     vec4 lit = step(vec4(position.z), depths);
-    return mix(mix(lit.x, lit.y, blend.x), mix(lit.z, lit.w, blend.x), blend.y);
+    return mix(mix(lit.w, lit.z, blend.x), mix(lit.x, lit.y, blend.x), blend.y);
 }
 
-float filteredShadow(sampler2D map, vec3 position)
+// Vogel (golden-angle) disc: even coverage for any tap count, rotated per pixel.
+vec2 vogelDisc(int index, int count, float rotation)
 {
-    if (shadows.flags.y == 0u)
+    float radius = sqrt((float(index) + 0.5) / float(count));
+    float theta = float(index) * 2.39996323 + rotation;
+    return radius * vec2(cos(theta), sin(theta));
+}
+
+// Sun shadows. flags.y: 0 = single bilinear lookup, 1 = fixed soft filter,
+// 2 = contact-hardening (PCSS) sized by the sun's angular diameter, so shadows
+// stay crisp where casters touch receivers and soften with distance.
+float filteredShadow(sampler2D map, vec3 position, uint index)
+{
+    uint mode = shadows.flags.y;
+    if (mode == 0u)
         return shadowCompare(map, position);
-    const vec2 disc[8] = vec2[8](vec2(-.7071,.7071), vec2(0,-.875), vec2(.5303,.5303),
-        vec2(-.625,0), vec2(.3536,-.3536), vec2(0,.375), vec2(-.1768,-.1768), vec2(.125,0));
-    float angle = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056,.00583715)))) * 6.283185;
-    mat2 rotation = mat2(cos(angle), sin(angle), -sin(angle), cos(angle));
-    vec2 radius = 2.6 * mix(1.0, 3.0, clamp(position.z, 0.0, 1.0)) / vec2(textureSize(map, 0));
-    float result = 0.0;
+    vec2 size = vec2(textureSize(map, 0));
+    float texel = 1.0 / size.x;
+    float rotation = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))) * 6.283185;
+    // parameters.w widens the penumbra under cloud cover (1 = clear sky).
+    float weather = max(shadows.parameters.w, 1.0);
+    if (mode == 1u)
+    {
+        float radius = 2.0 * weather * texel;
+        float result = 0.0;
+        for (int i = 0; i < 12; ++i)
+            result += shadowCompare(map, position + vec3(vogelDisc(i, 12, rotation) * radius, 0.0));
+        return result / 12.0;
+    }
+    // Map units per world unit across (uv) and along (depth) the light, from
+    // this cascade's view-to-shadow matrix rows.
+    mat4 m = shadows.matrices[index];
+    float uvPerWorld = length(vec3(m[0][0], m[1][0], m[2][0]));
+    float depthPerWorld = max(length(vec3(m[0][2], m[1][2], m[2][2])), 1e-9);
+    // Sun angular diameter (about 0.53 degrees); cloud enlarges the source.
+    float spread = 0.0093 * weather;
+    // Blocker search over the largest penumbra a 1024-unit gap could cast.
+    float search = clamp(spread * 1024.0 * uvPerWorld, 2.0 * texel, 24.0 * texel);
+    float blockerSum = 0.0, blockers = 0.0;
     for (int i = 0; i < 8; ++i)
-        result += shadowCompare(map, position + vec3(rotation * disc[i] * radius, 0));
-    return result * .125;
+    {
+        vec4 depths = textureGather(map, position.xy + vogelDisc(i, 8, rotation) * search, 0);
+        vec4 occluding = vec4(lessThan(depths, vec4(position.z)));
+        blockerSum += dot(depths, occluding);
+        blockers += dot(occluding, vec4(1.0));
+    }
+    if (blockers < 0.5)
+        return 1.0; // Nothing nearby casts: fully lit, no filtering needed.
+    float gap = max(position.z - blockerSum / blockers, 0.0) / depthPerWorld;
+    // Penumbra: at least one texel (no stair steps at contact), at most 24.
+    float radius = clamp(gap * spread * uvPerWorld, texel, 24.0 * texel);
+    if (blockers > 31.5 && radius <= search)
+        return 0.0; // Every search tap occluded within the filter: full umbra.
+    float result = 0.0;
+    for (int i = 0; i < 16; ++i)
+        result += shadowCompare(map, position + vec3(vogelDisc(i, 16, rotation) * radius, 0.0));
+    return result / 16.0;
 }
 
 float sampleCascade(uint index, vec3 position)
 {
-    if (index == 0u) return filteredShadow(shadowMap0, position);
-    else if (index == 1u) return filteredShadow(shadowMap1, position);
-    else if (index == 2u) return filteredShadow(shadowMap2, position);
-    else if (index == 3u) return filteredShadow(shadowMap3, position);
-    else if (index == 4u) return filteredShadow(shadowMap4, position);
-    else if (index == 5u) return filteredShadow(shadowMap5, position);
-    else if (index == 6u) return filteredShadow(shadowMap6, position);
-    else if (index == 7u) return filteredShadow(shadowMap7, position);
+    if (index == 0u) return filteredShadow(shadowMap0, position, index);
+    else if (index == 1u) return filteredShadow(shadowMap1, position, index);
+    else if (index == 2u) return filteredShadow(shadowMap2, position, index);
+    else if (index == 3u) return filteredShadow(shadowMap3, position, index);
+    else if (index == 4u) return filteredShadow(shadowMap4, position, index);
+    else if (index == 5u) return filteredShadow(shadowMap5, position, index);
+    else if (index == 6u) return filteredShadow(shadowMap6, position, index);
+    else if (index == 7u) return filteredShadow(shadowMap7, position, index);
     return 1.0;
 }
 
@@ -144,7 +191,9 @@ float sunVisibility()
                 break;
         }
     }
-    return mix(result, 1.0, fade);
+    // flags.w carries the weather shadow strength as float bits.
+    float strength = clamp(uintBitsToFloat(shadows.flags.w), 0.0, 1.0);
+    return 1.0 - strength * (1.0 - mix(result, 1.0, fade));
 }
 
 #ifdef NATIVE_PBR
@@ -163,19 +212,26 @@ void main()
     // frame and all maps share this derivative footprint.
     mat2 primary = mat2(0.0), secondary = mat2(0.0);
     vec3 dx = vec3(0.0), dy = vec3(0.0);
-    uint flags = uint(alphaPolicy.z);
+    // Exact 32-bit flags; the interpolated float copy only holds 24 bits.
+    uint flags = instances[pbrInstance].lighting.z;
     if ((flags & 480u) != 0u)
     {
         primary = mat2(dFdx(uv), dFdy(uv));
     }
-    if ((flags >> 19u) != 0u)
+    if (((flags >> 19u) & 15u) != 0u)
         secondary = mat2(dFdx(maskUV), dFdy(maskUV));
     if ((flags & 32u) != 0u)
     {
         dx = dFdx(viewPosition);
         dy = dFdy(viewPosition);
     }
-    vec4 sampled = texture(diffuseMap, uv);
+    pbrSurfaceUV = uv;
+    bool parallax = (fog.features.x & 6u) == 6u && (flags & PbrFlagParallax) != 0u && (flags & 32u) != 0u
+        && ((flags >> 19u) & 1u) == 0u;
+    if (parallax)
+        pbrSurfaceUV = wpbrParallaxOcclusion(pbrNormal, uv, viewPosition, pbrParallaxFrame);
+    // Displaced lookups keep the undisplaced footprint, as wareya's POM_GRAD.
+    vec4 sampled = parallax ? textureGrad(diffuseMap, pbrSurfaceUV, primary[0], primary[1]) : texture(diffuseMap, uv);
     float maskAlpha = materialKind > 0.5 && materialKind < 1.5 ? texture(blendMap, maskUV).a : sampled.a;
     if (surfaceShader != 5u && clipDistance < 0.0)
         discard;
@@ -351,6 +407,10 @@ void main()
         float coverage = fog.range.w > 0.0 ? result.a : 1.0;
         result.rgb = result.rgb * (1.0 - factor) + fog.color.rgb * (factor * fog.range.z * coverage);
     }
+#ifdef NATIVE_PBR
+    if ((fog.features.x & 8u) != 0u && (flags & PbrFlagTerrainBlend) != 0u)
+        result = terrainBlend(result, (uint(alphaPolicy.z) & 8u) != 0u); // Reversed depth bit.
+#endif
     outColor = result;
     if (writeNormals)
         outNormals = vec4(surfaceShader == 2u ? vec3(0.5) : surfaceNormal * 0.5 + 0.5, result.a);

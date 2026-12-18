@@ -62,7 +62,6 @@ namespace MWGui
         MyGUI::ComboBox* mShadowPlanesComputationMethod;
         MyGUI::ComboBox* mShadowMapResolution;
         bool mShowShadowPlanesMethodWarning{ true };
-        MyGUI::ComboBox* mShadowUpdateInterval;
 
         MyGUI::ComboBox* mPrimaryLanguage;
         MyGUI::ComboBox* mSecondaryLanguage;
@@ -106,7 +105,6 @@ namespace MWGui
         void onLightsResetButtonClicked(MyGUI::Widget* sender);
         void onMaxLightsChanged(MyGUI::ComboBox* sender, size_t pos);
 
-        void onShadowUpdateIntervalChanged(MyGUI::ComboBox* sender, size_t pos);
 
         void onPrimaryLanguageChanged(MyGUI::ComboBox* sender, size_t pos) { onLanguageChanged(0, sender, pos); }
         void onSecondaryLanguageChanged(MyGUI::ComboBox* sender, size_t pos) { onLanguageChanged(1, sender, pos); }

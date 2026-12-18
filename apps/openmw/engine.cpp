@@ -1001,8 +1001,12 @@ void OMW::Engine::prepareEngine()
                 throw std::runtime_error("Vulkan renderer returned an empty screenshot");
             osg::ref_ptr<osg::Image> image = new osg::Image;
             image->allocateImage(pixels.mWidth, pixels.mHeight, 1, GL_RGBA, GL_UNSIGNED_BYTE);
-            image->setOrigin(osg::Image::TOP_LEFT);
-            std::memcpy(image->data(), pixels.mRgba.data(), pixels.mRgba.size());
+            // Captures are top-down; OSG image writers expect GL bottom-up rows
+            // (the PNG writer ignores the origin flag), so store them flipped.
+            image->setOrigin(osg::Image::BOTTOM_LEFT);
+            const std::size_t rowBytes = std::size_t(pixels.mWidth) * 4;
+            for (std::uint32_t row = 0; row < pixels.mHeight; ++row)
+                std::memcpy(image->data(0, pixels.mHeight - row - 1), pixels.mRgba.data() + row * rowBytes, rowBytes);
             (*mScreenCaptureOperation)(*image, 0);
             return;
         }

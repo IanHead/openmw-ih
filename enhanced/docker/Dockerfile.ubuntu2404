@@ -1,0 +1,194 @@
+# Portable AppImage toolchain: Ubuntu 24.04 LTS (glibc 2.39, libstdc++ from
+# GCC 14). Binaries built here run on Ubuntu 24.04 and newer distributions.
+# The Arch image (enhanced/docker/Dockerfile) remains the native-package and
+# default AppImage toolchain; this file is used only by
+# enhanced/scripts/build-appimage-ubuntu.sh.
+#
+# Ubuntu supplies every dependency that meets OpenMW's minimum versions. The
+# remainder is built from pinned, checksummed sources into /usr/local, one
+# cached layer per dependency:
+#   - CMake 4.5.1 (same as Arch; CMAKE_LINKER_TYPE needs >= 3.29)
+#   - Vulkan-Headers v1.4.370 and glslang vulkan-sdk-1.4.370.0 (same as Arch)
+#   - OpenSceneGraph: OpenMW's fork (same commit as extern/CMakeLists.txt)
+#   - MyGUI 3.4.3 (Ubuntu ships 3.4.2, below OpenMW's minimum)
+#   - Bullet 3.25 shared, double precision + multithreading (Arch bullet-dp)
+#   - recastnavigation: OpenMW's fork (same commit as extern/CMakeLists.txt)
+#   - linuxdeploy + linuxdeploy-plugin-qt (pinned release AppImages)
+# LuaJIT (Good GC patch) and mimalloc are fetched and built by OpenMW's own
+# CMake, exactly as in the Arch build.
+#
+# Build context: enhanced/docker (nothing is copied from it).
+
+ARG UBUNTU_IMAGE=ubuntu:24.04
+FROM ${UBUNTU_IMAGE} AS appimage
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+        ca-certificates curl wget git file patch make ninja-build pkgconf \
+        python3 xz-utils unzip zstd \
+        gcc-14 g++-14 ccache mold binutils patchelf desktop-file-utils \
+        libboost-dev libboost-iostreams-dev libboost-program-options-dev \
+        libsdl2-dev libopenal-dev libunshield-dev libyaml-cpp-dev libicu-dev \
+        liblz4-dev libsqlite3-dev zlib1g-dev libxt-dev \
+        libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
+        libgl-dev libglvnd-dev libegl-dev libx11-dev libxrandr-dev libxinerama-dev \
+        libfontconfig-dev libfreetype-dev libjpeg-dev libpng-dev libtiff-dev \
+        libcollada-dom-dev libvulkan-dev libvulkan1 \
+        qt6-base-dev qt6-base-dev-tools qmake6 qt6-tools-dev qt6-tools-dev-tools \
+        qt6-l10n-tools qt6-svg-dev qt6-translations-l10n qt6-wayland libqt6svg6 \
+        libqt6opengl6-dev libxkbcommon-dev \
+ && update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 140 \
+        --slave /usr/bin/g++ g++ /usr/bin/g++-14 \
+        --slave /usr/bin/gcc-ar gcc-ar /usr/bin/gcc-ar-14 \
+        --slave /usr/bin/gcc-nm gcc-nm /usr/bin/gcc-nm-14 \
+        --slave /usr/bin/gcc-ranlib gcc-ranlib /usr/bin/gcc-ranlib-14 \
+ && update-alternatives --install /usr/bin/cc cc /usr/bin/gcc-14 140 \
+ && update-alternatives --install /usr/bin/c++ c++ /usr/bin/g++-14 140 \
+ && rm -rf /var/lib/apt/lists/*
+
+ENV CC=gcc-14 \
+    CXX=g++-14 \
+    CMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    CMAKE_GENERATOR=Ninja \
+    CMAKE_BUILD_TYPE=Release
+
+ARG DEPS_JOBS=8
+ARG DEPS_MANIFEST=/usr/local/share/openmw-enhanced/ubuntu2404-deps.txt
+
+# Pinned download helper: fetch_verified URL SHA256 OUTPUT
+RUN mkdir -p /usr/local/share/openmw-enhanced \
+ && printf '%s\n' '#!/bin/sh' 'set -eu' \
+      'curl --fail --silent --show-error --location --retry 3 "$1" -o "$3"' \
+      'printf "%s  %s\n" "$2" "$3" | sha256sum --check --quiet -' \
+      > /usr/local/bin/fetch_verified \
+ && chmod +x /usr/local/bin/fetch_verified
+
+ARG CMAKE_VERSION=4.5.1
+ARG CMAKE_SHA256=83b71181fb62b4fe8f26067a9321448572e7a43bd04ff6c7f54a24c33698f16d
+RUN fetch_verified "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" \
+        "${CMAKE_SHA256}" /tmp/cmake.tar.gz \
+ && tar -xzf /tmp/cmake.tar.gz -C /opt \
+ && ln -sfn "/opt/cmake-${CMAKE_VERSION}-linux-x86_64" /opt/cmake \
+ && for t in cmake ctest cpack; do ln -sf "/opt/cmake/bin/$t" "/usr/local/bin/$t"; done \
+ && rm /tmp/cmake.tar.gz \
+ && echo "cmake ${CMAKE_VERSION} sha256=${CMAKE_SHA256}" >> "${DEPS_MANIFEST}"
+
+# Vulkan headers matching Arch's vulkan-headers. The loader itself
+# (libvulkan.so.1) comes from Ubuntu and from the host at runtime.
+ARG VULKAN_SDK_TAG=1.4.370
+RUN git clone --depth 1 --branch "v${VULKAN_SDK_TAG}" https://github.com/KhronosGroup/Vulkan-Headers.git /tmp/vkh \
+ && cmake -S /tmp/vkh -B /tmp/vkh/build -DCMAKE_INSTALL_PREFIX=/usr/local -DVULKAN_HEADERS_ENABLE_MODULE=OFF \
+ && cmake --install /tmp/vkh/build \
+ && echo "Vulkan-Headers v${VULKAN_SDK_TAG} $(git -C /tmp/vkh rev-parse HEAD)" >> "${DEPS_MANIFEST}" \
+ && rm -rf /tmp/vkh
+
+# glslang with SPIRV-Tools optimizer (-Os is used by the FidelityFX generator).
+# Static libraries: the bundled runtime glslangValidator has no extra .so deps.
+ARG GLSLANG_TAG=vulkan-sdk-1.4.370.0
+RUN git clone --depth 1 --branch "${GLSLANG_TAG}" https://github.com/KhronosGroup/glslang.git /tmp/glslang \
+ && cd /tmp/glslang && python3 update_glslang_sources.py \
+ && cmake -S /tmp/glslang -B /tmp/glslang/build -DCMAKE_INSTALL_PREFIX=/usr/local \
+        -DBUILD_SHARED_LIBS=OFF -DENABLE_OPT=ON -DGLSLANG_TESTS=OFF -DGLSLANG_ENABLE_INSTALL=ON \
+        -DSPIRV_SKIP_TESTS=ON -DSPIRV_SKIP_EXECUTABLES=ON \
+ && cmake --build /tmp/glslang/build --parallel "${DEPS_JOBS}" \
+ && cmake --install /tmp/glslang/build \
+ && echo "glslang ${GLSLANG_TAG} $(git -C /tmp/glslang rev-parse HEAD)" >> "${DEPS_MANIFEST}" \
+ && rm -rf /tmp/glslang \
+ && glslangValidator --version | head -n 1
+
+# OpenMW's OpenSceneGraph fork (OSGoS branch 3.6), the commit pinned by
+# extern/CMakeLists.txt. Shared, all default plugins whose deps are present.
+ARG OSG_COMMIT=e568aace1e62de021df9955c62429cbe55516fd3
+ARG OSG_SHA512=d34ec0d4e09287d288f9b8d524604f44eecdcf41dc254ccf7566dfc8d387285c413864f72d0cadd722e0c251b5712691ccd84a1f5b74b632785380c14c059942
+RUN curl --fail --silent --show-error --location --retry 3 \
+        "https://github.com/OpenMW/osg/archive/${OSG_COMMIT}.zip" -o /tmp/osg.zip \
+ && printf '%s  %s\n' "${OSG_SHA512}" /tmp/osg.zip | sha512sum --check --quiet - \
+ && unzip -q /tmp/osg.zip -d /tmp && mv "/tmp/osg-${OSG_COMMIT}" /tmp/osg \
+ && cmake -S /tmp/osg -B /tmp/osg/build -DCMAKE_INSTALL_PREFIX=/usr/local -DLIB_POSTFIX= \
+        -DBUILD_OSG_APPLICATIONS=OFF -DBUILD_OSG_EXAMPLES=OFF -DBUILD_DOCUMENTATION=OFF \
+        -DBUILD_OSG_DEPRECATED_SERIALIZERS=ON -DDYNAMIC_OPENSCENEGRAPH=ON -DDYNAMIC_OPENTHREADS=ON \
+        -DOPENGL_PROFILE=GL2 -DOSG_USE_FLOAT_MATRIX=OFF -DOSG_USE_FLOAT_PLANE=OFF -DOSG_USE_FLOAT_QUAT=OFF \
+        -DCMAKE_DISABLE_FIND_PACKAGE_GDAL=ON -DCMAKE_DISABLE_FIND_PACKAGE_GTA=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_CURL=ON -DCMAKE_DISABLE_FIND_PACKAGE_Jasper=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_OpenEXR=ON -DCMAKE_DISABLE_FIND_PACKAGE_GStreamer=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_SDL=ON -DCMAKE_DISABLE_FIND_PACKAGE_SDL2=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_FFmpeg=ON -DCMAKE_DISABLE_FIND_PACKAGE_Poppler-glib=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_RSVG=ON -DCMAKE_DISABLE_FIND_PACKAGE_GtkGl=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_Inventor=ON -DCMAKE_DISABLE_FIND_PACKAGE_LibLAS=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_FBX=ON -DCMAKE_DISABLE_FIND_PACKAGE_Asio=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_ZeroConf=ON -DCMAKE_DISABLE_FIND_PACKAGE_DCMTK=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_OpenCascade=ON -DCMAKE_DISABLE_FIND_PACKAGE_LIBVNCSERVER=ON \
+ && cmake --build /tmp/osg/build --parallel "${DEPS_JOBS}" \
+ && cmake --install /tmp/osg/build \
+ && echo "OpenMW/osg ${OSG_COMMIT}" >> "${DEPS_MANIFEST}" \
+ && rm -rf /tmp/osg /tmp/osg.zip \
+ && ls /usr/local/lib/osgPlugins-*/osgdb_dae.so /usr/local/lib/osgPlugins-*/osgdb_glsl.so \
+       /usr/local/lib/osgPlugins-*/osgdb_deprecated_osg.so /usr/local/lib/osgPlugins-*/osgdb_serializers_osg.so
+
+ARG MYGUI_VERSION=3.4.3
+ARG MYGUI_SHA512=c804ef665e786076582367f171082cd2181fdbd214300ddcca4a4245c5a0f45e62e72778ee2d96ec46b393e22477dd729f9bb3006e6eecbf536674e34a057721
+RUN curl --fail --silent --show-error --location --retry 3 \
+        "https://github.com/MyGUI/mygui/archive/refs/tags/MyGUI${MYGUI_VERSION}.zip" -o /tmp/mygui.zip \
+ && printf '%s  %s\n' "${MYGUI_SHA512}" /tmp/mygui.zip | sha512sum --check --quiet - \
+ && unzip -q /tmp/mygui.zip -d /tmp && mv "/tmp/mygui-MyGUI${MYGUI_VERSION}" /tmp/mygui \
+ && cmake -S /tmp/mygui -B /tmp/mygui/build -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_INSTALL_LIBDIR=lib \
+        -DMYGUI_RENDERSYSTEM=1 -DMYGUI_BUILD_DEMOS=OFF -DMYGUI_BUILD_TOOLS=OFF -DMYGUI_BUILD_PLUGINS=OFF \
+        -DMYGUI_DISABLE_PLUGINS=ON -DMYGUI_DONT_USE_OBSOLETE=ON -DMYGUI_STATIC=OFF \
+ && cmake --build /tmp/mygui/build --parallel "${DEPS_JOBS}" \
+ && cmake --install /tmp/mygui/build \
+ && echo "MyGUI ${MYGUI_VERSION}" >> "${DEPS_MANIFEST}" \
+ && rm -rf /tmp/mygui /tmp/mygui.zip
+
+# Equivalent of Arch's bullet-dp: shared, double precision, multithreaded.
+ARG BULLET_VERSION=3.25
+ARG BULLET_SHA512=7086e5fcf69635801bb311261173cb8d173b712ca1bd78be03df48fad884674e85512861190e45a1a62d5627aaad65cde08c175c44a3be9afa410d3dfd5358d4
+RUN curl --fail --silent --show-error --location --retry 3 \
+        "https://github.com/bulletphysics/bullet3/archive/refs/tags/${BULLET_VERSION}.tar.gz" -o /tmp/bullet.tar.gz \
+ && printf '%s  %s\n' "${BULLET_SHA512}" /tmp/bullet.tar.gz | sha512sum --check --quiet - \
+ && mkdir /tmp/bullet && tar -xzf /tmp/bullet.tar.gz --strip-components=1 -C /tmp/bullet \
+ && cmake -S /tmp/bullet -B /tmp/bullet/build -DCMAKE_INSTALL_PREFIX=/usr/local -DLIB_SUFFIX= \
+        -DBUILD_SHARED_LIBS=ON -DINSTALL_LIBS=ON -DUSE_DOUBLE_PRECISION=ON -DBULLET2_MULTITHREADING=ON \
+        -DBUILD_BULLET2_DEMOS=OFF -DBUILD_BULLET3=OFF -DBUILD_CPU_DEMOS=OFF -DBUILD_EXTRAS=OFF \
+        -DBUILD_OPENGL3_DEMOS=OFF -DBUILD_UNIT_TESTS=OFF -DBUILD_PYBULLET=OFF -DUSE_GLUT=OFF \
+        -DUSE_GRAPHICAL_BENCHMARK=OFF \
+ && cmake --build /tmp/bullet/build --parallel "${DEPS_JOBS}" \
+ && cmake --install /tmp/bullet/build \
+ && echo "bullet ${BULLET_VERSION} double-precision multithreaded" >> "${DEPS_MANIFEST}" \
+ && rm -rf /tmp/bullet /tmp/bullet.tar.gz
+
+ARG RECAST_COMMIT=03259f3287ff8330f0d66fcd98d022edddffaa97
+ARG RECAST_SHA512=63db2ac90904764d7f1466d3c95994ec51d777cddd870b70f8ef674c09ed166b3d16ffc4ac1d18d0eab865fda4bf51b6ea17049025b66a338d3cadd0f48dc712
+RUN curl --fail --silent --show-error --location --retry 3 \
+        "https://github.com/OpenMW/recastnavigation/archive/${RECAST_COMMIT}.zip" -o /tmp/recast.zip \
+ && printf '%s  %s\n' "${RECAST_SHA512}" /tmp/recast.zip | sha512sum --check --quiet - \
+ && unzip -q /tmp/recast.zip -d /tmp && mv "/tmp/recastnavigation-${RECAST_COMMIT}" /tmp/recast \
+ && cmake -S /tmp/recast -B /tmp/recast/build -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_INSTALL_LIBDIR=lib \
+        -DBUILD_SHARED_LIBS=ON -DRECASTNAVIGATION_DEMO=OFF -DRECASTNAVIGATION_TESTS=OFF \
+        -DRECASTNAVIGATION_EXAMPLES=OFF \
+ && cmake --build /tmp/recast/build --parallel "${DEPS_JOBS}" \
+ && cmake --install /tmp/recast/build \
+ && echo "OpenMW/recastnavigation ${RECAST_COMMIT}" >> "${DEPS_MANIFEST}" \
+ && rm -rf /tmp/recast /tmp/recast.zip
+
+RUN ldconfig
+
+ARG LINUXDEPLOY_TAG=1-alpha-20251107-1
+ARG LINUXDEPLOY_QT_TAG=continuous
+RUN install -d /opt/linuxdeploy \
+ && curl --fail --silent --show-error --location --retry 3 \
+        "https://github.com/linuxdeploy/linuxdeploy/releases/download/${LINUXDEPLOY_TAG}/linuxdeploy-x86_64.AppImage" \
+        -o /opt/linuxdeploy/linuxdeploy-x86_64.AppImage \
+ && curl --fail --silent --show-error --location --retry 3 \
+        "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/${LINUXDEPLOY_QT_TAG}/linuxdeploy-plugin-qt-x86_64.AppImage" \
+        -o /opt/linuxdeploy/linuxdeploy-plugin-qt-x86_64.AppImage \
+ && chmod +x /opt/linuxdeploy/*.AppImage \
+ && (cd /opt/linuxdeploy && sha256sum *.AppImage) | sed "s|^|linuxdeploy (${LINUXDEPLOY_TAG}/${LINUXDEPLOY_QT_TAG}) |" >> "${DEPS_MANIFEST}"
+
+ENV PATH=/opt/linuxdeploy:${PATH} \
+    QMAKE=/usr/bin/qmake6 \
+    CCACHE_DIR=/ccache \
+    OPENMW_ENHANCED_TOOLCHAIN=ubuntu2404

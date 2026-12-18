@@ -1,6 +1,8 @@
 #ifndef OPENMW_MWPHYSICS_ACTOR_H
 #define OPENMW_MWPHYSICS_ACTOR_H
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <mutex>
 
@@ -63,6 +65,23 @@ namespace MWPhysics
          * to account for e.g. scripted movements
          */
         void setSimulationPosition(const osg::Vec3f& position);
+
+        /// Visual-only vertical offset that eases out stair/ledge snaps.
+        /// Physics records a snap of `delta`; the visual starts at the old height.
+        void addStepSnap(float delta, float limit)
+        {
+            mStepSmoothing = std::clamp(mStepSmoothing - delta, -limit, limit);
+        }
+        /// Decay the offset over `dt` seconds with time constant `tau`; returns the offset.
+        float decayStepSmoothing(float dt, float tau)
+        {
+            mStepSmoothing *= std::exp(-dt / tau);
+            if (std::abs(mStepSmoothing) < 0.05f)
+                mStepSmoothing = 0;
+            return mStepSmoothing;
+        }
+        void clearStepSmoothing() { mStepSmoothing = 0; }
+        float getStepSmoothing() const { return mStepSmoothing; }
 
         void updateCollisionObjectPosition();
 
@@ -177,6 +196,7 @@ namespace MWPhysics
         osg::Vec3f mScale;
         osg::Vec3f mPositionOffset;
         bool mSkipSimulation = true;
+        float mStepSmoothing = 0;
         mutable std::mutex mPositionMutex;
 
         unsigned int mStuckFrames;

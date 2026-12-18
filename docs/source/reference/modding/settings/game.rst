@@ -511,3 +511,25 @@ Game Settings
 
    If enabled, focused object selection will account for terrain.
    The default behavior matches Morrowind, allowing objects partially or totally submerged in terrain to gain focus.
+
+.. omw-setting::
+   :title: smooth stepping
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Eases actors, and the camera with the player, up or down stairs and ledges
+   instead of snapping to the new height in one physics tick. Only the
+   rendered position is eased. Collision, step heights, script and AI
+   positions, and saves use the exact physics position. Continuous slopes are
+   not affected.
+
+.. omw-setting::
+   :title: smooth stepping time
+   :type: float
+   :range: 0.01 to 0.5
+   :default: 0.07
+
+   Time constant in seconds of the stepping ease. Larger values are smoother
+   but make the rendered actor lag further behind its physics position on
+   long staircases.

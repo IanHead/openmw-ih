@@ -15,6 +15,11 @@
 
 #include <osgViewer/Viewer>
 
+#ifdef _WIN32
+// Windows' <GL/gl.h> only declares OpenGL 1.1; newer enums come from glext.h.
+#include <GL/glext.h>
+#endif
+
 #include <components/debug/debuglog.hpp>
 #include <components/fx/executionplan.hpp>
 #include <components/fx/stateupdater.hpp>

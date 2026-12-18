@@ -1,0 +1,53 @@
+#version 450
+// FSR 3.1 input preparation: copies scene depth into a top-down render-size
+// R32F image and derives camera-reprojection motion vectors from it.
+// Motion vectors are in UV units with FidelityFX's convention:
+// previousUV = currentUV + motion.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D sceneDepth;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D outDepth;
+layout(set = 0, binding = 2, rg16f) uniform writeonly image2D outMotion;
+
+layout(push_constant) uniform Parameters
+{
+    mat4 clipToPrevious; // unjittered, column-major
+    vec4 depthProjection; // view distance from depth d: |(y - d*w) / (d*z - x)|
+    ivec4 source; // texel offset x, y; z: 1 when source rows run bottom-up
+    vec4 size; // render width, height, camera-locked distance
+}
+p;
+
+void main()
+{
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = ivec2(p.size.xy);
+    if (pixel.x >= size.x || pixel.y >= size.y)
+        return;
+    ivec2 sourcePixel = p.source.z != 0 ? ivec2(p.source.x + pixel.x, p.source.y + size.y - 1 - pixel.y)
+                                        : p.source.xy + pixel;
+    sourcePixel = clamp(sourcePixel, ivec2(0), textureSize(sceneDepth, 0) - 1);
+    float depth = texelFetch(sceneDepth, sourcePixel, 0).r;
+    imageStore(outDepth, pixel, vec4(depth));
+
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+    vec2 motion = vec2(0.0);
+    float denominator = depth * p.depthProjection.z - p.depthProjection.x;
+    float distance = abs(denominator) > 1e-12
+        ? abs((p.depthProjection.y - depth * p.depthProjection.w) / denominator)
+        : 1e30;
+    if (distance > p.size.z)
+    {
+        // Screen rows run top-down; clip-space y points up.
+        vec4 clip = vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+        vec4 previous = p.clipToPrevious * clip;
+        if (previous.w > 1e-6)
+        {
+            vec2 ndc = previous.xy / previous.w;
+            vec2 previousUV = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+            motion = previousUV - uv;
+        }
+    }
+    imageStore(outMotion, pixel, vec4(motion, 0.0, 0.0));
+}

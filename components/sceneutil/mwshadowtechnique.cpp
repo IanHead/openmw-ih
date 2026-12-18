@@ -1159,52 +1159,6 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
 
     cv.popStateSet();
 
-    // Temporal reuse: skip shadow cascade cull on non-update frames.
-    // Reuse previous frame's shadow textures (FBO-persistent) + uniforms (already in correct slot).
-    // Per-VDD counter: each CullVisitor has its own VDD (two CVs alternate in DrawThreadPerContext),
-    // so we count per-VDD calls rather than using global frame numbers.
-    // Note: we do NOT recompute uniforms here. Each VDD always uses the same uniform slot
-    // (traversalNumber % 2), so the values from the previous UPDATE are still valid.
-    // Recomputing via copyShadowStateSettings would produce wrong validRegionMatrix values
-    // because shadow cameras have post-adjustment projection matrices, but assignValidRegionSettings
-    // needs pre-adjustment projections (the adjustment happens between the two assign calls
-    // in the UPDATE path).
-    // Staleness cap: force a shadow update if the shadow map is too old.
-    // At low FPS the skip gap grows (e.g. 133ms at 15fps with interval=2),
-    // making stale shadows noticeable. Cap at 40ms — this lets the skip
-    // work at 30+ fps where it helps, and backs off when FPS is already low.
-    constexpr double maxShadowStaleness = 0.040;
-    double currentTime = cv.getFrameStamp()->getReferenceTime();
-    bool tooStale = (vdd->_lastShadowCullReferenceTime > 0.0)
-        && (currentTime - vdd->_lastShadowCullReferenceTime) > maxShadowStaleness;
-
-    if (_shadowUpdateInterval > 1
-        && vdd->_framesSinceLastShadowCull > 0
-        && vdd->_framesSinceLastShadowCull < _shadowUpdateInterval
-        && !tooStale)
-    {
-        ++vdd->_framesSinceLastShadowCull;
-
-        // Recompute only shadowSpaceMatrix (SSM) for current camera position.
-        // VRM (validRegionMatrix) stays from previous UPDATE — it was computed with
-        // pre-adjustment projection which we no longer have access to.
-        // SSM needs current inverse(ModelView) so fragments in current eye space
-        // map correctly to the stale shadow textures.
-        {
-            unsigned int slot = cv.getTraversalNumber() % 2;
-            for (const auto& sd : vdd->getShadowDataList())
-                assignShadowStateSettings(cv, sd->_camera, sd->_sm_i, vdd->_uniforms[slot]);
-        }
-
-        if (vdd->numValidShadows() > 0)
-            prepareStateSetForRenderingShadow(*vdd, cv.getTraversalNumber());
-
-        cv.setComputeNearFarMode(cachedNearFarMode);
-        return;
-    }
-    vdd->_framesSinceLastShadowCull = 1;
-    vdd->_lastShadowCullReferenceTime = currentTime;
-
     if (cv.getComputeNearFarMode()!=osg::CullSettings::DO_NOT_COMPUTE_NEAR_FAR)
     {
         OSG_INFO<<"Just done main subgraph traversak"<<std::endl;
@@ -1313,6 +1267,17 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
         {
             OSG_NOTICE<<"Polytope empty no shadow to render"<<std::endl;
             continue;
+        }
+
+        // The light volume extends infinitely toward a directional light. At a
+        // low sun this gathers a long strip of mostly off-screen casters, whose
+        // shadows rarely reach the view. Cap the extrusion behind the frustum.
+        if (_casterExtrusionLimit > 0.0 && pl.directionalLight)
+        {
+            double reach = -dbl_max;
+            for (const osg::Vec3d& corner : frustum.corners)
+                reach = osg::maximum(reach, -(corner * pl.lightDir));
+            polytope.add(osg::Plane(pl.lightDir, reach + _casterExtrusionLimit));
         }
 
         // 3.2 compute RTT camera view+projection matrix settings
@@ -2760,19 +2725,6 @@ bool MWShadowTechnique::cropShadowCameraToMainFrustum(Frustum& frustum, osg::Cam
     }
     else
         return false;
-
-    // Inflate shadow frustum slightly to provide margin for temporal reuse.
-    // On skip frames, the camera moves but the shadow map is frozen — this
-    // extra margin prevents shadows popping at screen edges.
-    if (_frustumExpansionBase > 0.0 || _frustumExpansionPerSkip > 0.0)
-    {
-        double margin = _frustumExpansionBase
-            + _frustumExpansionPerSkip * osg::maximum(0u, _shadowUpdateInterval - 1);
-        xMin = osg::maximum(-1.0, xMin - margin);
-        xMax = osg::minimum( 1.0, xMax + margin);
-        yMin = osg::maximum(-1.0, yMin - margin);
-        yMax = osg::minimum( 1.0, yMax + margin);
-    }
 
     // Snap shadow frustum to texel grid for temporal stability.
     // Range stays fixed, only the origin snaps to discrete texel-sized steps.

@@ -212,3 +212,24 @@ Terrain Settings
    evaluated to be below any visible terrain chunk, potentially improving performance in many scenes.
 
    You may want to opt out of it if it causes framerate instability or inappropriately invisible water on your setup.
+
+.. omw-setting::
+   :title: terrain blending
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan only, exteriors, requires ``native pbr``. Blends the base of rocks,
+   buildings and other statics into the terrain beneath them so that the seam
+   is not a hard line. Available in the Detail tab of the in-game options.
+
+.. omw-setting::
+   :title: terrain blending distance
+   :type: float
+   :range: 1 to 512
+   :default: 24
+
+   Distance in world units over which an object fades into the terrain where
+   they meet. The fade needs both a small height above the terrain and terrain
+   close behind the surface along the line of sight, so flat surfaces lying
+   just above the ground (platforms, floors) keep their own colour.

@@ -248,6 +248,9 @@ namespace SceneUtil
         void setSunlight(std::shared_ptr<Light> sun);
         const std::shared_ptr<Light>& getSunlight() const;
 
+        /// World-space light sources collected by the most recent update(); valid until the next update().
+        const std::vector<LightSourceTransform>& getLights() const { return mLights; }
+
         bool getClusteredLighting() const;
 
         int getMaxLights() const;

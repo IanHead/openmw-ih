@@ -275,6 +275,55 @@ namespace Render
         float mFadeStart = 0;
         float mNormalOffset = 0;
         bool mSoft = false;
+        // Sampling: 0 = single bilinear comparison, 1 = fixed soft filter,
+        // 2 = contact-hardening (PCSS) from the sun's angular size.
+        std::uint32_t mFilter = 0;
+        // Weather-driven diffusion: filter radius scale (>= 1) and shadow
+        // contrast (1 = full, 0 = no visible sun shadow).
+        float mPenumbra = 1;
+        float mStrength = 1;
+    };
+
+    // Omnidirectional shadows for a few point lights. Each light owns one row
+    // of six square cube-face tiles in a single depth atlas (+X,-X,+Y,-Y,+Z,-Z).
+    struct PointShadowSet
+    {
+        static constexpr unsigned MaxLights = 4;
+        TextureHandle mAtlas;
+        // Main-view view-space light position (matching LightSet positions) and radius.
+        std::array<std::array<float, 4>, MaxLights> mLights{};
+        // Column-major main-view view-to-world transform.
+        std::array<float, 16> mViewToWorld = IdentityTransform;
+        // Per-light shadow strength (0..1), fading shadows in and out on swaps.
+        std::array<float, MaxLights> mStrength{ 1, 1, 1, 1 };
+        unsigned mCount = 0;
+        float mFaceSize = 0;
+        float mNear = 1;
+        std::array<float, 2> mAtlasSize{};
+    };
+
+    // Temporal upscaling (AMD FSR 3.1) for the window scene. The caller renders
+    // the scene into the bottom-left render-size region of the window with the
+    // given subpixel jitter applied to clip matrices; the backend upscales it to
+    // the full window before GUI passes, optionally generating an extra frame.
+    struct UpscaleFrame
+    {
+        std::uint32_t mRenderWidth = 0;
+        std::uint32_t mRenderHeight = 0;
+        // Jitter in render pixels (x right, y down), exactly as applied.
+        std::array<float, 2> mJitter{};
+        // Column-major unjittered current clip to previous-frame clip.
+        std::array<float, 16> mClipToPrevious = IdentityTransform;
+        float mNear = 1;
+        float mFar = 100000;
+        float mFovY = 1;
+        float mFrameTimeMs = 16.6f;
+        float mSharpness = 0.5f;
+        // Pixels closer than this view distance are treated as camera-locked
+        // (first-person hands and weapon have no reprojected motion).
+        float mCameraLockedDistance = 48;
+        bool mReset = false;
+        bool mFrameGeneration = false;
     };
 
     struct Draw
@@ -356,6 +405,10 @@ namespace Render
         bool mNormalXY = false;
         bool mTerrainSpecularAlpha = false;
         bool mPbrBakedTerrain = false;
+        // The normal map carries a height field in alpha (parallax occlusion).
+        bool mParallax = false;
+        // Static surface that fades into the terrain snapshot near the ground.
+        bool mTerrainBlend = false;
         enum class PbrBake : std::uint8_t
         {
             None,
@@ -411,10 +464,30 @@ namespace Render
         // Strength, inverse half-height, mirror plane relative to fog base,
         // and a reflection flag. Zero strength preserves ordinary distance fog.
         std::array<float, 4> mHeightFog{};
+        // Unit view-space world-up vector for every world view, including
+        // interiors and offscreen previews. w: terrain blending distance.
+        std::array<float, 4> mViewUp{};
+        // x: SceneFeature bits; y: active point-light shadow casters.
+        std::array<std::uint32_t, 4> mFeatures{};
+        // Rational coefficients (x,y,z,w) recovering view distance from this
+        // view's zero-to-one depth: |(y - d*w) / (d*z - x)| (see RenderAssets::depthCoefficients).
+        std::array<float, 4> mDepthProjection{};
     };
-    static_assert(sizeof(SceneEnvironment) == 48);
+    static_assert(sizeof(SceneEnvironment) == 96);
     static_assert(offsetof(SceneEnvironment, mHemisphere) == 16);
     static_assert(offsetof(SceneEnvironment, mHeightFog) == 32);
+    static_assert(offsetof(SceneEnvironment, mViewUp) == 48);
+    static_assert(offsetof(SceneEnvironment, mFeatures) == 64);
+
+    // Must match the feature bits read by files/shaders/vulkan.
+    namespace SceneFeature
+    {
+        inline constexpr std::uint32_t Interior = 1;
+        inline constexpr std::uint32_t WareyaPbr = 2;
+        inline constexpr std::uint32_t ParallaxOcclusion = 4;
+        inline constexpr std::uint32_t TerrainBlending = 8;
+        inline constexpr std::uint32_t PointShadows = 16;
+    }
 
     struct Pass
     {
@@ -447,6 +520,26 @@ namespace Render
         bool mGui = false;
         std::string_view mLabel{};
         SceneEnvironment mEnvironment{};
+        // Frame-wide point-light shadow data; the first pass carrying it wins.
+        std::shared_ptr<const PointShadowSet> mPointShadows{};
+        // Capture colour and depth before the first mTerrainBlend draw. The
+        // caller orders terrain ahead of blended statics within this pass.
+        bool mTerrainSnapshot = false;
+        // Set on the scene pass (possibly redirected by effects) to upscale it.
+        std::shared_ptr<const UpscaleFrame> mUpscale{};
+        // Nonzero: reduce this scene pass's depth to an occlusion tile grid,
+        // returned later by Backend::takeOcclusionDepth with the same tag.
+        std::uint64_t mOcclusionTag = 0;
+    };
+
+    // GPU occlusion input: farthest view distance per screen tile (row 0 at the
+    // bottom; +infinity where nothing was drawn) of a completed earlier frame.
+    struct OcclusionDepth
+    {
+        std::uint32_t mWidth = 0;
+        std::uint32_t mHeight = 0;
+        std::vector<float> mFarthest;
+        std::uint64_t mTag = 0;
     };
 
     struct DeviceInfo
@@ -461,6 +554,9 @@ namespace Render
         bool mFloatNormals = false;
         // Hardware descriptor capacity, distinct from OSG texture-unit indices.
         std::uint32_t mMaxSampledImageDescriptors = 0;
+        // AMD FSR 3.1 upscaling / frame generation are available on this device.
+        bool mUpscaling = false;
+        bool mFrameGeneration = false;
     };
 
     enum class PresentMode
@@ -503,6 +599,8 @@ namespace Render
         virtual void requestCapture(bool = true) {}
         virtual CapturedImage takeCapture() { return {}; }
         virtual void setPresentMode(PresentMode) {}
+        // Latest completed occlusion depth (see Pass::mOcclusionTag), if new.
+        virtual bool takeOcclusionDepth(OcclusionDepth&) { return false; }
         virtual MeshHandle createMesh(std::span<const Vertex> vertices, std::span<const std::uint32_t> indices) = 0;
         // Update resident geometry in submission order. Earlier frames retain
         // their data until the queue reaches this upload. Empty indices retain
@@ -583,7 +681,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 22;
+    inline constexpr std::uint32_t BackendAbi = 25;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

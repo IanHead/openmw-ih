@@ -26,6 +26,8 @@
 #include <components/resource/resourcesystem.hpp>
 #include <components/settings/values.hpp>
 
+#include <components/sceneutil/positionattitudetransform.hpp>
+
 #include "../mwbase/environment.hpp"
 #include "../mwbase/world.hpp"
 
@@ -724,10 +726,23 @@ namespace MWPhysics
         }
     }
 
-    void PhysicsSystem::moveActors()
+    void PhysicsSystem::moveActors(float dt)
     {
         auto* player = getActor(MWMechanics::getPlayer());
         const auto world = MWBase::Environment::get().getWorld();
+        const bool smoothStepping = Settings::game().mSmoothStepping;
+        const float smoothingTime = Settings::game().mSmoothSteppingTime;
+        // Visual-only step easing: the scene node (and with it the camera) lags
+        // physics vertically by a decaying offset. RefData stays exact.
+        const auto applyStepSmoothing = [&](Actor& actor, const MWWorld::Ptr& moved) {
+            if (actor.getStepSmoothing() == 0)
+                return;
+            const float offset = smoothStepping ? actor.decayStepSmoothing(dt, smoothingTime) : 0.f;
+            if (!smoothStepping)
+                actor.clearStepSmoothing();
+            if (SceneUtil::PositionAttitudeTransform* node = moved.getRefData().getBaseNode())
+                node->setPosition(moved.getRefData().getPosition().asVec3() + osg::Vec3f(0, 0, offset));
+        };
 
         // copy new ptr position in temporary vector. player is handled separately as its movement might change active
         // cell.
@@ -742,10 +757,17 @@ namespace MWPhysics
         }
 
         for (const auto& [ptr, pos] : mActorsPositions)
-            world->moveObject(ptr, pos, false, false);
+        {
+            const MWWorld::Ptr moved = world->moveObject(ptr, pos, false, false);
+            if (Actor* actor = getActor(moved))
+                applyStepSmoothing(*actor, moved);
+        }
 
         if (player != nullptr)
-            world->moveObject(player->getPtr(), player->getSimulationPosition(), false, false);
+        {
+            const MWWorld::Ptr moved = world->moveObject(player->getPtr(), player->getSimulationPosition(), false, false);
+            applyStepSmoothing(*player, moved);
+        }
     }
 
     void PhysicsSystem::updateAnimatedCollisionShape(const MWWorld::Ptr& object)

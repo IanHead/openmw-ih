@@ -30,6 +30,11 @@
 #include <osg/Texture2D>
 #include <osg/observer_ptr>
 
+#ifdef _WIN32
+// Windows' <GL/gl.h> only declares OpenGL 1.1; newer enums come from glext.h.
+#include <GL/glext.h>
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>

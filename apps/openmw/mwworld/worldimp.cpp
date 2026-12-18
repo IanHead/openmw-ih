@@ -1393,7 +1393,7 @@ namespace MWWorld
         mPhysics->stepSimulation(duration, mDiscardMovements, statsEpoch, frameNumber, stats);
         mProjectileManager->processHits();
         mDiscardMovements = false;
-        mPhysics->moveActors();
+        mPhysics->moveActors(duration);
     }
 
     void World::updateNavigator()

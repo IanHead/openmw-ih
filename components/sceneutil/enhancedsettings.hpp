@@ -6,7 +6,7 @@
 
 namespace Files
 {
-    class ConfigurationManager;
+    struct ConfigurationManager;
 }
 
 namespace SceneUtil::Enhanced

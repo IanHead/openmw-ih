@@ -1004,6 +1004,43 @@ debug overlays remain unfinished. Static checks include the installed clouds,
 XE SSAO and Zesterer SSAO sources, shader-stage interfaces, and source regression
 fixtures for replacement blending and reverse-depth precision.
 
+### Lighting, shadow, upscaling and culling additions (backend ABI 24)
+
+- **wareya PBR** (`pbrwareya.glsl`, credits in `PBR-CREDITS.md`): with
+  `[Shaders] pbr lighting model = wareya` every lit surface goes through the
+  PBR shader. Parallax occlusion and self-shadowing apply to normal-height maps
+  (instance flag `PbrFlagParallax`, scene feature `ParallaxOcclusion`). Push
+  constants are exactly 128 bytes; `SceneEnvironment` carries `mViewUp`,
+  `mFeatures` and `mDepthProjection`.
+- **Terrain blending** (screen-space): the frame driver orders the window view
+  as terrain base, terrain layer bins, blend-eligible statics, then everything
+  else. The backend snapshots colour and depth (data set bindings 13–14) before
+  the first blended draw. The shader blends by height above the terrain along
+  world up.
+- **Point-light shadows**: one box cull per shadowed light (camera
+  `PointShadowCamera`), six face lists into a 6×4-face atlas (binding 11, UBO
+  binding 12). Slots are stable, with a 0.3 s fade, a view-frustum candidate
+  filter and 1.5× hysteresis.
+- **Directional shadows**: a caster extrusion cap plane in
+  `MWShadowTechnique`, small-caster culling in the frame driver, and
+  weather-driven penumbra/strength (`ShadowSet::mPenumbra/mStrength`). The
+  earlier temporal shadow reuse was removed.
+- **FSR 3.1** (`extern/fidelityfx`, `OPENMW_VULKAN_FSR`): the scene renders
+  into the bottom-left render-size region with clip-space jitter.
+  `fsrprepare.comp` writes top-down depth and camera-only motion vectors; FFX
+  upscales into the swapchain before interface passes. Frame generation
+  interpolates the finished frame, including the UI, into a second acquired
+  swapchain image that is presented first.
+- **GPU occlusion culling**: the software masked occlusion rasterizer is no
+  longer used with Vulkan. The window scene pass has `Pass::mOcclusionTag`;
+  `occlusiondepth.comp` reduces its depth to roughly 240 columns of
+  farthest-view-distance tiles in host-visible memory. These are read back
+  after the frame fence (`Backend::takeOcclusionDepth`) and published through
+  `SceneUtil::GpuOcclusionFeed`. `OcclusionCuller` in GPU mode tests occludee
+  bounds against the published tiles in the view that produced them. Its margin
+  grows with camera movement since that frame, and anything off-screen in that
+  view stays visible. Interiors are tested as well.
+
 ## Backend architecture
 
 Use the native Vulkan implementation behind API-independent rendering

@@ -126,17 +126,162 @@ vec4 bakePbrTerrain()
     return vec4(materialProperties(properties), coverage);
 }
 
+// Primary map coordinates after optional parallax displacement (set by main()).
+vec2 pbrSurfaceUV;
+// Tangent frame used for parallax; zero when parallax is inactive.
+mat3 pbrParallaxFrame = mat3(0.0);
+const uint PbrFlagParallax = 8388608u;
+const uint PbrFlagTerrainBlend = 16777216u;
+
+// Terrain-only colour and depth captured by the backend before blended statics.
+layout(set = 2, binding = 13) uniform sampler2D terrainSnapshotColor;
+layout(set = 2, binding = 14) uniform sampler2D terrainSnapshotDepth;
+
+// Fade a static surface into the terrain where it meets the ground. The terrain
+// point behind this fragment lies on the same view ray, so view positions scale
+// with their view depths. Height above that point (along world up) drives the
+// blend; a horizontal gate rejects distant terrain seen past object silhouettes.
+vec4 terrainBlend(vec4 result, bool reversedDepth)
+{
+    ivec2 limit = textureSize(terrainSnapshotDepth, 0) - 1;
+    ivec2 pixel = clamp(ivec2(gl_FragCoord.xy), ivec2(0), limit);
+    float depth = texelFetch(terrainSnapshotDepth, pixel, 0).r;
+    if (reversedDepth ? depth <= 0.0 : depth >= 1.0)
+        return result;
+    vec4 p = fog.depthProjection;
+    float denominator = depth * p.z - p.x;
+    if (abs(denominator) < 1e-8)
+        return result;
+    float terrainDistance = abs((p.y - depth * p.w) / denominator);
+    float objectDistance = max(-viewPosition.z, 1e-3);
+    vec3 terrainPoint = viewPosition * (terrainDistance / objectDistance);
+    vec3 up = fog.viewUp.xyz;
+    vec3 delta = viewPosition - terrainPoint;
+    float height = dot(delta, up);
+    float horizontal = length(delta - up * height);
+    float range = max(fog.viewUp.w, 1.0);
+    if (height < -0.25 * range || horizontal > 8.0 * range)
+        return result;
+    // Height alone treats any flat surface lying low over terrain (platforms,
+    // floors, slabs) as touching it. Also require the terrain to be close behind
+    // the fragment along the view ray: near true contact lines that gap shrinks
+    // to zero, while a slab's top keeps a gap of thickness / sin(view angle).
+    float rayGap = length(delta);
+    float weight = 1.0 - smoothstep(0.0, range, max(height, 0.0));
+    weight *= 1.0 - smoothstep(0.25 * range, range, rayGap);
+    weight *= 1.0 - smoothstep(4.0 * range, 8.0 * range, horizontal);
+    // A little ordered noise breaks up the iso-height contour on flat ground.
+    float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    weight = clamp(weight + (noise - 0.5) * 0.08 * weight * (1.0 - weight) * 4.0, 0.0, 1.0);
+    result.rgb = mix(result.rgb, texelFetch(terrainSnapshotColor, pixel, 0).rgb, weight);
+    return result;
+}
+
 vec4 samplePbr(sampler2D map, mat2 primary, mat2 secondary, uint alternate)
 {
     return alternate != 0u ? textureGrad(map, maskUV, secondary[0], secondary[1])
-                          : textureGrad(map, uv, primary[0], primary[1]);
+                          : textureGrad(map, pbrSurfaceUV, primary[0], primary[1]);
+}
+
+#define WPBR_PARALLAX
+#include "pbrwareya.glsl"
+#include "pointshadows.glsl"
+
+vec3 shadeWareya(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 dx, vec3 dy)
+{
+    InstanceData data = instances[pbrInstance];
+    uint flags = data.lighting.z;
+    uint alternate = (flags >> 19u) & 15u;
+    // Unconverted 8-bit albedo is gamma encoded; sRGB images were decoded by the sampler.
+    bool gammaAlbedo = (flags & 2048u) != 0u;
+    vec3 albedo = gammaAlbedo ? decodeSrgb(base.rgb) : base.rgb;
+    vec3 gammaColor = gammaAlbedo ? base.rgb : encodeSrgb(base.rgb);
+    if ((flags & 32u) != 0u)
+    {
+        bool useSecondary = (alternate & 1u) != 0u;
+        vec2 coordinates = useSecondary ? maskUV : pbrSurfaceUV;
+        mat2 gradient = useSecondary ? secondary : primary;
+        vec3 texel = textureGrad(pbrNormal, coordinates, gradient[0], gradient[1]).xyz;
+        if ((flags & 32768u) != 0u)
+            texel = encodeSrgb(texel);
+        normal = mappedNormal(normal, gradient[0], gradient[1], dx, dy, normalFromMap(texel, flags));
+    }
+
+    WareyaSurface s;
+    s.metallicity = 0.0;
+    s.roughness = 1.0;
+    s.ao = 1.0;
+    s.sss = 0.0;
+    vec3 specularTint = vec3(0.0);
+    if ((flags & 64u) != 0u)
+    {
+        vec4 spec = samplePbr(pbrSpecular, primary, secondary, alternate & 2u);
+        if ((flags & 65536u) != 0u)
+            spec.rgb = encodeSrgb(spec.rgb);
+        wpbrSpecMap(spec, s.metallicity, s.roughness, s.ao, s.sss);
+    }
+    else if ((flags & 1024u) != 0u)
+    {
+        // Terrain layer specular convention: diffuse alpha is the roughness channel.
+        s.roughness = max(base.a * base.a, WPBR_ROUGHNESS_FLOOR);
+    }
+    else if ((flags & 128u) != 0u)
+    {
+        // Packed occlusion/roughness/metalness (authored materials and terrain bakes).
+        vec3 packed = textureGrad(pbrProperties, pbrSurfaceUV, primary[0], primary[1]).rgb;
+        if ((flags & 131072u) != 0u)
+            packed = encodeSrgb(packed);
+        packed = materialProperties(packed);
+        s.ao = packed.r;
+        s.roughness = max(packed.g * packed.g, WPBR_ROUGHNESS_FLOOR);
+        s.metallicity = packed.b;
+    }
+    else if (data.uvRow0.w >= 0.0 || data.uvRow1.w > 0.0)
+    {
+        float estimatedAo;
+        wpbrEstimate(gammaColor, s.roughness, estimatedAo);
+        if (data.uvRow0.w >= 0.0)
+            s.roughness = max(data.uvRow0.w * data.uvRow0.w, WPBR_ROUGHNESS_FLOOR);
+        s.metallicity = clamp(data.uvRow1.w, 0.0, 1.0);
+    }
+    else
+    {
+        wpbrEstimate(gammaColor, s.roughness, s.ao);
+        specularTint = clamp(specularColor, vec3(0.0), vec3(1.0));
+    }
+
+    s.albedo = albedo;
+    s.vertexColor = color.rgb;
+    s.ambientColor = sunDiffuseColor * data.tint.rgb;
+    s.normal = normal;
+    s.viewDir = pbrUnit(-viewPosition);
+    s.indoors = (fog.features.x & 1u) != 0u;
+    s.f90 = vec3(1.0) + specularTint;
+    s.f0 = mix(vec3(0.04) * s.f90, max(vec3(0.01), albedo), s.metallicity);
+
+    float shadowing = receivesShadows && shadows.flags.x > 0u ? sunVisibility() : 1.0;
+    if ((flags & PbrFlagParallax) != 0u && (flags & 32u) != 0u)
+        shadowing *= wpbrSelfShadow(pbrNormal, pbrSurfaceUV, pbrParallaxFrame, pbrUnit(data.sunPosition.xyz));
+
+    vec3 result = wpbrShade(s, data, shadowing);
+    // Emission is modulated by albedo, as in the original.
+    result += albedo * sunSpecularColor * data.tint.rgb;
+    if ((flags & 256u) != 0u)
+    {
+        vec3 glow = samplePbr(pbrEmissive, primary, secondary, alternate & 8u).rgb;
+        result += (flags & 8192u) != 0u ? glow : decodeSrgb(glow);
+    }
+    result = max(result, vec3(0.0));
+    return (flags & 4096u) != 0u ? encodeSrgb(result) : result;
 }
 
 vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 dx, vec3 dy)
 {
+    if ((fog.features.x & 2u) != 0u)
+        return shadeWareya(base, normal, primary, secondary, dx, dy);
     InstanceData data = instances[pbrInstance];
     uint flags = data.lighting.z;
-    uint alternate = flags >> 19u;
+    uint alternate = (flags >> 19u) & 15u;
     vec3 baseColor = (flags & 2048u) != 0u ? decodeSrgb(base.rgb) : base.rgb;
     vec3 albedo = baseColor * color.rgb;
     float bakedStrength = -1.0;
@@ -144,7 +289,7 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 d
     if ((flags & 32u) != 0u)
     {
         bool useSecondary = (alternate & 1u) != 0u;
-        vec2 coordinates = useSecondary ? maskUV : uv;
+        vec2 coordinates = useSecondary ? maskUV : pbrSurfaceUV;
         mat2 gradient = useSecondary ? secondary : primary;
         vec3 texel = textureGrad(pbrNormal, coordinates, gradient[0], gradient[1]).xyz;
         if ((flags & 32768u) != 0u)
@@ -183,7 +328,7 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 d
     float occlusion = 1.0;
     if (hasPropertiesMap)
     {
-        vec3 packed = textureGrad(pbrProperties, uv, primary[0], primary[1]).rgb;
+        vec3 packed = textureGrad(pbrProperties, pbrSurfaceUV, primary[0], primary[1]).rgb;
         if ((flags & 131072u) != 0u)
             packed = encodeSrgb(packed);
         packed = materialProperties(packed);
@@ -244,7 +389,8 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 d
             attenuation *= fade * fade;
         }
         result += attenuation * (occlusion * ambientAlbedo * lights[index].ambient.rgb
-            + pbrDirect(surface, delta / max(distance, 1e-6), lights[index].diffuse.rgb, lights[index].specular.rgb));
+            + pointLightVisibility(lights[index].position.xyz, falloff.w, surface.normal)
+                * pbrDirect(surface, delta / max(distance, 1e-6), lights[index].diffuse.rgb, lights[index].specular.rgb));
     }
     if ((flags & 256u) != 0u)
     {

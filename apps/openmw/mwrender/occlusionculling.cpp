@@ -226,8 +226,9 @@ namespace MWRender
             return;
         }
 
-        // Skip MSOC entirely in interiors (unless enabled via setting)
-        if (mIsInterior && !mEnableInteriors)
+        // Skip MSOC entirely in interiors (unless enabled via setting). GPU depth
+        // costs nothing extra indoors, where walls are the best occluders.
+        if (mIsInterior && !mEnableInteriors && !mCuller->gpuMode())
         {
             traverse(node, cv);
             return;
@@ -258,8 +259,8 @@ namespace MWRender
         {
             --mAdaptiveStaticCooldownFrames;
         }
-        if (!smallObjectTestingEnabled)
-            staticOccludersEnabled = false;
+        if (!smallObjectTestingEnabled || mCuller->gpuMode())
+            staticOccludersEnabled = false; // GPU mode has no CPU occluders.
 
         mCuller->setStaticOccludersEnabled(staticOccludersEnabled);
         mCuller->setSmallObjectTestingEnabled(smallObjectTestingEnabled);

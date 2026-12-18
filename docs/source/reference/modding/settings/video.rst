@@ -172,3 +172,42 @@ Video Settings
    .. warning::
 
       This setting is only supported on Windows platform. The setting will not be displayed in the in-game menu if not available.
+
+.. omw-setting::
+   :title: fsr upscaling
+   :type: boolean
+   :range: true, false
+   :default: false
+
+   Vulkan only. Renders the scene at a lower resolution and reconstructs it at
+   the window resolution with AMD FidelityFX Super Resolution 3.1. The
+   interface is always drawn at full resolution. Needs a Vulkan 1.2 device.
+   Motion vectors come from camera movement only, so fast-moving actors can
+   show slight ghosting.
+
+.. omw-setting::
+   :title: fsr quality
+   :type: string
+   :range: native aa, quality, balanced, performance, ultra performance
+   :default: quality
+
+   FSR render scale: native aa (1.0x), quality (1.5x), balanced (1.7x),
+   performance (2.0x) and ultra performance (3.0x).
+
+.. omw-setting::
+   :title: fsr sharpness
+   :type: float
+   :range: 0.0 to 1.0
+   :default: 0.5
+
+   Strength of FSR's contrast-adaptive sharpening.
+
+.. omw-setting::
+   :title: fsr frame generation
+   :type: boolean
+   :range: true, false
+   :default: false
+
+   Vulkan only, with ``fsr upscaling``. Presents an interpolated frame between
+   each pair of rendered frames, roughly doubling the displayed frame rate at
+   the cost of about one frame of latency.

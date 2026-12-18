@@ -43,12 +43,24 @@ namespace Settings
         SettingValue<bool> mObjectShadows{ mIndex, "Shadows", "object shadows" };
         SettingValue<bool> mEnableIndoorShadows{ mIndex, "Shadows", "enable indoor shadows" };
         SettingValue<bool> mSoftShadows{ mIndex, "Shadows", "soft shadows" };
-        SettingValue<int> mShadowUpdateInterval{ mIndex, "Shadows", "shadow update interval",
+        SettingValue<float> mShadowCasterExtrusionLimit{ mIndex, "Shadows", "shadow caster extrusion limit",
+            makeMaxSanitizerFloat(0) };
+        SettingValue<float> mShadowSmallCasterPixels{ mIndex, "Shadows", "shadow small caster pixels",
+            makeClampSanitizerFloat(0, 8) };
+        // Vulkan: soften and fade sun shadows with cloud cover.
+        SettingValue<bool> mWeatherShadowDiffusion{ mIndex, "Shadows", "weather shadow diffusion" };
+        // Vulkan omnidirectional shadows for the nearest/strongest point lights.
+        SettingValue<bool> mPointLightShadowsInterior{ mIndex, "Shadows", "point light shadows interior" };
+        SettingValue<bool> mPointLightShadowsExterior{ mIndex, "Shadows", "point light shadows exterior" };
+        SettingValue<int> mPointLightShadowCount{ mIndex, "Shadows", "point light shadow count",
             makeClampSanitizerInt(1, 4) };
-        SettingValue<float> mShadowFrustumExpansionBase{ mIndex, "Shadows", "shadow frustum expansion base",
-            makeClampSanitizerFloat(0.0, 0.15) };
-        SettingValue<float> mShadowFrustumExpansionPerSkip{ mIndex, "Shadows", "shadow frustum expansion per skip",
-            makeClampSanitizerFloat(0.0, 0.15) };
+        SettingValue<int> mPointLightShadowResolution{ mIndex, "Shadows", "point light shadow resolution",
+            makeClampSanitizerInt(128, 1024) };
+        // Vulkan sun-shadow sampling: contact-hardening, fixed soft filter, or bilinear.
+        SettingValue<std::string> mShadowFiltering{ mIndex, "Shadows", "shadow filtering",
+            makeEnumSanitizerString({ "pcss", "pcf", "hard" }) };
+        // Reuse a light's shadow faces while nothing in its range changes.
+        SettingValue<bool> mPointLightShadowCaching{ mIndex, "Shadows", "point light shadow caching" };
     };
 }
 
