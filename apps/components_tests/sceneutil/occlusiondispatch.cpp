@@ -1,6 +1,7 @@
 #include <apps/openmw/mwrender/occlusionculling.hpp>
 #include <gtest/gtest.h>
 
+#include <components/sceneutil/color.hpp> // GL_RGBA16F where the platform GL headers predate it (MSVC)
 #include <components/sceneutil/occlusioncallback.hpp>
 #include <components/sceneutil/occlusionorder.hpp>
 #include <components/sceneutil/occlusionplan.hpp>
