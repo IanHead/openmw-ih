@@ -47,3 +47,17 @@ Post-Processing Settings
       Can be performance heavy with vanilla assets.
       For better performance, use alpha-tested foliage mods (e.g., Morrowind Optimization Patch) and disable this setting.
       Disable if no shaders use the depth buffer.
+
+.. omw-setting::
+   :title: vulkan float buffers
+   :type: boolean
+   :range: true, false
+   :default: false
+
+   Vulkan renderer only. When a shader in the chain asks for HDR, the scene and
+   the images passed from one shader to the next are kept in 16-bit floating
+   point: colours above white survive until the last shader. ``false`` uses
+   8-bit images, exactly as the OpenGL renderer does for the same chain
+   (there, HDR only enables eye adaptation). That halves the memory traffic
+   of every full-screen pass and of the scene's colour target, and colours
+   above white are clipped between shaders, as under OpenGL.

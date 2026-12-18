@@ -24,6 +24,7 @@
 #endif
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -194,13 +195,14 @@ namespace MWRender::Vulkan
                     mBackend.releaseEffect(mHandle);
             }
         };
-        std::shared_ptr<Program> mLuminanceProgram, mExposureProgram, mDepthProgram;
+        std::shared_ptr<Program> mLuminanceProgram, mExposureProgram, mDepthProgram, mDepthCopyProgram;
         std::unique_ptr<Target> mCombinedDepth, mDistortion;
         std::vector<Render::Draw> mDistortionDraws;
         std::unique_ptr<Target> mLuminance;
         std::array<std::unique_ptr<Target>, 2> mExposure;
         osg::ref_ptr<osg::StateSet> mExposureState;
         osg::ref_ptr<osg::StateSet> mDepthState;
+        osg::ref_ptr<osg::StateSet> mCopyState;
         unsigned mExposureIndex = 0;
         bool mExposureQueued = false;
         std::chrono::steady_clock::time_point mExposureTime{};
@@ -234,6 +236,9 @@ namespace MWRender::Vulkan
                 std::string mOutput;
                 Render::EffectBlend mBlend;
                 bool mOverwrite = false, mMipmaps = false;
+                // "technique/pass", as the OpenGL post-processor names its
+                // GPU timers: per-pass timings of both renderers line up.
+                std::string mLabel;
             };
             std::vector<Recipe> mRecipes;
             std::map<std::string, std::optional<std::pair<std::size_t, std::size_t>>, std::less<>> mLifetimes;
@@ -307,7 +312,7 @@ namespace MWRender::Vulkan
             for (const auto& [source, record] : mPrograms)
                 if (record.mProgram)
                     record.mProgram->mStop.request_stop();
-            for (const auto& program : { mLuminanceProgram, mExposureProgram, mDepthProgram })
+            for (const auto& program : { mLuminanceProgram, mExposureProgram, mDepthProgram, mDepthCopyProgram })
                 if (program)
                     program->mStop.request_stop();
         }
@@ -749,7 +754,11 @@ void main() {
                 ->set(osg::Vec4f(cameraDirection.x(), cameraDirection.y(), cameraDirection.z(), 0));
             mCameraUniforms->getUniform("omw.resolution")->set(osg::Vec2f(width, height));
             mCameraUniforms->getUniform("omw.rcpResolution")->set(osg::Vec2f(1.f / width, 1.f / height));
-            const auto format = plan.mHDR ? Render::TargetFormat::RGBA16F : Render::TargetFormat::RGBA8;
+            // [Post Processing] vulkan float buffers. The OpenGL renderer keeps
+            // 8-bit images whatever the chain asks for ("hdr" there only
+            // enables eye adaptation).
+            const bool floatBuffers = plan.mHDR && Settings::postProcessing().mVulkanFloatBuffers;
+            const auto format = floatBuffers ? Render::TargetFormat::RGBA16F : Render::TargetFormat::RGBA8;
             std::size_t preparedCount = 0;
             for (auto index : plan.mNodes)
             {
@@ -815,6 +824,8 @@ void main() {
                             recipe = { passSource->getTarget(), blending, overwrite, pass.mMipMap };
                             rebuildGraph = true;
                         }
+                        if (recipe.mLabel.empty())
+                            recipe.mLabel = result.mName + "/" + pass.mName;
                         if (!unchanged)
                         {
                             result.sources.emplace_back(
@@ -857,7 +868,7 @@ void main() {
                         needsDepth |= resource.mName == "omw_SamplerDepth" || resource.mName == "omw_SamplerWorldDepth";
                     }
             const auto sceneFormat = needsNormals
-                ? (plan.mHDR ? Render::TargetFormat::SceneRGBA16F : Render::TargetFormat::SceneRGBA8)
+                ? (floatBuffers ? Render::TargetFormat::SceneRGBA16F : Render::TargetFormat::SceneRGBA8)
                 : format;
             auto& scene = target(mScene, width, height, sceneFormat);
             if ((needsDepth || needsDistortion) && !scene.mDepth)
@@ -924,6 +935,38 @@ void main(){
                 effects.back().mLabel = "Depth conversion";
                 depth = merged.mColor;
             }
+            // Effects sample scene depth many times per pixel (ambient
+            // occlusion, blur, fog). The depth attachment keeps its
+            // hierarchical-Z compression while sampled, which costs every
+            // fetch; one plain R32F copy per frame is cheaper than that.
+            // OPENMW_VULKAN_EFFECT_DEPTH_COPY=0 samples the attachment as before.
+            static const bool copyDepth = [] {
+                const char* value = std::getenv("OPENMW_VULKAN_EFFECT_DEPTH_COPY");
+                return !value || *value != '0';
+            }();
+            auto effectWorldDepth = worldDepth;
+            if (copyDepth && needsDepth && !firstPerson)
+            {
+                auto shader = builtin(mDepthCopyProgram, R"GLSL(#version 450
+layout(location=0) in vec2 uv;
+layout(location=0) out vec4 outputColor;
+uniform sampler2D sceneDepth;
+void main(){ outputColor=vec4(textureLod(sceneDepth,uv,0.0).r,0,0,1); }
+)GLSL",
+                    { "sceneDepth" });
+                Render::SamplerState nearest;
+                nearest.mMinFilter = nearest.mMagFilter = Render::TextureFilter::Nearest;
+                auto& copy = target(mCombinedDepth, width, height, Render::TargetFormat::R32F, nearest);
+                auto& work = nextWork();
+                if (!mCopyState)
+                    mCopyState = new osg::StateSet;
+                uniforms(work, *shader, RenderAssets::OsgStateView(nullptr, mCopyState), osg::Matrixf(projection),
+                    [&](const std::string&) { return scene.mDepth; });
+                effects.push_back({ {}, copy.mColor, {}, false, {}, shader->mHandle, work.mInputs });
+                effects.back().mOverwrite = true;
+                effects.back().mLabel = "Depth copy";
+                depth = effectWorldDepth = copy.mColor;
+            }
             Render::TextureHandle distortionTexture;
             if (needsDistortion)
             {
@@ -949,7 +992,7 @@ void main(){
                 if (slot < 0)
                     return scene.mColor;
                 const auto scratchFormat
-                    = plan.mHDR ? Render::TargetFormat::ColorRGBA16F : Render::TargetFormat::ColorRGBA8;
+                    = floatBuffers ? Render::TargetFormat::ColorRGBA16F : Render::TargetFormat::ColorRGBA8;
                 auto& destination = target(mScratch[slot], width, height, scratchFormat);
                 // Match PingPongCanvas initialization: passes may discard
                 // pixels outside a reduced region and read that padding later.
@@ -1038,7 +1081,7 @@ void main(){
                             if (sampler == "omw_SamplerNormals")
                                 return scene.mNormals;
                             if (sampler == "omw_SamplerWorldDepth")
-                                return worldDepth;
+                                return effectWorldDepth;
                             if (sampler == "omw_SamplerDepth")
                                 return depth;
                             if (const auto named = mNamed.find({ node.mHandle.get(), sampler });
@@ -1063,7 +1106,7 @@ void main(){
                         effects.push_back({ {}, output, {}, false, {}, shader->mHandle, work.mInputs });
                         effects.back().mOverwrite = overwrite;
                         effects.back().mEffectBlend = blending;
-                        effects.back().mLabel = item.mName;
+                        effects.back().mLabel = recipe.mLabel;
                         effects.back().mGenerateMipmaps = recipe.mMipmaps;
                         routing = nextRouting;
                         if (presentDirectly)
