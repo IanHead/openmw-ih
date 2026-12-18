@@ -90,7 +90,8 @@ void main()
         gl_Position.z = reversedDepth ? max(gl_Position.z, 0.0) : min(gl_Position.z, gl_Position.w);
     uv = vec2(dot(data.uvRow0.xyz, vec3(inUV, 1.0)), dot(data.uvRow1.xyz, vec3(inUV, 1.0)));
     maskUV = vec2(dot(data.maskRow0.xyz, vec3(inMaskUV, 1.0)), dot(data.maskRow1.xyz, vec3(inMaskUV, 1.0)));
-    alphaPolicy = vec3(data.parameters.xy, float(data.lighting.z));
+    // The clustered-lights bit would round away the low flags read from this float.
+    alphaPolicy = vec3(data.parameters.xy, float(data.lighting.z & ~ClusteredLightsFlag));
     materialKind = data.parameters.w;
     if (surfaceShader == 1u)
         uv = (inPosition.xy + data.emission.xy) * (3.0 / (8192.0 * 5.0));
@@ -177,10 +178,11 @@ void main()
         highlights = specular * data.sunSpecular.rgb * specularTerm(normal, direction, eye, data.specular.w);
     if (receivesShadows)
         sunSpecularColor = highlights * data.tint.rgb;
-    bool classic = (data.lighting.z & 2u) != 0u;
-    for (uint i = 0u; i < data.lighting.y; ++i)
+    bool classic = pointLightClassic(data.lighting);
+    uvec4 range = pointLightRange(data.lighting, position);
+    for (uint i = 0u; i < range.y; ++i)
     {
-        uint lightIndex = data.lighting.x + i;
+        uint lightIndex = pointLightIndex(range, i);
         vec4 falloff = lights[lightIndex].attenuation;
         vec3 delta = lights[lightIndex].position.xyz - position;
         float distanceSquared = dot(delta, delta);
@@ -198,6 +200,7 @@ void main()
             fade = 1.0 - fade * fade;
             attenuation *= fade * fade;
         }
+        attenuation *= pointLightFarFade(data.lighting, position, falloff.w);
         lit += attenuation
             * (ambient * lights[lightIndex].ambient.rgb
                 + diffuse.rgb * lights[lightIndex].diffuse.rgb * max(dot(normal, toLight), 0.0));

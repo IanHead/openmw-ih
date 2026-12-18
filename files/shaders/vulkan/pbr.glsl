@@ -371,10 +371,11 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 d
         float visibility = receivesShadows && shadows.flags.x > 0u ? sunVisibility() : 1.0;
         result += visibility * pbrDirect(surface, direction, data.sunDiffuse.rgb, data.sunSpecular.rgb);
     }
-    bool classic = (flags & 2u) != 0u;
-    for (uint i = 0u; i < data.lighting.y; ++i)
+    bool classic = pointLightClassic(data.lighting);
+    uvec4 range = pointLightRange(data.lighting, viewPosition);
+    for (uint i = 0u; i < range.y; ++i)
     {
-        uint index = data.lighting.x + i;
+        uint index = pointLightIndex(range, i);
         vec4 falloff = lights[index].attenuation;
         vec3 delta = lights[index].position.xyz - viewPosition;
         float distanceSquared = dot(delta, delta);
@@ -388,6 +389,7 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 d
             fade = 1.0 - fade * fade;
             attenuation *= fade * fade;
         }
+        attenuation *= pointLightFarFade(data.lighting, viewPosition, falloff.w);
         result += attenuation * (occlusion * ambientAlbedo * lights[index].ambient.rgb
             + pointLightVisibility(lights[index].position.xyz, falloff.w, surface.normal)
                 * pbrDirect(surface, delta / max(distance, 1e-6), lights[index].diffuse.rgb, lights[index].specular.rgb));

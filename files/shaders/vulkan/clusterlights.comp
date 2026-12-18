@@ -1,0 +1,143 @@
+#version 450
+
+// Bins the frame's view-space point lights into the cluster grid; the Vulkan
+// port of OpenMW's core/lighting/cluster.comp and cull.comp. One workgroup
+// per cluster computes the cluster's view-space bounds and tests every light
+// sphere against them. Lights arrive sorted nearest first, and an ordered
+// compaction keeps that order, so a full cluster always keeps the nearest
+// lights and the result is deterministic.
+
+const uint WorkGroupSize = 128u;
+const uint MaxLightsPerCluster = 512u;
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+struct PointLight
+{
+    vec4 position;
+    vec4 ambient;
+    vec4 diffuse;
+    vec4 specular;
+    vec4 attenuation;
+};
+layout(std430, set = 0, binding = 0) readonly buffer LightBuffer
+{
+    PointLight lights[];
+};
+// Same layout as clusteredlights.glsl.
+layout(std430, set = 0, binding = 1) buffer ClusterGridBuffer
+{
+    vec4 clusterRowX;
+    vec4 clusterRowY;
+    vec4 clusterRowW;
+    vec4 clusterDepth;
+    uvec4 clusterGrid;
+    uvec4 clusterLights;
+    uvec2 clusterCells[];
+};
+layout(std430, set = 0, binding = 2) buffer ClusterIndexBuffer
+{
+    uint clusterIndexCount;
+    uint clusterIndices[];
+};
+
+shared uint sScan[WorkGroupSize];
+shared uint sList[MaxLightsPerCluster];
+shared uint sCount;
+shared uint sOffset;
+
+// View-space point at unit depth (z = -1) projecting to ndc. Solves
+// rowX.v = ndc.x * rowW.v and rowY.v = ndc.y * rowW.v for v = (x, y, -1, 1);
+// the depth row is never needed, so any depth convention works.
+vec3 tileRay(vec2 ndc)
+{
+    vec4 ex = clusterRowX - ndc.x * clusterRowW;
+    vec4 ey = clusterRowY - ndc.y * clusterRowW;
+    vec2 r = vec2(ex.z - ex.w, ey.z - ey.w);
+    float det = ex.x * ey.y - ex.y * ey.x;
+    if (abs(det) < 1e-12)
+        det = 1e-12;
+    return vec3((r.x * ey.y - ex.y * r.y) / det, (ex.x * r.y - r.x * ey.x) / det, -1.0);
+}
+
+void main()
+{
+    uvec3 grid = clusterGrid.xyz;
+    uint cluster = gl_WorkGroupID.x;
+    uint local = gl_LocalInvocationIndex;
+    uvec3 tile = uvec3(cluster % grid.x, (cluster / grid.x) % grid.y, cluster / (grid.x * grid.y));
+
+    // Bounds of the frustum piece between two logarithmic depth planes
+    // (OpenMW's slicing), from all eight corners.
+    vec2 ndcMin = vec2(tile.xy) / vec2(grid.xy) * 2.0 - 1.0;
+    vec2 ndcMax = vec2(tile.xy + 1u) / vec2(grid.xy) * 2.0 - 1.0;
+    float near = clusterDepth.x;
+    float far = clusterDepth.y;
+    float planeNear = near * pow(far / near, float(tile.z) / float(grid.z));
+    float planeFar = near * pow(far / near, float(tile.z + 1u) / float(grid.z));
+    vec3 rays[4] = vec3[4](tileRay(ndcMin), tileRay(vec2(ndcMax.x, ndcMin.y)), tileRay(vec2(ndcMin.x, ndcMax.y)),
+        tileRay(ndcMax));
+    vec3 aabbMin = vec3(1e30);
+    vec3 aabbMax = vec3(-1e30);
+    for (int i = 0; i < 4; ++i)
+    {
+        aabbMin = min(aabbMin, min(rays[i] * planeNear, rays[i] * planeFar));
+        aabbMax = max(aabbMax, max(rays[i] * planeNear, rays[i] * planeFar));
+    }
+
+    if (local == 0u)
+        sCount = 0u;
+    barrier();
+
+    uint limit = min(clusterGrid.w, MaxLightsPerCluster);
+    uint first = clusterLights.x;
+    uint count = clusterLights.z;
+    for (uint start = 0u; start < count; start += WorkGroupSize)
+    {
+        uint index = start + local;
+        bool hit = false;
+        if (index < count)
+        {
+            PointLight light = lights[first + index];
+            float radius = light.attenuation.w;
+            vec3 closest = clamp(light.position.xyz, aabbMin, aabbMax);
+            vec3 delta = closest - light.position.xyz;
+            hit = radius > 0.0 && dot(delta, delta) <= radius * radius;
+        }
+        // Inclusive prefix sum of hits keeps light order within the cluster.
+        sScan[local] = hit ? 1u : 0u;
+        barrier();
+        for (uint stride = 1u; stride < WorkGroupSize; stride *= 2u)
+        {
+            uint value = local >= stride ? sScan[local - stride] : 0u;
+            barrier();
+            sScan[local] += value;
+            barrier();
+        }
+        uint slot = sCount + sScan[local] - 1u;
+        if (hit && slot < limit)
+            sList[slot] = index;
+        barrier();
+        if (local == 0u)
+            sCount = min(sCount + sScan[WorkGroupSize - 1u], limit);
+        barrier();
+        if (sCount >= limit)
+            break;
+    }
+    // Every invocation has finished reading sCount for the loop exit.
+    barrier();
+
+    if (local == 0u)
+    {
+        uint offset = atomicAdd(clusterIndexCount, sCount);
+        // The backend sizes the list for every cluster at its limit; never
+        // write past it regardless.
+        uint capacity = clusterLights.w;
+        uint stored = offset < capacity ? min(sCount, capacity - offset) : 0u;
+        sOffset = offset;
+        sCount = stored;
+        clusterCells[cluster] = uvec2(offset, stored);
+    }
+    barrier();
+    for (uint i = local; i < sCount; i += WorkGroupSize)
+        clusterIndices[sOffset + i] = sList[i];
+}

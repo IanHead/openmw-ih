@@ -10,6 +10,7 @@ endif()
 add_library(openmw-renderer-vulkan MODULE
     backend.cpp backend.hpp
     check.hpp pipelineworker.hpp
+    clusteredlighting.cpp clusteredlighting.hpp
     memory.cpp memory.hpp
     module.cpp
 )
@@ -41,6 +42,7 @@ foreach(shader basic.vert basic.frag pbr.vert pbr.frag)
         COMMAND "${OPENMW_GLSLANG_VALIDATOR}" --target-env vulkan1.1 -V ${shader_defines} "${source}" -o "${output}"
         DEPENDS "${source}" "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/heightfog.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/sceneinstance.glsl"
+            "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/clusteredlights.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/pbr.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/pbrwareya.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/pointshadows.glsl"
@@ -50,8 +52,9 @@ foreach(shader basic.vert basic.frag pbr.vert pbr.frag)
     )
     list(APPEND vulkan_shader_outputs "${output}")
 endforeach()
-# Compute passes: FSR input preparation and GPU occlusion depth reduction.
-foreach(compute fsrprepare occlusiondepth)
+# Compute passes: FSR input preparation, GPU occlusion depth reduction and
+# clustered light binning.
+foreach(compute fsrprepare occlusiondepth clusterlights)
     set(compute_output "${vulkan_resource_root}/resources/shaders/vulkan/${compute}.comp.spv")
     add_custom_command(OUTPUT "${compute_output}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${vulkan_resource_root}/resources/shaders/vulkan"
