@@ -125,6 +125,8 @@ list(APPEND OPENMW_FILES
     mwrender/vulkan/framedriver.hpp
     mwrender/vulkan/effects.cpp
     mwrender/vulkan/effects.hpp
+    mwrender/vulkan/gpuskinning.cpp
+    mwrender/vulkan/gpuskinning.hpp
     mwrender/vulkan/statsoverlay.cpp
     mwrender/vulkan/statsoverlay.hpp
 )
