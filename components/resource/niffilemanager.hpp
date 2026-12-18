@@ -28,6 +28,9 @@ namespace Resource
         /// to be done in advance by other managers accessing the NifFileManager.
         Nif::NIFFilePtr get(VFS::Path::NormalizedView name);
 
+        /// Parse the file without consulting or filling the cache. Thread safe.
+        Nif::NIFFilePtr read(VFS::Path::NormalizedView name) const;
+
         void reportStats(unsigned int frameNumber, osg::Stats* stats) const override;
     };
 

@@ -82,6 +82,7 @@
 
 #include "mwrender/opengl/framedriver.hpp"
 #include "mwrender/vulkan/framedriver.hpp"
+#include "mwrender/vulkan/meshprebuild.hpp"
 
 #include "mwrender/vismask.hpp"
 
@@ -1102,6 +1103,15 @@ void OMW::Engine::prepareEngine()
         dataLoading.get();
     }
     mSoundManager->warmStoreSounds();
+    if (mUseVulkan)
+        MWRender::prebuildVulkanMeshes({ .mStore = mWorld->getStore(),
+            .mResources = *mResourceSystem,
+            .mListener = *listener,
+            .mCachePath = mCfgMgr.getCachePath(),
+            .mDataDirectories = { mDataDirs.begin(), mDataDirs.end() },
+            .mArchives = mArchives,
+            .mContentFiles = mContentFiles,
+            .mTrimCaches = [this] { mResourceSystem->updateCache(mViewer->elapsedTime()); } });
     listener->loadingOff();
 
     mWorld->init(mMaxRecastLogLevel, mViewer, std::move(rootNode), mWorkQueue, *mUnrefQueue);
