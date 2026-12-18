@@ -25,6 +25,8 @@ namespace Settings
         SettingValue<std::string> mPbrLightingModel{ mIndex, "Shaders", "pbr lighting model",
             makeEnumSanitizerString({ "wareya", "native" }) };
         SettingValue<bool> mPbrParallaxOcclusion{ mIndex, "Shaders", "pbr parallax occlusion" };
+        // Vulkan: skin actors in a compute pass instead of on the CPU.
+        SettingValue<bool> mGpuSkinning{ mIndex, "Shaders", "gpu skinning" };
         SettingValue<float> mNativeHemisphereLightingStrength{ mIndex, "Shaders", "native hemisphere lighting strength",
             makeClampSanitizerFloat(0, 1) };
         SettingValue<bool> mParticlePointLighting{ mIndex, "Shaders", "particle point lighting" };

@@ -67,6 +67,7 @@ namespace Render
     using MeshHandle = Handle<struct MeshTag>;
     using TextureHandle = Handle<struct TextureTag>;
     using EffectHandle = Handle<struct EffectTag>;
+    using SkinHandle = Handle<struct SkinTag>;
 
     enum class TargetFormat : std::uint8_t
     {
@@ -239,6 +240,29 @@ namespace Render
         std::array<float, 3> mNormal{ 0, 0, 1 };
     };
     static_assert(sizeof(Vertex) == 48);
+
+    // GPU skinning. A skin is the immutable bind pose, topology and bone
+    // influences shared by every instance of one skinned mesh.
+    struct SkinInfluence
+    {
+        std::uint32_t mBone = 0;
+        float mWeight = 0;
+    };
+    static_assert(sizeof(SkinInfluence) == 8);
+    struct SkinData
+    {
+        // Bind-pose vertices; skinning replaces positions and normals only.
+        std::span<const Vertex> mVertices;
+        std::span<const std::uint32_t> mIndices;
+        // Vertex i uses mInfluences[mInfluenceOffsets[i] .. mInfluenceOffsets[i + 1]).
+        // A vertex without influences keeps its bind position and normal.
+        std::span<const std::uint32_t> mInfluenceOffsets;
+        std::span<const SkinInfluence> mInfluences;
+        std::uint32_t mBoneCount = 0;
+    };
+    // First three rows of an affine matrix acting on column vectors:
+    // out[j] = dot(row j, (x, y, z, 1)).
+    using SkinMatrix = std::array<float, 12>;
 
     enum class BlendMode : std::uint8_t
     {
@@ -666,6 +690,32 @@ namespace Render
         }
         virtual void releaseMesh(MeshHandle mesh) = 0;
         virtual void releaseTexture(TextureHandle texture) = 0;
+        // GPU skinning. Without support, callers keep skinning on the CPU.
+        virtual bool supportsSkinning() { return false; }
+        virtual SkinHandle createSkin(const SkinData&)
+        {
+            throw std::runtime_error("This renderer does not support GPU skinning");
+        }
+        // Live skinned meshes retain their skin's storage after release.
+        virtual void releaseSkin(SkinHandle) { throw std::runtime_error("This renderer does not support GPU skinning"); }
+        // A mesh sharing the skin's topology whose vertices only skinMesh writes.
+        // Draw it like any mesh; release it with releaseMesh, never update it.
+        virtual MeshHandle createSkinnedMesh(SkinHandle)
+        {
+            throw std::runtime_error("This renderer does not support GPU skinning");
+        }
+        // Queue skinning of output for the next submitted frame. It runs once,
+        // before that frame's first pass; every pass then reads the result,
+        // which persists until the next skinMesh of the same output. A newer
+        // request for one output replaces an unsubmitted one. Position:
+        // transform * (sum of weight * bones[bone]) * bind; normals use the
+        // same linear parts and are renormalized. bones.size() must be the
+        // skin's bone count. The first submission after createSkinnedMesh
+        // must include a request before drawing the output.
+        virtual void skinMesh(MeshHandle, SkinHandle, std::span<const SkinMatrix>, const SkinMatrix&)
+        {
+            throw std::runtime_error("This renderer does not support GPU skinning");
+        }
         // Preserve the caller's draw ordering, including transparent objects.
         // False means the surface is temporarily unavailable (for example,
         // minimized). No normal frame performs a device-wide idle wait.
@@ -681,7 +731,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 25;
+    inline constexpr std::uint32_t BackendAbi = 26;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

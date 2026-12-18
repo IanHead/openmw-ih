@@ -9,6 +9,7 @@ endif()
 # loader mandatory even when the user chooses OpenGL.
 add_library(openmw-renderer-vulkan MODULE
     backend.cpp backend.hpp
+    skinning.inl
     check.hpp pipelineworker.hpp
     memory.cpp memory.hpp
     module.cpp
@@ -50,8 +51,8 @@ foreach(shader basic.vert basic.frag pbr.vert pbr.frag)
     )
     list(APPEND vulkan_shader_outputs "${output}")
 endforeach()
-# Compute passes: FSR input preparation and GPU occlusion depth reduction.
-foreach(compute fsrprepare occlusiondepth)
+# Compute passes: FSR input preparation, GPU occlusion depth reduction and skinning.
+foreach(compute fsrprepare occlusiondepth skinning)
     set(compute_output "${vulkan_resource_root}/resources/shaders/vulkan/${compute}.comp.spv")
     add_custom_command(OUTPUT "${compute_output}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${vulkan_resource_root}/resources/shaders/vulkan"

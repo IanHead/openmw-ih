@@ -6,6 +6,7 @@
 #include "../../mwbase/environment.hpp"
 #include "../../mwbase/world.hpp"
 #include "effects.hpp"
+#include "gpuskinning.hpp"
 #include "statsoverlay.hpp"
 
 #include <components/debug/debuglog.hpp>
@@ -421,6 +422,7 @@ namespace MWRender
             };
             const std::array<std::byte, 4> transparent{};
             mTransparent = backend().createTexture(1, 1, transparent, false, false);
+            mSkinning = std::make_unique<Vulkan::GpuSkinning>(backend());
             Log(Debug::Info) << "Vulkan Renderer: " << backend().deviceInfo().mName;
             SDL_SetWindowTitle(options.mWindow, "OpenMW — Vulkan (experimental)");
             // Publish the callback only after construction can no longer fail
@@ -435,6 +437,7 @@ namespace MWRender
             mRenderer->mStats = {};
             mRenderer->mPresentMode = {};
             mRenderer->mCapture = {};
+            mSkinning.reset();
             mMeshes.clear();
             mGuiMeshes.clear();
             mParticleMeshes.clear();
@@ -2060,6 +2063,8 @@ namespace MWRender
                 }
                 if (particleSystem)
                     particles(*particleSystem, leaf, draw);
+                else if (const auto skinned = mSkinning->mesh(*geometry, uvUnit))
+                    draw.mMesh = skinned;
                 else if (preparedMesh && preparedMesh->mSource.get() == geometry && preparedMesh->mPreparedUV == uvUnit)
                     draw.mMesh = mesh(*preparedMesh);
                 else
@@ -2306,7 +2311,9 @@ namespace MWRender
                             planTexture(map, mStreamMaterialTextures);
                     const auto uv = materialTextures(cached).mDiffuse.value_or(0);
                     PrepareTimer timer{ mPrepare.mGeometryPlan };
-                    mesh = &planMesh(*geometry, uv);
+                    // GPU-skinned rigs need no CPU vertex stream.
+                    if (!mSkinning->handles(*geometry))
+                        mesh = &planMesh(*geometry, uv);
                 }
                 catch (const std::invalid_argument&)
                 {
@@ -3308,6 +3315,7 @@ namespace MWRender
             if (!ready)
                 return;
             ++mSerial;
+            mSkinning->beginFrame(mSerial);
             {
                 // In-game settings apply on the next frame without a restart.
                 auto* post = dynamic_cast<PostProcessor*>(mViewer.getCamera()->getUserData());
@@ -3508,6 +3516,7 @@ namespace MWRender
                     }
                 }
             }
+            mSkinning->collect();
             const auto deadline = FrameTiming::Clock::now() + std::chrono::milliseconds(1);
             const auto stop = [&] { return FrameTiming::Clock::now() >= deadline; };
             const auto expired = [&](const auto& item) { return item.second->mSeen + 16 < mSerial; };
@@ -3647,6 +3656,7 @@ namespace MWRender
         RenderAssets::OsgImporter mImporter;
         std::unique_ptr<Vulkan::Effects> mEffects;
         std::unique_ptr<Vulkan::StatsOverlay> mStats;
+        std::unique_ptr<Vulkan::GpuSkinning> mSkinning;
         std::chrono::steady_clock::time_point mStatsLastSubmit{};
         osg::observer_ptr<MWRender::PingPongCanvas> mEffectCanvas;
         RenderAssets::OsgStateView mEffectState;
