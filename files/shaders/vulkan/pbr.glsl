@@ -1,10 +1,24 @@
 #include "pbrenvironment.glsl"
 #include "srgb.glsl"
 
+#ifdef BINDLESS
+// Maps are bindless slots; helpers take the slot and index the array
+// themselves so the nonuniform qualifier reaches every sample.
+layout(location = 18) flat in uvec4 pbrSlots;
+#define PbrMap uint
+#define pbrTexture(map) bindlessTexture(map)
+#define pbrNormal pbrSlots.x
+#define pbrSpecular pbrSlots.y
+#define pbrProperties pbrSlots.z
+#define pbrEmissive pbrSlots.w
+#else
+#define PbrMap sampler2D
+#define pbrTexture(map) map
 layout(set = 3, binding = 0) uniform sampler2D pbrNormal;
 layout(set = 3, binding = 1) uniform sampler2D pbrSpecular;
 layout(set = 3, binding = 2) uniform sampler2D pbrProperties;
 layout(set = 3, binding = 3) uniform sampler2D pbrEmissive;
+#endif
 
 vec3 pbrUnit(vec3 value)
 {
@@ -101,7 +115,7 @@ vec4 bakePbrTerrain()
         vec2 slope = vec2(0.5);
         if ((flags & 32u) != 0u)
         {
-            vec3 texel = texture(pbrNormal, uv).rgb;
+            vec3 texel = texture(pbrTexture(pbrNormal), uv).rgb;
             if ((flags & 32768u) != 0u)
                 texel = encodeSrgb(texel);
             vec3 normal = normalFromMap(texel, flags);
@@ -119,7 +133,7 @@ vec4 bakePbrTerrain()
     vec3 properties = vec3(1.0, roughness, data.uvRow1.w);
     if ((flags & 128u) != 0u)
     {
-        properties = texture(pbrProperties, uv).rgb;
+        properties = texture(pbrTexture(pbrProperties), uv).rgb;
         if ((flags & 131072u) != 0u)
             properties = encodeSrgb(properties);
     }
@@ -177,10 +191,10 @@ vec4 terrainBlend(vec4 result, bool reversedDepth)
     return result;
 }
 
-vec4 samplePbr(sampler2D map, mat2 primary, mat2 secondary, uint alternate)
+vec4 samplePbr(PbrMap map, mat2 primary, mat2 secondary, uint alternate)
 {
-    return alternate != 0u ? textureGrad(map, maskUV, secondary[0], secondary[1])
-                          : textureGrad(map, pbrSurfaceUV, primary[0], primary[1]);
+    return alternate != 0u ? textureGrad(pbrTexture(map), maskUV, secondary[0], secondary[1])
+                          : textureGrad(pbrTexture(map), pbrSurfaceUV, primary[0], primary[1]);
 }
 
 #define WPBR_PARALLAX
@@ -201,7 +215,7 @@ vec3 shadeWareya(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec
         bool useSecondary = (alternate & 1u) != 0u;
         vec2 coordinates = useSecondary ? maskUV : pbrSurfaceUV;
         mat2 gradient = useSecondary ? secondary : primary;
-        vec3 texel = textureGrad(pbrNormal, coordinates, gradient[0], gradient[1]).xyz;
+        vec3 texel = textureGrad(pbrTexture(pbrNormal), coordinates, gradient[0], gradient[1]).xyz;
         if ((flags & 32768u) != 0u)
             texel = encodeSrgb(texel);
         normal = mappedNormal(normal, gradient[0], gradient[1], dx, dy, normalFromMap(texel, flags));
@@ -228,7 +242,7 @@ vec3 shadeWareya(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec
     else if ((flags & 128u) != 0u)
     {
         // Packed occlusion/roughness/metalness (authored materials and terrain bakes).
-        vec3 packed = textureGrad(pbrProperties, pbrSurfaceUV, primary[0], primary[1]).rgb;
+        vec3 packed = textureGrad(pbrTexture(pbrProperties), pbrSurfaceUV, primary[0], primary[1]).rgb;
         if ((flags & 131072u) != 0u)
             packed = encodeSrgb(packed);
         packed = materialProperties(packed);
@@ -291,7 +305,7 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 d
         bool useSecondary = (alternate & 1u) != 0u;
         vec2 coordinates = useSecondary ? maskUV : pbrSurfaceUV;
         mat2 gradient = useSecondary ? secondary : primary;
-        vec3 texel = textureGrad(pbrNormal, coordinates, gradient[0], gradient[1]).xyz;
+        vec3 texel = textureGrad(pbrTexture(pbrNormal), coordinates, gradient[0], gradient[1]).xyz;
         if ((flags & 32768u) != 0u)
             texel = encodeSrgb(texel);
         if ((flags & 262144u) != 0u)
@@ -328,7 +342,7 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 d
     float occlusion = 1.0;
     if (hasPropertiesMap)
     {
-        vec3 packed = textureGrad(pbrProperties, pbrSurfaceUV, primary[0], primary[1]).rgb;
+        vec3 packed = textureGrad(pbrTexture(pbrProperties), pbrSurfaceUV, primary[0], primary[1]).rgb;
         if ((flags & 131072u) != 0u)
             packed = encodeSrgb(packed);
         packed = materialProperties(packed);

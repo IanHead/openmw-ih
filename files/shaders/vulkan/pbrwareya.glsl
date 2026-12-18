@@ -329,7 +329,7 @@ const float WPBR_PARALLAX_BIAS = -(WPBR_PARALLAX_SCALE * 0.5);
 
 // Linear scan plus binary search against the height stored in the normal map alpha.
 // Returns the displaced UV; the shading frame keeps the original derivatives.
-vec2 wpbrParallaxOcclusion(sampler2D heightMap, vec2 coords, vec3 viewPos, out mat3 frame)
+vec2 wpbrParallaxOcclusion(PbrMap heightMap, vec2 coords, vec3 viewPos, out mat3 frame)
 {
     frame = mat3(0.0);
     vec2 ddx = dFdx(coords);
@@ -340,7 +340,7 @@ vec2 wpbrParallaxOcclusion(sampler2D heightMap, vec2 coords, vec3 viewPos, out m
     if (abs(determinant(frame)) < 1e-12)
         return coords;
     vec3 eye = inverse(frame) * normalize(-viewPos);
-    float lod = max(textureQueryLod(heightMap, coords).y, 0.0);
+    float lod = max(textureQueryLod(pbrTexture(heightMap), coords).y, 0.0);
     float scale = WPBR_PARALLAX_SCALE * 0.7;
     vec3 ray = eye * vec3(-scale, scale, -1.0);
     ray.y = -ray.y;
@@ -359,27 +359,27 @@ vec2 wpbrParallaxOcclusion(sampler2D heightMap, vec2 coords, vec3 viewPos, out m
         vec3 expected = mix(origin, target, i);
         start = i - stepSize;
         end = i;
-        if (textureLod(heightMap, expected.xy, lod).a > expected.z)
+        if (textureLod(pbrTexture(heightMap), expected.xy, lod).a > expected.z)
             break;
     }
     for (int i = 0; i < 4; ++i)
     {
         float t = (start + end) * 0.5;
         vec3 expected = mix(origin, target, t);
-        if (textureLod(heightMap, expected.xy, lod).a > expected.z)
+        if (textureLod(pbrTexture(heightMap), expected.xy, lod).a > expected.z)
             end = t;
         else
             start = t;
     }
     vec3 a3 = mix(origin, target, max(start, 0.0));
     vec3 b3 = mix(origin, target, end);
-    float a = a3.z - textureLod(heightMap, a3.xy, lod).a;
-    float b = textureLod(heightMap, b3.xy, lod).a - b3.z;
+    float a = a3.z - textureLod(pbrTexture(heightMap), a3.xy, lod).a;
+    float b = textureLod(pbrTexture(heightMap), b3.xy, lod).a - b3.z;
     return mix(a3, b3, a / (abs(a + b) + 0.0001)).xy;
 }
 
 // Cheap heightfield self-shadowing toward the sun (wareya's selfShadowApprox).
-float wpbrSelfShadow(sampler2D heightMap, vec2 coords, mat3 frame, vec3 sunDirView)
+float wpbrSelfShadow(PbrMap heightMap, vec2 coords, mat3 frame, vec3 sunDirView)
 {
     if (abs(determinant(frame)) < 1e-12)
         return 1.0;
@@ -387,8 +387,8 @@ float wpbrSelfShadow(sampler2D heightMap, vec2 coords, mat3 frame, vec3 sunDirVi
     sunTangent /= abs(sunTangent.z) + 0.2;
     const float strength = 6.0;
     const float bodge = 0.03;
-    float h0 = textureLod(heightMap, coords, 2.0).a;
-    float h1 = textureLod(heightMap, coords + sunTangent.xy * bodge, 2.0).a;
+    float h0 = textureLod(pbrTexture(heightMap), coords, 2.0).a;
+    float h1 = textureLod(pbrTexture(heightMap), coords + sunTangent.xy * bodge, 2.0).a;
     float expected = h0 + length(sunTangent.xy) * abs(bodge * 1.1);
     return expected < h1 ? clamp(1.0 - (h1 - expected) * strength, 0.0, 1.0) : 1.0;
 }

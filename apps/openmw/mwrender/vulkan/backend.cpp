@@ -4,6 +4,7 @@
 #include "memory.hpp"
 #include "pipelineworker.hpp"
 
+#include <components/render/bindlessslots.hpp>
 #include <components/render/bufferarena.hpp>
 #include <components/render/bufferversions.hpp>
 #include <components/render/cachesweep.hpp>
@@ -49,6 +50,10 @@ namespace MWRender::Vulkan
     namespace
     {
         constexpr std::size_t FramesInFlight = 2;
+        // Bindless texture array size: bounded by device limits and by this cap
+        // (descriptor memory grows with capacity); smaller devices fall back.
+        constexpr std::uint32_t MaxBindlessSlots = 1u << 17;
+        constexpr std::uint32_t MinBindlessSlots = 4096;
 
         constexpr VkFormat textureFormat(Render::TextureFormat format, bool srgb)
         {
@@ -208,6 +213,59 @@ namespace MWRender::Vulkan
             ~DescriptorPage() { vkDestroyDescriptorPool(mDevice, mPool, nullptr); }
         };
 
+        // Bindless texture array: one update-after-bind, partially bound set of
+        // combined image samplers holding every resident 2D texture. Slot zero
+        // is the white fallback; images own their slot until destruction.
+        struct BindlessTable
+        {
+            VkDevice mDevice;
+            VkDescriptorSetLayout mLayout = VK_NULL_HANDLE;
+            VkDescriptorPool mPool = VK_NULL_HANDLE;
+            VkDescriptorSet mSet = VK_NULL_HANDLE;
+            Render::BindlessSlots mSlots;
+            // Written into released slots so no descriptor names a destroyed view.
+            VkDescriptorImageInfo mFallback{};
+            // Latest recorded submission; releases wait for it to retire.
+            std::uint64_t mSubmission = 0;
+            bool mShuttingDown = false;
+            bool mExhaustedReported = false;
+            BindlessTable(VkDevice device, std::uint32_t capacity, std::uint64_t reuseDelay)
+                : mDevice(device)
+                , mSlots(capacity, 1, reuseDelay)
+            {
+            }
+            BindlessTable(const BindlessTable&) = delete;
+            BindlessTable& operator=(const BindlessTable&) = delete;
+            void write(std::uint32_t slot, const VkDescriptorImageInfo& image) const
+            {
+                auto write = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+                write.dstSet = mSet;
+                write.dstBinding = 0;
+                write.dstArrayElement = slot;
+                write.descriptorCount = 1;
+                write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                write.pImageInfo = &image;
+                vkUpdateDescriptorSets(mDevice, 1, &write, 0, nullptr);
+            }
+            void release(std::uint32_t slot) noexcept
+            {
+                if (mShuttingDown || !slot)
+                    return;
+                try
+                {
+                    // Frames that sampled this image have retired (they retain it),
+                    // so the slot is unused by pending work and may be rewritten.
+                    if (mFallback.imageView)
+                        write(slot, mFallback);
+                    mSlots.release(slot, mSubmission);
+                }
+                catch (...)
+                {
+                    // Leak the slot rather than throw from a destructor.
+                }
+            }
+        };
+
         struct Image
         {
             VkDevice mDevice;
@@ -216,6 +274,9 @@ namespace MWRender::Vulkan
             VkImageView mAttachmentView = VK_NULL_HANDLE;
             std::shared_ptr<DescriptorPage> mPool;
             VkDescriptorSet mDescriptor = VK_NULL_HANDLE;
+            // Bindless array slot for mView/mSampler (zero: none, white fallback).
+            std::shared_ptr<BindlessTable> mBindless;
+            std::uint32_t mBindlessSlot = 0;
             Allocation mMemory;
             std::uint32_t mWidth = 0;
             std::uint32_t mHeight = 0;
@@ -247,6 +308,8 @@ namespace MWRender::Vulkan
             }
             ~Image()
             {
+                if (mBindless)
+                    mBindless->release(mBindlessSlot);
                 if (mDescriptor)
                 {
                     if (!mPool->mShuttingDown)
@@ -434,6 +497,20 @@ namespace MWRender::Vulkan
             std::uint32_t mPbrFlags = 0;
             std::array<Image*, 2> mPbrTargets{};
             bool mTerrainBlend = false;
+            // PBR material (also with bindless maps, where mPbrDescriptor is null).
+            bool mPbr = false;
+            // Geometry bindings resolved once per frame: page buffers bound at
+            // these offsets, with the mesh's first index and base vertex.
+            VkBuffer mVertexBuffer = VK_NULL_HANDLE;
+            VkBuffer mIndexBuffer = VK_NULL_HANDLE;
+            VkDeviceSize mVertexBinding = 0;
+            VkDeviceSize mIndexBinding = 0;
+            std::int32_t mBaseVertex = 0;
+            std::uint32_t mFirstIndex = 0;
+            VkIndexType mIndexType = VK_INDEX_TYPE_UINT32;
+            // Bindless slots: diffuse, mask; PBR normal, specular, properties, emissive.
+            std::array<std::uint32_t, 2> mTextureSlots{};
+            std::array<std::uint32_t, 4> mPbrSlots{};
         };
         // Instance flag bits beyond the 24-bit float-exact range; PBR shaders
         // read them from the instance buffer, never from interpolated floats.
@@ -447,6 +524,8 @@ namespace MWRender::Vulkan
             std::uint64_t mSubmission = 0;
             std::array<Image*, 2> mTargets{};
             std::uint32_t mMapFlags = 0;
+            // Bindless slots of the four maps; the set stays null in bindless mode.
+            std::array<std::uint32_t, 4> mSlots{};
             ~PbrDescriptor()
             {
                 if (mSet)
@@ -524,8 +603,11 @@ namespace MWRender::Vulkan
             std::array<float, 4> mSunSpecular;
             std::array<std::uint32_t, 4> mLighting;
             std::array<float, 4> mClipPlane;
+            // Must match sceneinstance.glsl; zero outside bindless mode.
+            std::array<std::uint32_t, 4> mTextureSlots;
+            std::array<std::uint32_t, 4> mPbrSlots;
         };
-        static_assert(sizeof(InstanceData) == 448);
+        static_assert(sizeof(InstanceData) == 480);
 
         std::vector<std::uint32_t> readShader(const std::filesystem::path& path)
         {
@@ -634,6 +716,7 @@ namespace MWRender::Vulkan
             {
                 return { mGpuTimings, mPipelineMisses, mTargetCreations, mDescriptorUpdates, mGpuAvailable };
             }
+            Render::DrawDiagnostics drawDiagnostics() const override { return mLastDrawStats; }
             bool prepareEffect(
                 Render::EffectHandle handle, Render::TextureHandle target, const Render::EffectBlend& blend) override
             {
@@ -762,7 +845,7 @@ namespace MWRender::Vulkan
             Staging allocateStaging(VkDeviceSize size, VkDeviceSize alignment = 16);
             Staging stage(std::span<const std::byte> bytes);
             std::shared_ptr<GeometryBuffer> allocateGeometry(VkDeviceSize size, VkDeviceSize alignment);
-            void allocateDescriptor(Image& image);
+            void allocateDescriptor(Image& image, bool bindless = true);
             Render::TextureHandle createTexture(const Render::TextureData&, const Render::SamplerState&, bool deferred);
             std::pair<std::shared_ptr<DescriptorPage>, VkDescriptorSet> allocateMaterialSet(
                 VkDescriptorSetLayout layout, std::uint32_t bindings,
@@ -884,6 +967,11 @@ namespace MWRender::Vulkan
             VkExtent2D mCaptureExtent{};
             VkFormat mCaptureFormat = VK_FORMAT_UNDEFINED;
             bool mCaptureSupported = false;
+            // Draw submission fast path (see BackendOptions); null/false when
+            // disabled or unsupported, selecting the per-draw descriptor path.
+            std::shared_ptr<BindlessTable> mBindless;
+            std::vector<std::uint32_t> mDrawOrder;
+            Render::DrawDiagnostics mDrawStats, mLastDrawStats;
         };
 
         VulkanBackend::~VulkanBackend()
@@ -919,6 +1007,8 @@ namespace MWRender::Vulkan
                     page->mShuttingDown = true;
                 for (const auto& page : mPbrPools)
                     page->mShuttingDown = true;
+                if (mBindless)
+                    mBindless->mShuttingDown = true;
                 for (auto& frame : mFrames)
                 {
                     frame.mResources.clear();
@@ -981,6 +1071,15 @@ namespace MWRender::Vulkan
                 vkDestroyDescriptorSetLayout(mDevice, mDescriptorLayout, nullptr);
                 vkDestroyDescriptorPool(mDevice, mDataPool, nullptr);
                 vkDestroyDescriptorSetLayout(mDevice, mDataLayout, nullptr);
+                if (mBindless)
+                {
+                    // Images that outlive this point skip their slot release.
+                    vkDestroyDescriptorPool(mDevice, mBindless->mPool, nullptr);
+                    vkDestroyDescriptorSetLayout(mDevice, mBindless->mLayout, nullptr);
+                    mBindless->mPool = VK_NULL_HANDLE;
+                    mBindless->mLayout = VK_NULL_HANDLE;
+                    mBindless->mSet = VK_NULL_HANDLE;
+                }
                 mAllocator.reset();
                 vkDestroyDevice(mDevice, nullptr);
             }
@@ -1037,6 +1136,14 @@ namespace MWRender::Vulkan
             const std::array<std::byte, 4> white{ std::byte{ 255 }, std::byte{ 255 }, std::byte{ 255 },
                 std::byte{ 255 } };
             mWhiteTexture = createTexture(1, 1, white, false);
+            if (mBindless)
+            {
+                // Slot zero (and every released slot) names the white texture:
+                // absent maps and slotless textures sample white, as before.
+                const auto& image = *mTextures.get(mWhiteTexture);
+                mBindless->mFallback = { image.mSampler, image.mView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                mBindless->write(0, mBindless->mFallback);
+            }
             std::array<Render::Vertex, 3> vertices{};
             vertices[0].mPosition = { -1, -1, 0 };
             vertices[1].mPosition = { 3, -1, 0 };
@@ -1188,6 +1295,58 @@ namespace MWRender::Vulkan
             mFeatures.textureCompressionBC = supported.textureCompressionBC;
             mFeatures.samplerAnisotropy = supported.samplerAnisotropy;
             mFeatures.depthClamp = supported.depthClamp;
+            // Optional bindless textures: Vulkan 1.2 descriptor indexing
+            // (SPIR-V 1.5 shaders with nonuniform sampler-array indexing) and
+            // update-after-bind limits for a large array.
+            auto indexing = vkInfo<VkPhysicalDeviceDescriptorIndexingFeatures>(
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES);
+            std::uint32_t bindlessCapacity = 0;
+            if (mOptions.mBindless && mInstanceVersion >= VK_API_VERSION_1_2
+                && mProperties.apiVersion >= VK_API_VERSION_1_2)
+            {
+                auto query = vkInfo<VkPhysicalDeviceDescriptorIndexingFeatures>(
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES);
+                auto features = vkInfo<VkPhysicalDeviceFeatures2>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &query);
+                vkGetPhysicalDeviceFeatures2(mPhysicalDevice, &features);
+                auto limits = vkInfo<VkPhysicalDeviceDescriptorIndexingProperties>(
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES);
+                auto properties
+                    = vkInfo<VkPhysicalDeviceProperties2>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &limits);
+                vkGetPhysicalDeviceProperties2(mPhysicalDevice, &properties);
+                const std::uint32_t limit = std::min({ limits.maxDescriptorSetUpdateAfterBindSampledImages,
+                    limits.maxDescriptorSetUpdateAfterBindSamplers,
+                    limits.maxPerStageDescriptorUpdateAfterBindSampledImages,
+                    limits.maxPerStageDescriptorUpdateAfterBindSamplers, limits.maxPerStageUpdateAfterBindResources });
+                // Headroom for the scene layout's other sets (data, mask, extra).
+                constexpr std::uint32_t otherDescriptors = 64;
+                if (limit > otherDescriptors)
+                    bindlessCapacity = std::min(limit - otherDescriptors, MaxBindlessSlots);
+                // Bindless shaders pass slots as extra flat varyings (19 vec4
+                // locations with PBR), above the 64-component guaranteed minimum.
+                constexpr std::uint32_t varyingComponents = 19 * 4;
+                const bool supportedIndexing = query.runtimeDescriptorArray
+                    && query.shaderSampledImageArrayNonUniformIndexing && query.descriptorBindingPartiallyBound
+                    && query.descriptorBindingSampledImageUpdateAfterBind
+                    && query.descriptorBindingUpdateUnusedWhilePending
+                    && mProperties.limits.maxVertexOutputComponents >= varyingComponents
+                    && mProperties.limits.maxFragmentInputComponents >= varyingComponents;
+                if (supportedIndexing && bindlessCapacity >= MinBindlessSlots)
+                {
+                    indexing.runtimeDescriptorArray = VK_TRUE;
+                    indexing.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+                    indexing.descriptorBindingPartiallyBound = VK_TRUE;
+                    indexing.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+                    indexing.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
+                    indexing.pNext = const_cast<void*>(info.pNext);
+                    info.pNext = &indexing;
+                }
+                else
+                {
+                    std::fprintf(stderr, "Vulkan bindless textures unsupported (descriptor indexing %s, %u slots)\n",
+                        supportedIndexing ? "available" : "incomplete", bindlessCapacity);
+                    bindlessCapacity = 0;
+                }
+            }
 #ifdef OPENMW_VULKAN_FSR
             {
                 // FSR 3.1 compute shaders: SPIR-V 1.5 (Vulkan 1.2), formatless
@@ -1219,6 +1378,11 @@ namespace MWRender::Vulkan
 #endif
             info.pEnabledFeatures = &mFeatures;
             check(vkCreateDevice(mPhysicalDevice, &info, nullptr, &mDevice), "Create Vulkan device");
+            // Released slots wait for every frame that could still sample them.
+            if (bindlessCapacity)
+                mBindless = std::make_shared<BindlessTable>(mDevice, bindlessCapacity, FramesInFlight + 1);
+            mInfo.mBindless = mBindless != nullptr;
+            mInfo.mBindlessCapacity = bindlessCapacity;
             if (mDynamicRaster)
             {
                 mSetCullMode
@@ -1384,6 +1548,46 @@ namespace MWRender::Vulkan
             pool.pPoolSizes = dataSizes.data();
             check(vkCreateDescriptorPool(mDevice, &pool, nullptr, &mDataPool), "Create frame data descriptor pool");
             std::array materialLayouts{ mDescriptorLayout, mDescriptorLayout, mDataLayout, mDescriptorLayout };
+            if (mBindless)
+            {
+                // Set 0 becomes the global texture array (bound once per pass).
+                // Set 1 keeps its layout but bindless shaders never read it; set 3
+                // carries only the water depth snapshot, also for PBR pipelines.
+                VkDescriptorSetLayoutBinding array{};
+                array.binding = 0;
+                array.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                array.descriptorCount = mBindless->mSlots.capacity();
+                array.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+                const VkDescriptorBindingFlags arrayFlags = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT
+                    | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT
+                    | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
+                auto bindingFlags = vkInfo<VkDescriptorSetLayoutBindingFlagsCreateInfo>(
+                    VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO);
+                bindingFlags.bindingCount = 1;
+                bindingFlags.pBindingFlags = &arrayFlags;
+                auto arrayLayout = vkInfo<VkDescriptorSetLayoutCreateInfo>(
+                    VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, &bindingFlags);
+                arrayLayout.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
+                arrayLayout.bindingCount = 1;
+                arrayLayout.pBindings = &array;
+                check(vkCreateDescriptorSetLayout(mDevice, &arrayLayout, nullptr, &mBindless->mLayout),
+                    "Create bindless texture layout");
+                const VkDescriptorPoolSize arraySize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    mBindless->mSlots.capacity() };
+                auto arrayPool = vkInfo<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
+                arrayPool.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+                arrayPool.maxSets = 1;
+                arrayPool.poolSizeCount = 1;
+                arrayPool.pPoolSizes = &arraySize;
+                check(vkCreateDescriptorPool(mDevice, &arrayPool, nullptr, &mBindless->mPool),
+                    "Create bindless texture pool");
+                auto arraySet = vkInfo<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
+                arraySet.descriptorPool = mBindless->mPool;
+                arraySet.descriptorSetCount = 1;
+                arraySet.pSetLayouts = &mBindless->mLayout;
+                check(vkAllocateDescriptorSets(mDevice, &arraySet, &mBindless->mSet), "Allocate bindless textures");
+                materialLayouts[0] = mBindless->mLayout;
+            }
             layout.setLayoutCount = materialLayouts.size();
             layout.pSetLayouts = materialLayouts.data();
             const VkPushConstantRange sceneConstants{ VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
@@ -1392,7 +1596,7 @@ namespace MWRender::Vulkan
             layout.pushConstantRangeCount = 1;
             layout.pPushConstantRanges = &sceneConstants;
             check(vkCreatePipelineLayout(mDevice, &layout, nullptr, &mPipelineLayout), "Create Vulkan pipeline layout");
-            if (mOptions.mPbr)
+            if (mOptions.mPbr && !mBindless)
             {
                 std::array<VkDescriptorSetLayoutBinding, 4> maps{};
                 for (std::uint32_t i = 0; i < maps.size(); ++i)
@@ -1804,19 +2008,43 @@ namespace MWRender::Vulkan
             return { std::move(selected), descriptor };
         }
 
-        void VulkanBackend::allocateDescriptor(Image& image)
+        void VulkanBackend::allocateDescriptor(Image& image, bool bindless)
         {
             auto [page, descriptor] = allocateMaterialSet(mDescriptorLayout, 1, mDescriptorPools);
             image.mPool = std::move(page);
             image.mDescriptor = descriptor;
             VkDescriptorImageInfo binding{ image.mSampler, image.mView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-            auto write = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+            std::array<VkWriteDescriptorSet, 2> writes{};
+            auto& write = writes[0];
+            write = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
             write.dstSet = image.mDescriptor;
             write.dstBinding = 0;
             write.descriptorCount = 1;
             write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             write.pImageInfo = &binding;
-            vkUpdateDescriptorSets(mDevice, 1, &write, 0, nullptr);
+            std::uint32_t count = 1;
+            // The same view/sampler pair, at a stable slot in the global array.
+            // Volumes are not 2D and keep only their set (effects bind those).
+            if (mBindless && bindless && !image.mBindless)
+            {
+                if (const auto slot = mBindless->mSlots.allocate(mSubmission))
+                {
+                    image.mBindless = mBindless;
+                    image.mBindlessSlot = *slot;
+                    writes[1] = write;
+                    writes[1].dstSet = mBindless->mSet;
+                    writes[1].dstArrayElement = *slot;
+                    count = 2;
+                }
+                else if (!mBindless->mExhaustedReported)
+                {
+                    // Draws with slotless textures sample the white fallback.
+                    mBindless->mExhaustedReported = true;
+                    std::fprintf(stderr, "Vulkan bindless texture array is full (%u slots)\n",
+                        mBindless->mSlots.capacity());
+                }
+            }
+            vkUpdateDescriptorSets(mDevice, count, writes.data(), 0, nullptr);
         }
 
         const PbrDescriptor& VulkanBackend::pbrDescriptor(Frame& frame, const Render::Draw& draw)
@@ -1831,6 +2059,7 @@ namespace MWRender::Vulkan
             auto& entry = mPbrDescriptors[key];
             std::array<VkDescriptorImageInfo, 4> images{};
             std::array<Image*, 2> targets{};
+            std::array<std::uint32_t, 4> slots{};
             std::uint32_t flags = 0;
             for (std::size_t i = 0; i < images.size(); ++i)
             {
@@ -1848,12 +2077,15 @@ namespace MWRender::Vulkan
                 }
                 if (!entry)
                     images[i] = { image->mSampler, image->mView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                slots[i] = image->mBindlessSlot;
                 if (image->mLastSubmission != mSubmission)
                 {
                     frame.mResources.push_back(image);
                     image->mLastSubmission = mSubmission;
                 }
             }
+            if (!entry && mBindless)
+                entry = std::make_shared<PbrDescriptor>(); // Maps are sampled by slot.
             if (!entry)
             {
                 auto descriptor = std::make_shared<PbrDescriptor>();
@@ -1878,6 +2110,7 @@ namespace MWRender::Vulkan
             entry->mSubmission = mSubmission;
             entry->mMapFlags = flags;
             entry->mTargets = targets;
+            entry->mSlots = slots;
             prepared = entry.get();
             return *prepared;
         }
@@ -2144,7 +2377,7 @@ namespace MWRender::Vulkan
             auto sampling = requestedSampling;
             sampling.mUseMipmaps = false;
             image->mSampler = sampler(sampling);
-            allocateDescriptor(*image);
+            allocateDescriptor(*image, false);
             Upload upload;
             upload.mImage = image;
             upload.mStaging = stage(rgba);
@@ -4195,8 +4428,10 @@ namespace MWRender::Vulkan
             const bool pbr = isPbr(static_cast<MaterialShader>(material));
             auto& modules = pbr ? mPbrShaderModules : mShaderModules;
             std::array<VkPipelineShaderStageCreateInfo, 2> shaders{};
-            const auto names
-                = pbr ? std::array{ "pbr.vert.spv", "pbr.frag.spv" } : std::array{ "basic.vert.spv", "basic.frag.spv" };
+            const auto names = mBindless
+                ? (pbr ? std::array{ "pbr_bindless.vert.spv", "pbr_bindless.frag.spv" }
+                       : std::array{ "basic_bindless.vert.spv", "basic_bindless.frag.spv" })
+                : (pbr ? std::array{ "pbr.vert.spv", "pbr.frag.spv" } : std::array{ "basic.vert.spv", "basic.frag.spv" });
             for (std::size_t i = 0; i < modules.size(); ++i)
             {
                 if (!modules[i])
@@ -4281,7 +4516,8 @@ namespace MWRender::Vulkan
             pipeline.pDepthStencilState = &depth;
             pipeline.pColorBlendState = &blending;
             pipeline.pDynamicState = &dynamic;
-            pipeline.layout = pbr ? mPbrPipelineLayout : mPipelineLayout;
+            // Bindless PBR maps need no set 3 layout of their own.
+            pipeline.layout = pbr && !mBindless ? mPbrPipelineLayout : mPipelineLayout;
             pipeline.renderPass = pipelineIndex >= PipelinesPerTarget
                 ? mTargetPasses[pipelineIndex / PipelinesPerTarget - 1].mClear
                 : mRenderPass;
@@ -4697,6 +4933,11 @@ namespace MWRender::Vulkan
             Render::reserveFor(mPrepared, draws.size());
             Render::reserveFor(frame.mResources, draws.size() * 5 + mPendingUploads.size() * 3 + passes.size() * 4);
             ++mSubmission;
+            if (mBindless)
+                mBindless->mSubmission = mSubmission;
+            mDrawStats = {};
+            mDrawStats.mLogicalDraws = draws.size();
+            mDrawStats.mBindless = mBindless != nullptr;
             if (mPassSamples.size() < mPreparedPasses.size())
                 mPassSamples.resize(mPreparedPasses.size());
             for (std::size_t i = 0; i < mPreparedPasses.size(); ++i)
@@ -4853,6 +5094,25 @@ namespace MWRender::Vulkan
                     draw.mWater });
                 mPrepared.back().mReversedDepth = reversedDepth;
                 mPrepared.back().mDepthBias = { draw.mDepthBiasConstant, draw.mDepthBiasSlope };
+                {
+                    // Whole-vertex/index offsets into the shared geometry pages:
+                    // draws from the same pages keep their bindings and can merge.
+                    auto& prepared = mPrepared.back();
+                    const auto& vertices = mesh->mVertices.current()->mRange;
+                    const auto vertexNumber = vertices.offset() / sizeof(Render::Vertex);
+                    const bool vertexFits = vertexNumber <= std::numeric_limits<std::int32_t>::max();
+                    prepared.mVertexBuffer = vertices.page().mBuffer;
+                    prepared.mVertexBinding = vertexFits ? 0 : vertices.offset();
+                    prepared.mBaseVertex = vertexFits ? static_cast<std::int32_t>(vertexNumber) : 0;
+                    const auto& indices = mesh->mIndices.current()->mRange;
+                    const auto indexNumber = indices.offset() / (mesh->mIndexType == VK_INDEX_TYPE_UINT16 ? 2 : 4);
+                    const bool indexFits = indexNumber <= std::numeric_limits<std::uint32_t>::max();
+                    prepared.mIndexBuffer = indices.page().mBuffer;
+                    prepared.mIndexBinding = indexFits ? 0 : indices.offset();
+                    prepared.mFirstIndex = indexFits ? static_cast<std::uint32_t>(indexNumber) : 0;
+                    prepared.mIndexType = mesh->mIndexType;
+                    prepared.mTextureSlots = { texture->mBindlessSlot, mask->mBindlessSlot };
+                }
                 // Blending reads PBR instance flags; it never applies to the terrain itself.
                 mPrepared.back().mTerrainBlend = draw.mTerrainBlend && isPbr(material) && !draw.mTerrainLayer
                     && mPreparedPasses[drawPass].mTerrainSnapshot && material != MaterialShader::PbrBake;
@@ -4860,7 +5120,9 @@ namespace MWRender::Vulkan
                 {
                     auto& prepared = mPrepared.back();
                     const auto& binding = pbrDescriptor(frame, draw);
+                    prepared.mPbr = true;
                     prepared.mPbrDescriptor = binding.mSet;
+                    prepared.mPbrSlots = binding.mSlots;
                     prepared.mPbrTargets = binding.mTargets;
                     if (destination
                         && (binding.mTargets[0] == destination.get() || binding.mTargets[1] == destination.get()))
@@ -4914,7 +5176,7 @@ namespace MWRender::Vulkan
                     mDrawLightOffsets[i] = 0;
                     continue;
                 }
-                const bool linear = mPrepared[i].mPbrDescriptor != VK_NULL_HANDLE;
+                const bool linear = mPrepared[i].mPbr;
                 auto slot = (reinterpret_cast<std::uintptr_t>(set.get()) >> 3) ^ static_cast<unsigned>(linear);
                 slot ^= slot >> 17;
                 slot *= 0xed5ad4bbu;
@@ -4980,7 +5242,7 @@ namespace MWRender::Vulkan
                 if (draw.mWater)
                     ambient = draw.mWaterProjection;
                 specular[3] = draw.mShininess;
-                const bool linear = draw.mLighting && mPrepared[i].mPbrDescriptor != VK_NULL_HANDLE;
+                const bool linear = draw.mLighting && mPrepared[i].mPbr;
                 const InstanceData instance{ draw.mClipFromModel,
                     linear ? Render::linearRgbFromSrgb(draw.mTint) : draw.mTint,
                     { draw.mAlphaCutoff, static_cast<float>(draw.mAlphaCompare),
@@ -5010,7 +5272,8 @@ namespace MWRender::Vulkan
                             | (draw.mShadowAlphaTest ? 16u : 0u) | mPrepared[i].mPbrFlags
                             | (mPrepared[i].mTerrainBlend ? PbrFlagTerrainBlend : 0u),
                         draw.mUseVertexColor ? draw.mVertexColorMode : 0u },
-                    draw.mClipPlane };
+                    draw.mClipPlane,
+                    { mPrepared[i].mTextureSlots[0], mPrepared[i].mTextureSlots[1], 0u, 0u }, mPrepared[i].mPbrSlots };
                 std::memcpy(
                     frame.mInstanceUpload->mMemory.mapped() + i * sizeof(InstanceData), &instance, sizeof(instance));
             }
@@ -5195,7 +5458,19 @@ namespace MWRender::Vulkan
                     vkCmdBindDescriptorSets(frame.mCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, mPipelineLayout, 3, 1,
                         &emptyDepth, 0, nullptr);
                     boundExtra = emptyDepth;
+                    ++mDrawStats.mStateBinds;
                 }
+                if (mBindless && view.mCount)
+                {
+                    // Every texture of every draw in this pass, bound once.
+                    vkCmdBindDescriptorSets(frame.mCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, mPipelineLayout, 0, 1,
+                        &mBindless->mSet, 0, nullptr);
+                    ++mDrawStats.mStateBinds;
+                }
+                // Recording order; instance indices (firstInstance) are the
+                // positions in the frame's draw list.
+                mDrawOrder.resize(view.mCount);
+                std::iota(mDrawOrder.begin(), mDrawOrder.end(), static_cast<std::uint32_t>(view.mFirst));
                 bool savedWorldDepth = false;
                 bool savedWaterDepth = false;
                 bool savedTerrain = false;
@@ -5220,8 +5495,9 @@ namespace MWRender::Vulkan
                     pass.renderPass = renderPass;
                     vkCmdBeginRenderPass(frame.mCommands, &pass, VK_SUBPASS_CONTENTS_INLINE);
                 };
-                for (std::size_t first = view.mFirst; first < view.mFirst + view.mCount;)
+                for (std::size_t position = 0; position < mDrawOrder.size();)
                 {
+                    const std::size_t first = mDrawOrder[position];
                     const auto& draw = mPrepared[first];
                     if (draw.mClearDepthBefore && view.mPreserveWorldDepth && view.mTarget && view.mTarget->mWorldDepth
                         && !savedWorldDepth)
@@ -5276,20 +5552,27 @@ namespace MWRender::Vulkan
                         resume(view.mTarget ? mTargetPasses[targetSlot].mResume : mMainResumePass);
                         savedWaterDepth = true;
                     }
-                    std::size_t end = first + 1;
-                    while (end < view.mFirst + view.mCount && mPrepared[end].mMesh == draw.mMesh
-                        && mPrepared[end].mTexture == draw.mTexture && mPrepared[end].mPipeline == draw.mPipeline
-                        && mPrepared[end].mRasterKey == draw.mRasterKey && mPrepared[end].mMask == draw.mMask
-                        && mPrepared[end].mIndexCount == draw.mIndexCount && mPrepared[end].mFog == draw.mFog
-                        && mPrepared[end].mDepthBias == draw.mDepthBias
-                        && mPrepared[end].mDataDescriptor == draw.mDataDescriptor
-                        && mPrepared[end].mPbrDescriptor == draw.mPbrDescriptor && !mPrepared[end].mClearDepthBefore
-                        && mPrepared[end].mTerrainBlend == draw.mTerrainBlend)
+                    // [position, end): one run of instances of one mesh sharing
+                    // every bound state (bindless: textures may differ).
+                    std::size_t end = position + 1;
+                    while (end < mDrawOrder.size())
+                    {
+                        const auto& next = mPrepared[mDrawOrder[end]];
+                        if (next.mMesh != draw.mMesh || next.mPipeline != draw.mPipeline
+                            || next.mRasterKey != draw.mRasterKey || next.mIndexCount != draw.mIndexCount
+                            || next.mFog != draw.mFog || next.mDepthBias != draw.mDepthBias
+                            || next.mDataDescriptor != draw.mDataDescriptor
+                            || next.mPbrDescriptor != draw.mPbrDescriptor || next.mClearDepthBefore
+                            || next.mTerrainBlend != draw.mTerrainBlend
+                            || (!mBindless && (next.mTexture != draw.mTexture || next.mMask != draw.mMask)))
+                            break;
                         ++end;
+                    }
                     if (boundPipeline != mPipelines[draw.mPipeline])
                     {
                         boundPipeline = mPipelines[draw.mPipeline];
                         vkCmdBindPipeline(frame.mCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, boundPipeline);
+                        ++mDrawStats.mStateBinds;
                     }
                     if (mDynamicRaster && boundRaster != draw.mRasterKey)
                     {
@@ -5319,6 +5602,7 @@ namespace MWRender::Vulkan
                         boundData = draw.mDataDescriptor;
                         vkCmdBindDescriptorSets(frame.mCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, mPipelineLayout, 2, 1,
                             &boundData, 0, nullptr);
+                        ++mDrawStats.mStateBinds;
                     }
                     if (!boundFog || *boundFog != draw.mFog)
                     {
@@ -5326,13 +5610,16 @@ namespace MWRender::Vulkan
                             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, draw.mFog.data());
                         boundFog = draw.mFog;
                     }
-                    if (boundTexture != draw.mTexture->mDescriptor || boundMask != draw.mMask->mDescriptor)
+                    // Bindless draws read their texture slots from instance data.
+                    if (!mBindless
+                        && (boundTexture != draw.mTexture->mDescriptor || boundMask != draw.mMask->mDescriptor))
                     {
                         boundTexture = draw.mTexture->mDescriptor;
                         boundMask = draw.mMask->mDescriptor;
                         const std::array descriptors{ boundTexture, boundMask };
                         vkCmdBindDescriptorSets(frame.mCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, mPipelineLayout, 0, 2,
                             descriptors.data(), 0, nullptr);
+                        ++mDrawStats.mStateBinds;
                     }
                     const auto extra = draw.mPbrDescriptor ? draw.mPbrDescriptor
                         : savedWaterDepth                  ? view.mWaterDepth->mDescriptor
@@ -5342,35 +5629,28 @@ namespace MWRender::Vulkan
                         boundExtra = extra;
                         vkCmdBindDescriptorSets(frame.mCommands, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             draw.mPbrDescriptor ? mPbrPipelineLayout : mPipelineLayout, 3, 1, &boundExtra, 0, nullptr);
+                        ++mDrawStats.mStateBinds;
                     }
-                    const auto& vertices = draw.mMesh->mVertices.current()->mRange;
-                    const auto vertexNumber = vertices.offset() / sizeof(Render::Vertex);
-                    const bool vertexFits = vertexNumber <= std::numeric_limits<std::int32_t>::max();
-                    const VkDeviceSize vertexBinding = vertexFits ? 0 : vertices.offset();
-                    const auto baseVertex = vertexFits ? static_cast<std::int32_t>(vertexNumber) : 0;
-                    if (boundVertices != vertices.page().mBuffer || boundVertexOffset != vertexBinding)
+                    if (boundVertices != draw.mVertexBuffer || boundVertexOffset != draw.mVertexBinding)
                     {
-                        boundVertices = vertices.page().mBuffer;
-                        boundVertexOffset = vertexBinding;
+                        boundVertices = draw.mVertexBuffer;
+                        boundVertexOffset = draw.mVertexBinding;
                         vkCmdBindVertexBuffers(frame.mCommands, 0, 1, &boundVertices, &boundVertexOffset);
+                        ++mDrawStats.mStateBinds;
                     }
-                    const auto& indices = draw.mMesh->mIndices.current()->mRange;
-                    const auto indexNumber
-                        = indices.offset() / (draw.mMesh->mIndexType == VK_INDEX_TYPE_UINT16 ? 2 : 4);
-                    const bool indexFits = indexNumber <= std::numeric_limits<std::uint32_t>::max();
-                    const VkDeviceSize indexBinding = indexFits ? 0 : indices.offset();
-                    const auto firstIndex = indexFits ? static_cast<std::uint32_t>(indexNumber) : 0;
-                    if (boundIndices != indices.page().mBuffer || boundIndexOffset != indexBinding
-                        || boundIndexType != draw.mMesh->mIndexType)
+                    if (boundIndices != draw.mIndexBuffer || boundIndexOffset != draw.mIndexBinding
+                        || boundIndexType != draw.mIndexType)
                     {
-                        boundIndices = indices.page().mBuffer;
-                        boundIndexOffset = indexBinding;
-                        boundIndexType = draw.mMesh->mIndexType;
+                        boundIndices = draw.mIndexBuffer;
+                        boundIndexOffset = draw.mIndexBinding;
+                        boundIndexType = draw.mIndexType;
                         vkCmdBindIndexBuffer(frame.mCommands, boundIndices, boundIndexOffset, boundIndexType);
+                        ++mDrawStats.mStateBinds;
                     }
-                    vkCmdDrawIndexed(frame.mCommands, draw.mIndexCount, static_cast<std::uint32_t>(end - first),
-                        firstIndex, baseVertex, static_cast<std::uint32_t>(first));
-                    first = end;
+                    vkCmdDrawIndexed(frame.mCommands, draw.mIndexCount, static_cast<std::uint32_t>(end - position),
+                        draw.mFirstIndex, draw.mBaseVertex, static_cast<std::uint32_t>(first));
+                    ++mDrawStats.mDrawCalls;
+                    position = end;
                 }
                 if (view.mEffect)
                 {
@@ -5463,6 +5743,7 @@ namespace MWRender::Vulkan
             }
 #endif
             check(vkEndCommandBuffer(frame.mCommands), "Finish Vulkan frame");
+            mLastDrawStats = mDrawStats;
             // Blits as well as attachment writes touch acquired images.
             constexpr std::array<VkPipelineStageFlags, 2> waitStages{
                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
