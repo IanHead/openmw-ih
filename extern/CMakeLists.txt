@@ -191,6 +191,8 @@ endif()
 
 add_subdirectory(smhasher)
 add_subdirectory(maskedoc)
+# Vendored (MIT), no download: Vulkan mesh vertex-cache/overdraw/fetch optimisation.
+add_subdirectory(meshoptimizer)
 
 option(OPENMW_BUILD_FSR "Build AMD FidelityFX FSR 3.1 for the Vulkan renderer" ON)
 if(OPENMW_BUILD_VULKAN_RENDERER AND OPENMW_BUILD_FSR)

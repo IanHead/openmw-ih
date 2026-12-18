@@ -37,6 +37,8 @@ file(GLOB UNITTEST_SRC_FILES
     render/scene.cpp
     render/texture.cpp
     render/osgimporter.cpp
+    render/meshcache.cpp
+    render/meshprebuildbench.cpp
     render/particles.cpp
     render/uploadpages.cpp
     render/cachesweep.cpp

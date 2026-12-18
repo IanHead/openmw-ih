@@ -82,6 +82,7 @@
 
 #include "mwrender/opengl/framedriver.hpp"
 #include "mwrender/vulkan/framedriver.hpp"
+#include "mwrender/vulkan/meshprebuild.hpp"
 
 #include "mwrender/vismask.hpp"
 
@@ -1146,6 +1147,18 @@ void OMW::Engine::prepareEngine()
     mWorld->init(mMaxRecastLogLevel, mViewer, std::move(rootNode), mWorkQueue, *mUnrefQueue);
     mEnvironment.setWorldScene(mWorld->getWorldScene());
     mWorld->setupPlayer();
+    // After World::init: the rendering manager has configured the scene
+    // manager (normal/specular map detection, alpha to coverage), so model
+    // templates are processed exactly as at runtime and cache keys match.
+    if (mUseVulkan)
+        MWRender::prebuildVulkanMeshes({ .mStore = mWorld->getStore(),
+            .mResources = *mResourceSystem,
+            .mListener = *listener,
+            .mCachePath = mCfgMgr.getCachePath(),
+            .mDataDirectories = { mDataDirs.begin(), mDataDirs.end() },
+            .mArchives = mArchives,
+            .mContentFiles = mContentFiles,
+            .mTrimCaches = [this] { mResourceSystem->updateCache(mViewer->elapsedTime()); } });
     mWorld->setRandomSeed(mRandomSeed);
     mWindowManager->initUI();
     mLuaManager->initPostLoad();

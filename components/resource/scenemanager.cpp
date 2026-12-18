@@ -1040,29 +1040,7 @@ namespace Resource
                 loaded = cloneErrorMarker();
             }
 
-            // set filtering settings
-            SetFilterSettingsVisitor setFilterSettingsVisitor(mMinFilter, mMagFilter, mMaxAnisotropy);
-            loaded->accept(setFilterSettingsVisitor);
-            SetFilterSettingsControllerVisitor setFilterSettingsControllerVisitor(
-                mMinFilter, mMagFilter, mMaxAnisotropy);
-            loaded->accept(setFilterSettingsControllerVisitor);
-
-            osg::ref_ptr<Shader::ShaderVisitor> shaderVisitor(createShaderVisitor());
-            loaded->accept(*shaderVisitor);
-
-            if (canOptimize(path.value()))
-            {
-                SceneUtil::Optimizer optimizer;
-                optimizer.setSharedStateManager(mSharedStateManager, &mSharedStateMutex);
-                optimizer.setIsOperationPermissibleForObjectCallback(new CanOptimizeCallback);
-
-                static const unsigned int options
-                    = getOptimizationOptions() | SceneUtil::Optimizer::SHARE_DUPLICATE_STATE;
-
-                optimizer.optimize(loaded, options);
-            }
-            else
-                shareState(loaded);
+            processTemplate(*loaded, path);
 
             if (compile && mIncrementalCompileOperation)
                 mIncrementalCompileOperation->add(loaded);
@@ -1072,6 +1050,46 @@ namespace Resource
             mCache->addEntryToObjectCache(path.value(), loaded);
             return loaded;
         }
+    }
+
+    void SceneManager::processTemplate(osg::Node& loaded, VFS::Path::NormalizedView path)
+    {
+        // set filtering settings
+        SetFilterSettingsVisitor setFilterSettingsVisitor(mMinFilter, mMagFilter, mMaxAnisotropy);
+        loaded.accept(setFilterSettingsVisitor);
+        SetFilterSettingsControllerVisitor setFilterSettingsControllerVisitor(mMinFilter, mMagFilter, mMaxAnisotropy);
+        loaded.accept(setFilterSettingsControllerVisitor);
+
+        osg::ref_ptr<Shader::ShaderVisitor> shaderVisitor(createShaderVisitor());
+        loaded.accept(*shaderVisitor);
+
+        if (canOptimize(path.value()))
+        {
+            SceneUtil::Optimizer optimizer;
+            optimizer.setSharedStateManager(mSharedStateManager, &mSharedStateMutex);
+            optimizer.setIsOperationPermissibleForObjectCallback(new CanOptimizeCallback);
+
+            static const unsigned int options = getOptimizationOptions() | SceneUtil::Optimizer::SHARE_DUPLICATE_STATE;
+
+            optimizer.optimize(&loaded, options);
+        }
+        else
+            shareState(&loaded);
+    }
+
+    osg::ref_ptr<const osg::Node> SceneManager::loadTemplateUncached(VFS::Path::NormalizedView path)
+    {
+        if (osg::ref_ptr<osg::Object> cached = mCache->getRefFromObjectCache(path))
+            return osg::ref_ptr<const osg::Node>(static_cast<osg::Node*>(cached.get()));
+        osg::ref_ptr<osg::Node> loaded;
+        if (Misc::getFileExtension(path.value()) == "nif")
+            loaded = NifOsg::Loader::load(*mNifFileManager->read(path), mImageManager, mBgsmFileManager);
+        else
+            loaded = load(path, mVFS, mImageManager, mNifFileManager, mBgsmFileManager);
+        if (!loaded)
+            throw std::runtime_error("Model loader returned no scene");
+        processTemplate(*loaded, path);
+        return loaded;
     }
 
     osg::ref_ptr<osg::Node> SceneManager::getInstance(VFS::Path::NormalizedView path)

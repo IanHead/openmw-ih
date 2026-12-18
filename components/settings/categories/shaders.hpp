@@ -33,6 +33,14 @@ namespace Settings
         SettingValue<bool> mPbrParallaxOcclusion{ mIndex, "Shaders", "pbr parallax occlusion" };
         // Vulkan: skin actors in a compute pass instead of on the CPU.
         SettingValue<bool> mGpuSkinning{ mIndex, "Shaders", "gpu skinning" };
+        // Vulkan: meshoptimizer vertex cache/overdraw/fetch ordering of static model meshes.
+        SettingValue<bool> mVulkanMeshOptimization{ mIndex, "Shaders", "vulkan mesh optimization" };
+        // Vulkan: persistent disk cache of converted static model meshes.
+        SettingValue<bool> mVulkanMeshCache{ mIndex, "Shaders", "vulkan mesh cache" };
+        SettingValue<int> mVulkanMeshCacheSize{ mIndex, "Shaders", "vulkan mesh cache size",
+            makeClampSanitizerInt(16, 65536) };
+        // Vulkan: fill the mesh cache for all content-referenced models at startup.
+        SettingValue<bool> mVulkanMeshPrebuild{ mIndex, "Shaders", "vulkan mesh prebuild" };
         SettingValue<float> mNativeHemisphereLightingStrength{ mIndex, "Shaders", "native hemisphere lighting strength",
             makeClampSanitizerFloat(0, 1) };
         SettingValue<bool> mParticlePointLighting{ mIndex, "Shaders", "particle point lighting" };
