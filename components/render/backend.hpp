@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -38,6 +39,22 @@ namespace Render
         return api == Api::OpenGL ? "opengl" : "vulkan";
     }
 
+    // Called on the precompiling (rendering owner) thread between completions:
+    // pipelines done so far and the bounded total. It may render a frame.
+    using PrecompileProgress = std::function<void(std::size_t done, std::size_t total)>;
+
+    struct PrecompileResult
+    {
+        // Pipelines the request covered, and how many of them were compiled
+        // now (the rest already existed). FSR contexts count as one each.
+        std::size_t mTotal = 0;
+        std::size_t mCreated = 0;
+        std::size_t mGraphics = 0;
+        std::size_t mCompute = 0;
+        std::size_t mUpscaler = 0;
+        unsigned mThreads = 0;
+    };
+
     // These operations preserve the engine's ordering of scene updates, focus
     // queries, Lua work and submission. Scene services migrate separately.
     class FrameDriver
@@ -53,6 +70,9 @@ namespace Render
         virtual void renderFrame() = 0;
         // Join rendering work before destroying the world or asset services.
         virtual void stop() = 0;
+        // Compile every pipeline the current settings can use (see
+        // Backend::precompile). Blocks; progress runs on the calling thread.
+        virtual PrecompileResult precompile(const PrecompileProgress&) { return {}; }
     };
 
     template <class Tag>
@@ -661,6 +681,26 @@ namespace Render
         // Within runs of opaque depth-tested draws, group draws by pipeline
         // and binding state before merging (never across ordering boundaries).
         bool mSortOpaqueDraws = true;
+        // The caller will call Backend::precompile at startup: skip the
+        // serial warm-up compiles when targets appear until it has run.
+        bool mPrecompile = false;
+    };
+
+    // What the caller's settings can render, for Backend::precompile. The
+    // backend adds the variants its own options and device select (PBR,
+    // bindless shaders, dynamic or baked raster state).
+    struct PrecompileRequest
+    {
+        // Offscreen formats that receive material draws. Empty selects every
+        // depth target the device supports (the startup warm-up set).
+        std::vector<TargetFormat> mTargets;
+        bool mSkinning = false;
+        bool mClusteredLights = false;
+        bool mOcclusion = false;
+        // FSR 3.1 render size for the current window size; zero for none.
+        std::uint32_t mUpscaleWidth = 0;
+        std::uint32_t mUpscaleHeight = 0;
+        bool mFrameGeneration = false;
     };
 
     // Single producer contract: resource changes and rendering are called on
@@ -685,6 +725,13 @@ namespace Render
         virtual void setPresentMode(PresentMode) {}
         // Latest completed occlusion depth (see Pass::mOcclusionTag), if new.
         virtual bool takeOcclusionDepth(OcclusionDepth&) { return false; }
+        // Create every pipeline the request and the backend's options can
+        // need, on worker threads; a bounded, deterministic list. Blocks the
+        // calling (rendering owner) thread, which runs progress between
+        // completions and may render from it: rendering that needs a pipeline
+        // still being compiled waits for it instead of compiling it again.
+        // Saves the pipeline cache when done.
+        virtual PrecompileResult precompile(const PrecompileRequest&, const PrecompileProgress&) { return {}; }
         virtual MeshHandle createMesh(std::span<const Vertex> vertices, std::span<const std::uint32_t> indices) = 0;
         // Update resident geometry in submission order. Earlier frames retain
         // their data until the queue reaches this upload. Empty indices retain
@@ -792,7 +839,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 30;
+    inline constexpr std::uint32_t BackendAbi = 31;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

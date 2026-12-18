@@ -123,6 +123,13 @@ typedef struct FfxVkEnabledFeaturesOMW {
 /// call before creating any effect context. Passing NULL restores the conservative all-false default.
 FFX_API void ffxSetEnabledFeaturesVKOMW(const FfxVkEnabledFeaturesOMW* enabledFeatures);
 
+/// OpenMW addition: the VkPipelineCache for every compute pipeline the backend creates from now on
+/// (VK_NULL_HANDLE, the default, creates them without a cache, as upstream does). Process-global, like
+/// <c><i>ffxSetEnabledFeaturesVKOMW</i></c>; call before creating any effect context. The cache must outlive
+/// the contexts created while it is set, and must be internally synchronized (not created with
+/// VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT), because the host may use it on other threads.
+FFX_API void ffxSetPipelineCacheVKOMW(VkPipelineCache pipelineCache);
+
 /// Populate an interface with pointers for the VK backend.
 ///
 /// @param [out] backendInterface           A pointer to a <c><i>FfxInterface</i></c> structure to populate with pointers.

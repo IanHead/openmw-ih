@@ -3853,6 +3853,60 @@ namespace MWRender
             return result;
         }
 
+        // FSR render size for a display size, from the quality setting.
+        static std::pair<unsigned, unsigned> upscaleRenderSize(unsigned displayWidth, unsigned displayHeight)
+        {
+            const std::string& quality = Settings::video().mFsrQuality.get();
+            const double ratio = quality == "native aa" ? 1.0
+                : quality == "balanced"                 ? 1.7
+                : quality == "performance"              ? 2.0
+                : quality == "ultra performance"        ? 3.0
+                                                        : 1.5;
+            return { std::max(1u, static_cast<unsigned>(std::lround(displayWidth / ratio))),
+                std::max(1u, static_cast<unsigned>(std::lround(displayHeight / ratio))) };
+        }
+
+        // Everything the current settings can render, compiled before the
+        // first frame needs it. Formats not listed still compile on first use.
+        Render::PrecompileResult precompile(const Render::PrecompileProgress& progress)
+        {
+            Render::PrecompileRequest request;
+            // Reflection, refraction, local map and preview targets; shadow
+            // maps (directional and point lights).
+            request.mTargets = { Render::TargetFormat::RGBA8, Render::TargetFormat::ShadowMap };
+            if (Settings::postProcessing().mEnabled)
+            {
+                // HDR render-to-texture, the effect scene with normals and the
+                // distortion field (effects.cpp).
+                for (const auto format : { Render::TargetFormat::RGBA16F, Render::TargetFormat::SceneRGBA8,
+                         Render::TargetFormat::SceneRGBA16F, Render::TargetFormat::ColorRGBA16F })
+                    request.mTargets.push_back(format);
+            }
+            request.mSkinning = Settings::shaders().mGpuSkinning;
+            request.mClusteredLights = Settings::shaders().mVulkanClusteredLighting;
+            request.mOcclusion = SceneUtil::Enhanced::occlusionCulling();
+            const auto& info = backend().deviceInfo();
+            if (Settings::video().mFsrUpscaling && info.mUpscaling)
+            {
+                // The window viewport the first frame will use (beginUpscaleFrame).
+                int width = 0, height = 0;
+                if (const auto* viewport = mViewer.getCamera()->getViewport())
+                {
+                    width = static_cast<int>(std::max(0., viewport->width()));
+                    height = static_cast<int>(std::max(0., viewport->height()));
+                }
+                if (width > 0 && height > 0)
+                {
+                    const auto [renderWidth, renderHeight]
+                        = upscaleRenderSize(static_cast<unsigned>(width), static_cast<unsigned>(height));
+                    request.mUpscaleWidth = renderWidth;
+                    request.mUpscaleHeight = renderHeight;
+                    request.mFrameGeneration = Settings::video().mFsrFrameGeneration && info.mFrameGeneration;
+                }
+            }
+            return backend().precompile(request, progress);
+        }
+
         // Decide render size and this frame's jitter before any view is assembled.
         void beginUpscaleFrame()
         {
@@ -3868,14 +3922,7 @@ namespace MWRender
             const auto displayHeight = static_cast<unsigned>(std::max(0., viewport->height()));
             if (!displayWidth || !displayHeight)
                 return;
-            const std::string& quality = Settings::video().mFsrQuality.get();
-            const double ratio = quality == "native aa" ? 1.0
-                : quality == "balanced"                 ? 1.7
-                : quality == "performance"              ? 2.0
-                : quality == "ultra performance"        ? 3.0
-                                                        : 1.5;
-            const auto width = std::max(1u, static_cast<unsigned>(std::lround(displayWidth / ratio)));
-            const auto height = std::max(1u, static_cast<unsigned>(std::lround(displayHeight / ratio)));
+            const auto [width, height] = upscaleRenderSize(displayWidth, displayHeight);
             if (width != mRenderWidth || height != mRenderHeight)
                 mUpscaleHistory = false;
             mRenderWidth = width;
@@ -4091,6 +4138,10 @@ namespace MWRender
     void VulkanFrameDriver::renderFrame()
     {
         mImpl->mViewer.renderingTraversals();
+    }
+    Render::PrecompileResult VulkanFrameDriver::precompile(const Render::PrecompileProgress& progress)
+    {
+        return mImpl->precompile(progress);
     }
     void VulkanFrameDriver::stop()
     {
