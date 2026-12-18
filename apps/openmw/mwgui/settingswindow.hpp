@@ -93,6 +93,9 @@ namespace MWGui
         void onShadowMapResolutionChanged(MyGUI::ComboBox* sender, size_t pos);
         void onSliderChangePosition(MyGUI::ScrollBar* scroller, size_t pos);
         void onButtonToggled(MyGUI::Widget* sender);
+        void onComboBoxChanged(MyGUI::ComboBox* sender, size_t pos);
+        void notifyIfRestartRequired(MyGUI::Widget* sender);
+        void updateRendererDependentWidgets(MyGUI::Widget* widget, bool vulkan);
         void onResolutionSelected(MyGUI::ListBox* sender, size_t index);
         void onResolutionAccept();
         void onResolutionCancel();
