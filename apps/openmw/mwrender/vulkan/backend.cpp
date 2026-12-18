@@ -646,8 +646,20 @@ namespace MWRender::Vulkan
             void releaseTexture(Render::TextureHandle texture) override;
             bool render(std::span<const Render::Draw> draws, const std::array<float, 4>& clearColor) override;
             bool renderPasses(std::span<const Render::Pass> passes) override;
+            // GPU skinning, implemented in skinning.inl.
+            bool supportsSkinning() override;
+            Render::SkinHandle createSkin(const Render::SkinData& data) override;
+            void releaseSkin(Render::SkinHandle skin) override;
+            Render::MeshHandle createSkinnedMesh(Render::SkinHandle skin) override;
+            void skinMesh(Render::MeshHandle output, Render::SkinHandle skin, std::span<const Render::SkinMatrix> bones,
+                const Render::SkinMatrix& transform) override;
 
         private:
+            struct Skinning;
+            std::unique_ptr<Skinning> mSkinning;
+            void recordSkinning(Frame& frame);
+            void destroySkinning() noexcept;
+
             void selectDevice();
             void createDevice();
             void createLayouts();
@@ -886,6 +898,8 @@ namespace MWRender::Vulkan
             bool mCaptureSupported = false;
         };
 
+#include "skinning.inl"
+
         VulkanBackend::~VulkanBackend()
         {
             if (mDevice)
@@ -951,6 +965,7 @@ namespace MWRender::Vulkan
                 mReadback.reset();
                 mMeshes = {};
                 mGeometryPages.clear();
+                destroySkinning();
                 mTextures = {};
                 mEffects = {};
                 destroySwapchain();
@@ -5042,6 +5057,7 @@ namespace MWRender::Vulkan
             if (mDiagnostics && frame.mQueries)
                 vkCmdResetQueryPool(frame.mCommands, frame.mQueries, 0, 512);
             recordUploads(frame, draws.size() * sizeof(InstanceData), mLightData.size() * sizeof(Render::PointLight));
+            recordSkinning(frame);
             initializeSnapshots(frame);
             bool windowWritten = mSwapchainInitialized[imageIndex];
             // The window depth image is left sampled once a compute pass reads it.

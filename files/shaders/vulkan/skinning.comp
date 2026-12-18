@@ -1,0 +1,96 @@
+#version 450
+// GPU skinning: blend bone matrices per vertex and write the skinned vertex
+// once per frame. Every later pass (main view, shadow maps, reflections)
+// draws the output buffer like a static mesh.
+//
+// Matches SceneUtil::RigGeometry's CPU path: position = T * (sum w * B) * p,
+// normal = T3 * (sum w * B3) * n, renormalized like the mesh importer.
+// Vertices without influences keep their bind position and normal.
+
+layout(local_size_x = 64) in;
+
+// Render::Vertex: position (0..2), uv (3..4), packed color (5), alpha (6),
+// mask uv (7..8), normal (9..11): twelve 32-bit words.
+const uint VertexWords = 12u;
+
+// Bind vertices, then (vertexCount + 1) influence offsets, then influence
+// pairs (bone index, weight bits). Offsets are in 32-bit words.
+layout(std430, set = 0, binding = 0) readonly buffer Source
+{
+    uint source[];
+};
+layout(std430, set = 0, binding = 1) writeonly buffer Output
+{
+    uint skinned[];
+};
+// Three rows per affine matrix: the post-blend transform, then each bone.
+layout(std430, set = 0, binding = 2) readonly buffer Bones
+{
+    vec4 bones[];
+};
+
+layout(push_constant) uniform Parameters
+{
+    uint vertexOffset;
+    uint headerOffset;
+    uint influenceOffset;
+    uint outputOffset;
+    uint boneOffset;
+    uint vertexCount;
+    uint boneCount;
+    uint padding;
+}
+p;
+
+void main()
+{
+    uint vertex = gl_GlobalInvocationID.x;
+    if (vertex >= p.vertexCount)
+        return;
+    uint src = p.vertexOffset + vertex * VertexWords;
+    uint dst = p.outputOffset + vertex * VertexWords;
+
+    vec3 position = uintBitsToFloat(uvec3(source[src], source[src + 1u], source[src + 2u]));
+    vec3 normal = uintBitsToFloat(uvec3(source[src + 9u], source[src + 10u], source[src + 11u]));
+
+    uint first = source[p.headerOffset + vertex];
+    uint last = source[p.headerOffset + vertex + 1u];
+    if (last > first)
+    {
+        vec4 row0 = vec4(0.0);
+        vec4 row1 = vec4(0.0);
+        vec4 row2 = vec4(0.0);
+        for (uint i = first; i < last; ++i)
+        {
+            uint bone = source[p.influenceOffset + 2u * i];
+            float weight = uintBitsToFloat(source[p.influenceOffset + 2u * i + 1u]);
+            if (bone >= p.boneCount)
+                continue;
+            uint b = p.boneOffset + 3u * (bone + 1u);
+            row0 += weight * bones[b];
+            row1 += weight * bones[b + 1u];
+            row2 += weight * bones[b + 2u];
+        }
+        vec4 blended = vec4(dot(row0, vec4(position, 1.0)), dot(row1, vec4(position, 1.0)),
+            dot(row2, vec4(position, 1.0)), 1.0);
+        vec3 blendedNormal = vec3(dot(row0.xyz, normal), dot(row1.xyz, normal), dot(row2.xyz, normal));
+        vec4 t0 = bones[p.boneOffset];
+        vec4 t1 = bones[p.boneOffset + 1u];
+        vec4 t2 = bones[p.boneOffset + 2u];
+        position = vec3(dot(t0, blended), dot(t1, blended), dot(t2, blended));
+        normal = vec3(dot(t0.xyz, blendedNormal), dot(t1.xyz, blendedNormal), dot(t2.xyz, blendedNormal));
+        float length2 = dot(normal, normal);
+        normal = length2 > 1e-20 && !isinf(length2) ? normal * inversesqrt(length2) : vec3(0.0, 0.0, 1.0);
+    }
+
+    uvec3 positionBits = floatBitsToUint(position);
+    uvec3 normalBits = floatBitsToUint(normal);
+    skinned[dst] = positionBits.x;
+    skinned[dst + 1u] = positionBits.y;
+    skinned[dst + 2u] = positionBits.z;
+    for (uint word = 3u; word < 9u; ++word)
+        skinned[dst + word] = source[src + word];
+    skinned[dst + 9u] = normalBits.x;
+    skinned[dst + 10u] = normalBits.y;
+    skinned[dst + 11u] = normalBits.z;
+}
