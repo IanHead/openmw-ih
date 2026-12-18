@@ -84,6 +84,14 @@ FFX_API void ffxSetEnabledFeaturesVKOMW(const FfxVkEnabledFeaturesOMW* enabledFe
     s_enabledFeaturesOMW = enabledFeatures ? *enabledFeatures : FfxVkEnabledFeaturesOMW{};
 }
 
+// OpenMW: the host's pipeline cache for CreatePipelineVK; VK_NULL_HANDLE (no cache) until ffxSetPipelineCacheVKOMW.
+static VkPipelineCache s_pipelineCacheOMW = VK_NULL_HANDLE;
+
+FFX_API void ffxSetPipelineCacheVKOMW(VkPipelineCache pipelineCache)
+{
+    s_pipelineCacheOMW = pipelineCache;
+}
+
 #define MAX_PIPELINE_USAGE_PER_FRAME      (10) // Required to make sure passes that are called more than once per-frame don't have their descriptors overwritten.
 // FidelityFX-SDK-Linux (ychwch) fix: dynamic image views are destroyed FFX_VK_VIEW_QUEUED_FRAMES unregisters after
 // creation. Frame interpolation unregisters twice per frame (prepare and dispatch), so a ring of FFX_MAX_QUEUED_FRAMES
@@ -3703,7 +3711,8 @@ FfxErrorCode CreatePipelineVK(FfxInterface* backendInterface,
     pipelineCreateInfo.layout = pPipelineLayout->pipelineLayout;
 
     VkPipeline computePipeline = VK_NULL_HANDLE;
-    if (backendContext->vkFunctionTable.vkCreateComputePipelines(backendContext->device, nullptr, 1, &pipelineCreateInfo, nullptr, &computePipeline) != VK_SUCCESS) {
+    // OpenMW: use the host's pipeline cache (ffxSetPipelineCacheVKOMW) so warm starts skip the driver compile.
+    if (backendContext->vkFunctionTable.vkCreateComputePipelines(backendContext->device, s_pipelineCacheOMW, 1, &pipelineCreateInfo, nullptr, &computePipeline) != VK_SUCCESS) {
         return FFX_ERROR_BACKEND_API_ERROR;
     }
 
