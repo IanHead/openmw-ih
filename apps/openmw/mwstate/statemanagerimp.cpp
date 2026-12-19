@@ -161,6 +161,20 @@ MWState::StateManager::State MWState::StateManager::getState() const
 
 void MWState::StateManager::newGame(bool bypass)
 {
+    MWBase::Environment::get().getWindowManager()->requestCellTransition(
+        [this, bypass] { newGameImpl(bypass); });
+}
+
+void MWState::StateManager::newGameImmediate(bool bypass)
+{
+    newGameImpl(bypass);
+}
+
+void MWState::StateManager::newGameImpl(bool bypass)
+{
+    MWBase::WindowManager* windowManager = MWBase::Environment::get().getWindowManager();
+    if (windowManager->containsMode(MWGui::GM_MainMenu))
+        windowManager->removeGuiMode(MWGui::GM_MainMenu);
     cleanup();
 
     if (!bypass)
@@ -174,9 +188,6 @@ void MWState::StateManager::newGame(bool bypass)
 
         mState = State_Running;
         MWBase::Environment::get().getLuaManager()->gameLoaded();
-
-        MWBase::Environment::get().getWindowManager()->fadeScreenOut(0);
-        MWBase::Environment::get().getWindowManager()->fadeScreenIn(1);
     }
     catch (std::exception& e)
     {
@@ -446,10 +457,37 @@ struct SaveVersionTooNewError : SaveFormatVersionError
     }
 };
 
+void MWState::StateManager::loadGameImmediate(const std::filesystem::path& filepath)
+{
+    for (const auto& character : mCharacterManager)
+    {
+        for (const auto& slot : character)
+        {
+            if (std::filesystem::equivalent(slot.mPath, filepath))
+            {
+                loadGameImpl(&character, slot.mPath);
+                return;
+            }
+        }
+    }
+
+    MWState::Character* character = getCurrentCharacter();
+    loadGameImpl(character, filepath);
+}
+
 void MWState::StateManager::loadGame(const Character* character, const std::filesystem::path& filepath)
+{
+    MWBase::Environment::get().getWindowManager()->requestCellTransition(
+        [this, character, filepath] { loadGameImpl(character, filepath); });
+}
+
+void MWState::StateManager::loadGameImpl(const Character* character, const std::filesystem::path& filepath)
 {
     try
     {
+        MWBase::WindowManager* windowManager = MWBase::Environment::get().getWindowManager();
+        if (windowManager->containsMode(MWGui::GM_MainMenu))
+            windowManager->removeGuiMode(MWGui::GM_MainMenu);
         cleanup();
 
         Log(Debug::Info) << "Reading save file " << filepath.filename();
@@ -767,14 +805,12 @@ void MWState::StateManager::update(float duration)
 
     if (mNewGameRequest.has_value())
     {
-        MWBase::Environment::get().getWindowManager()->removeGuiMode(MWGui::GM_MainMenu);
         newGame(mNewGameRequest->mBypass);
         mNewGameRequest = std::nullopt;
     }
 
     if (mLoadRequest)
     {
-        MWBase::Environment::get().getWindowManager()->removeGuiMode(MWGui::GM_MainMenu);
         const Character* character = mLoadRequest->first;
         // The character may have been deleted after the request was made
         const bool validCharacter = std::ranges::find_if(mCharacterManager, [=](const Character& c) {

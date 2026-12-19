@@ -21,8 +21,6 @@ namespace MWGui
     private:
         int mDays;
 
-        float mFadeTimeRemaining;
-
         MyGUI::ScrollBar* mProgressBar;
 
         void onJailProgressChanged(int cur, int total);

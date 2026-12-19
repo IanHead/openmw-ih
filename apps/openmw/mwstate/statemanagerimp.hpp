@@ -38,6 +38,9 @@ namespace MWState
 
         std::map<int, int> buildContentFileIndexMap(const ESM::ESMReader& reader) const;
 
+        void newGameImpl(bool bypass);
+        void loadGameImpl(const Character* character, const std::filesystem::path& filepath);
+
     public:
         StateManager(const std::filesystem::path& saves, const std::vector<std::string>& contentFiles);
 
@@ -60,6 +63,8 @@ namespace MWState
         ///< Start a new game.
         ///
         /// \param bypass Skip new game mechanics.
+        void newGameImmediate(bool bypass = false);
+        ///< Start a new game without waiting for a cell transition (initial engine startup).
 
         void endGame();
 
@@ -87,6 +92,8 @@ namespace MWState
         ///< Load a saved game directly from the given file path. This will search the CharacterManager
         /// for a Character containing this save file, and set this Character current if one was found.
         /// Otherwise, a new Character will be created.
+        void loadGameImmediate(const std::filesystem::path& filepath);
+        ///< Load without waiting for a cell transition (initial engine startup).
 
         void loadGame(const Character* character, const std::filesystem::path& filepath) override;
         ///< Load a saved game file belonging to the given character.

@@ -32,6 +32,7 @@ namespace MWGui
         mRemainingTime = mTargetTime + mDelay;
         mStartAlpha = mFader->getCurrentAlpha();
         mRunning = true;
+        mFinished = false;
     }
 
     void FadeOp::update(float dt)
@@ -97,7 +98,14 @@ namespace MWGui
     void FadeOp::finish()
     {
         mRunning = false;
+        mFinished = true;
         mFader->notifyOperationFinished();
+    }
+
+    void FadeOp::cancel()
+    {
+        mRunning = false;
+        mFinished = true;
     }
 
     ScreenFader::ScreenFader(
@@ -181,19 +189,21 @@ namespace MWGui
         mRepeat = repeat;
     }
 
-    void ScreenFader::queue(float time, float targetAlpha, float delay)
+    FadeOp::Ptr ScreenFader::queue(float time, float targetAlpha, float delay)
     {
         if (time < 0.f)
-            return;
+            return nullptr;
 
         if (time == 0.f && delay == 0.f)
         {
             mCurrentAlpha = targetAlpha;
             applyAlpha();
-            return;
+            return nullptr;
         }
 
-        mQueue.push_back(FadeOp::Ptr(new FadeOp(this, time, targetAlpha, delay)));
+        FadeOp::Ptr op(new FadeOp(this, time, targetAlpha, delay));
+        mQueue.push_back(op);
+        return op;
     }
 
     bool ScreenFader::isEmpty()
@@ -203,6 +213,8 @@ namespace MWGui
 
     void ScreenFader::clearQueue()
     {
+        for (const FadeOp::Ptr& op : mQueue)
+            op->cancel();
         mQueue.clear();
     }
 

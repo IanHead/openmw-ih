@@ -196,7 +196,6 @@ namespace MWGui
         MWMechanics::CreatureStats& npcStats = mPtr.getClass().getCreatureStats(mPtr);
         npcStats.setGoldPool(npcStats.getGoldPool() + price);
 
-        MWBase::Environment::get().getWindowManager()->fadeScreenOut(1);
         ESM::Position pos = *sender->getUserData<ESM::Position>();
         std::string_view cellname = sender->getUserString("Destination");
         bool interior = sender->getUserString("interior") == "y";
@@ -217,16 +216,12 @@ namespace MWGui
         MWBase::Environment::get().getWindowManager()->removeGuiMode(GM_Travel);
         MWBase::Environment::get().getWindowManager()->exitCurrentGuiMode();
 
-        MWBase::Environment::get().getWindowManager()->fadeScreenOut(1);
         const ESM::ExteriorCellLocation posCell = ESM::positionToExteriorCellLocation(pos.pos[0], pos.pos[1]);
         ESM::RefId cellId = ESM::Cell::generateIdForCell(!interior, cellname, posCell.mX, posCell.mY);
 
         // Teleports any followers, too.
         MWWorld::ActionTeleport action(cellId, pos, true);
         action.execute(player);
-
-        MWBase::Environment::get().getWindowManager()->fadeScreenOut(0);
-        MWBase::Environment::get().getWindowManager()->fadeScreenIn(1);
     }
 
     void TravelWindow::onCancelButtonClicked(MyGUI::Widget* /*sender*/)

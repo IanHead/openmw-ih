@@ -547,3 +547,53 @@ Game Settings
    starts and ends gently (a step settles in about twice this). Larger values
    are smoother but make the rendered actor lag further behind its physics
    position on long staircases.
+
+.. omw-setting::
+   :title: smooth cell transitions
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   When enabled, the rendered view fades to black before a real player cell
+   change (doors, travel, jail, Recall/Intervention, script or Lua teleports,
+   void-fall resets, loading a save or starting a new game) and the cell change
+   itself is deferred until the fade reaches black. Black is held while loading,
+   Lua updates and simulation settle, then the view fades back in.
+
+   Only the rendered view is blacked out: simulation and input keep running
+   during the fade and hold. Existing script commands such as ``FadeIn``,
+   ``FadeOut`` and ``FadeTo`` keep priority over the automatic transition
+   fades. Exterior cell grid streaming while walking across cell boundaries is
+   never deferred or faded.
+
+.. omw-setting::
+   :title: cell transition fade out
+   :type: float32
+   :range: 0 to 2
+   :default: 0.25
+
+   Time in seconds for the automatic transition fade from the visible view to
+   black before a cell change. Only used when "smooth cell transitions"
+   is enabled.
+
+.. omw-setting::
+   :title: cell transition fade in
+   :type: float32
+   :range: 0 to 2
+   :default: 0.4
+
+   Time in seconds for the automatic transition fade from black back to the
+   visible view after the cell change, loading screen and simulation have
+   settled. Only used when "smooth cell transitions" is enabled.
+
+.. omw-setting::
+   :title: cell transition max hold
+   :type: float32
+   :range: 0.5 to 10
+   :default: 3.0
+
+   Maximum time in seconds to hold the screen black after a cell change before
+   fading back in. The normal hold waits for at least one full Lua update cycle,
+   several consecutive fast frames and a short minimum black time, but always
+   ends by this maximum unless an explicit script or manual fade takes over.
+   Only used when "smooth cell transitions" is enabled.

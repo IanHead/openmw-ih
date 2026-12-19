@@ -308,6 +308,9 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
                 mSoundManager->update(frametime);
         }
 
+        // Execute deferred cell transitions before Lua/world/script simulation.
+        mWindowManager->beginCellTransitionFrame(frametime);
+
         {
             ScopedProfile<UserStatsType::LuaSyncUpdate> profile(statsEpoch, frameNumber, frameStats);
             // Should be called after input manager update and before any change to the game world.
@@ -462,6 +465,7 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
         Debug::Trace::Scope trace("Wait for Lua update", frameNumber);
         mLuaWorker->finishUpdate(statsEpoch, frameNumber, frameStats);
     }
+    mWindowManager->notifyCellTransitionLuaUpdate();
 
     // The Lua state is unused until the next frame starts: the worker collects
     // garbage through the frame tail and the framerate-limiter sleep.
@@ -1269,7 +1273,8 @@ void OMW::Engine::go()
     // Start the game
     if (!mSaveGameFile.empty())
     {
-        mStateManager->loadGame(mSaveGameFile);
+        mWindowManager->executeWithoutCellTransition(
+            [this] { mStateManager->loadGameImmediate(mSaveGameFile); });
     }
     else if (!mSkipMenu)
     {
@@ -1287,7 +1292,8 @@ void OMW::Engine::go()
     }
     else
     {
-        mStateManager->newGame(!mNewGame);
+        mWindowManager->executeWithoutCellTransition(
+            [this] { mStateManager->newGameImmediate(!mNewGame); });
     }
 
     if (!mStartupScript.empty() && mStateManager->getState() == MWState::StateManager::State_Running)

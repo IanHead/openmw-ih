@@ -321,15 +321,15 @@ namespace MWGui
         }
 
         setVisible(false);
-        MWBase::Environment::get().getWindowManager()->removeGuiMode(MWGui::GM_MainMenu);
-
         if (mSaving)
         {
+            MWBase::Environment::get().getWindowManager()->removeGuiMode(MWGui::GM_MainMenu);
             MWBase::Environment::get().getStateManager()->saveGame(mSaveNameEdit->getCaption(), mCurrentSlot);
         }
         else
         {
             assert(mCurrentCharacter && mCurrentSlot);
+            // The load transition removes the main menu once the screen is black.
             MWBase::Environment::get().getStateManager()->loadGame(mCurrentCharacter, mCurrentSlot->mPath);
         }
     }

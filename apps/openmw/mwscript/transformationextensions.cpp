@@ -14,6 +14,7 @@
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/luamanager.hpp"
+#include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
 
 #include "../mwworld/cellstore.hpp"
@@ -394,10 +395,6 @@ namespace MWScript
                 bool isPlayer = ptr == MWMechanics::getPlayer();
                 auto world = MWBase::Environment::get().getWorld();
                 auto worldModel = MWBase::Environment::get().getWorldModel();
-                if (ptr.getClass().isActor())
-                    ptr.getClass().getCreatureStats(ptr).setTeleported(true);
-                if (isPlayer)
-                    world->getPlayer().setTeleported(true);
 
                 MWWorld::CellStore* store = worldModel->findCell(cellID);
 
@@ -423,6 +420,32 @@ namespace MWScript
                         = ESM::positionToExteriorCellLocation(x, y, ESM::Cell::sDefaultWorldspaceId);
                     store = &worldModel->getExterior(cellIndex);
                 }
+
+                if (isPlayer && ptr.getCell() != store)
+                {
+                    MWBase::Environment::get().getWindowManager()->requestCellTransition(
+                        [store, x, y, z, zRot] {
+                            MWBase::World* currentWorld = MWBase::Environment::get().getWorld();
+                            MWWorld::Ptr currentPtr = currentWorld->getPlayerPtr();
+                            if (currentPtr.getClass().isActor())
+                                currentPtr.getClass().getCreatureStats(currentPtr).setTeleported(true);
+                            currentWorld->getPlayer().setTeleported(true);
+                            currentPtr = currentWorld->moveObject(currentPtr, store, osg::Vec3f(x, y, z));
+
+                            auto rot = currentPtr.getRefData().getPosition().asRotationVec3();
+                            rot.z() = osg::DegreesToRadians(zRot);
+                            currentWorld->rotateObject(currentPtr, rot);
+
+                            currentPtr.getClass().adjustPosition(currentPtr, true);
+                            MWBase::Environment::get().getLuaManager()->objectTeleported(currentPtr);
+                        });
+                    return;
+                }
+
+                if (ptr.getClass().isActor())
+                    ptr.getClass().getCreatureStats(ptr).setTeleported(true);
+                if (isPlayer)
+                    world->getPlayer().setTeleported(true);
 
                 MWWorld::Ptr base = ptr;
                 ptr = world->moveObject(ptr, store, osg::Vec3f(x, y, z));
@@ -463,12 +486,38 @@ namespace MWScript
 
                 bool isPlayer = ptr == MWMechanics::getPlayer();
                 auto world = MWBase::Environment::get().getWorld();
+                const ESM::ExteriorCellLocation location
+                    = ESM::positionToExteriorCellLocation(x, y, ESM::Cell::sDefaultWorldspaceId);
+
+                if (isPlayer)
+                {
+                    MWWorld::CellStore* cell = &MWBase::Environment::get().getWorldModel()->getExterior(location);
+                    if (ptr.getCell() != cell)
+                    {
+                        MWBase::Environment::get().getWindowManager()->requestCellTransition(
+                            [cell, x, y, z, zRot] {
+                                MWBase::World* currentWorld = MWBase::Environment::get().getWorld();
+                                MWWorld::Ptr currentPtr = currentWorld->getPlayerPtr();
+                                if (currentPtr.getClass().isActor())
+                                    currentPtr.getClass().getCreatureStats(currentPtr).setTeleported(true);
+                                currentWorld->getPlayer().setTeleported(true);
+                                currentPtr = currentWorld->moveObject(currentPtr, cell, osg::Vec3(x, y, z));
+
+                                auto rot = currentPtr.getRefData().getPosition().asRotationVec3();
+                                rot.z() = osg::DegreesToRadians(zRot);
+                                currentWorld->rotateObject(currentPtr, rot);
+
+                                currentPtr.getClass().adjustPosition(currentPtr, true);
+                                MWBase::Environment::get().getLuaManager()->objectTeleported(currentPtr);
+                            });
+                        return;
+                    }
+                }
+
                 if (ptr.getClass().isActor())
                     ptr.getClass().getCreatureStats(ptr).setTeleported(true);
                 if (isPlayer)
                     world->getPlayer().setTeleported(true);
-                const ESM::ExteriorCellLocation location
-                    = ESM::positionToExteriorCellLocation(x, y, ESM::Cell::sDefaultWorldspaceId);
 
                 // another morrowind oddity: player will be moved to the exterior cell at this location,
                 // non-player actors will move within the cell they are in.

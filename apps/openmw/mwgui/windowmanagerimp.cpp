@@ -133,6 +133,11 @@ namespace MWGui
 {
     namespace
     {
+        constexpr float kCellTransitionMinHold = 0.15f;
+        constexpr float kCellTransitionFastFrameThreshold = 0.05f;
+        constexpr int kCellTransitionRequiredFastFrames = 3;
+        constexpr float kCellTransitionAlphaEpsilon = 1e-4f;
+
         Settings::SettingValue<bool>* findHiddenSetting(GuiWindow window)
         {
             switch (window)
@@ -2062,9 +2067,20 @@ namespace MWGui
 
         for (const auto& window : mWindows)
         {
+            if (window.get() == mScreenFader && mCellTransitionExecuting
+                && mCellTransitionState != CellTransitionState::Idle)
+            {
+                // Keep the transition's black overlay intact while a deferred
+                // new game/load cleanup resets the save-specific state.
+                mScreenFader->clearQueue();
+                mScreenFader->notifyAlphaChanged(1.f);
+                window->setDisabledByLua(false);
+                continue;
+            }
             window->clear();
             window->setDisabledByLua(false);
         }
+        mCellTransitionManualHold = false;
 
         if (mLocalMapRender)
             mLocalMapRender->clear();
@@ -2337,6 +2353,201 @@ namespace MWGui
         }
 
         updateVisible();
+    }
+
+    void WindowManager::requestCellTransition(std::function<void()> action)
+    {
+        if (!action)
+            return;
+
+        if (mCellTransitionExecuting)
+        {
+            action();
+            return;
+        }
+
+        if (!Settings::game().mSmoothCellTransitions || !mScreenFader)
+        {
+            executeWithoutCellTransition(std::move(action));
+            return;
+        }
+
+        mCellTransitionActions.push_back(std::move(action));
+
+        if (mCellTransitionState == CellTransitionState::Idle
+            || mCellTransitionState == CellTransitionState::FadingIn)
+        {
+            mCellTransitionState = CellTransitionState::FadingOut;
+            startCellTransitionFadeOut();
+        }
+        // While FadingOut the action will be picked up with the pending
+        // transition once black is reached. While Holding it runs at the next
+        // safe frame boundary (still black).
+    }
+
+    void WindowManager::executeWithoutCellTransition(std::function<void()> action)
+    {
+        if (!action)
+            return;
+        if (mCellTransitionExecuting)
+        {
+            action();
+            return;
+        }
+        mCellTransitionExecuting = true;
+        try
+        {
+            action();
+        }
+        catch (...)
+        {
+            mCellTransitionExecuting = false;
+            throw;
+        }
+        mCellTransitionExecuting = false;
+    }
+
+    void WindowManager::startCellTransitionFadeOut()
+    {
+        const float fadeOutTime = std::clamp(Settings::game().mCellTransitionFadeOut.get(), 0.f, 2.f);
+        mCellTransitionFadeOutOp = mScreenFader->queue(fadeOutTime, 1.f, 0.f);
+    }
+
+    void WindowManager::executeCellTransitionActions()
+    {
+        std::vector<std::function<void()>> actions;
+        actions.swap(mCellTransitionActions);
+
+        mCellTransitionExecuting = true;
+        try
+        {
+            for (auto& action : actions)
+            {
+                if (!action)
+                    continue;
+                try
+                {
+                    action();
+                }
+                catch (const std::exception& e)
+                {
+                    Log(Debug::Error) << "Error in deferred cell transition: " << e.what();
+                }
+            }
+        }
+        catch (...)
+        {
+            mCellTransitionExecuting = false;
+            throw;
+        }
+        mCellTransitionExecuting = false;
+    }
+
+    void WindowManager::beginCellTransitionFrame(float frameDuration)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        float elapsed = std::max(frameDuration, 0.f);
+        if (mHasCellTransitionTick)
+            elapsed = std::chrono::duration_cast<std::chrono::duration<float>>(now - mLastCellTransitionTick).count();
+        mLastCellTransitionTick = now;
+        mHasCellTransitionTick = true;
+
+        if (!mScreenFader)
+            return;
+
+        const float alpha = mScreenFader->getCurrentAlpha();
+
+        switch (mCellTransitionState)
+        {
+            case CellTransitionState::Idle:
+                return;
+
+            case CellTransitionState::FadingOut:
+            {
+                const bool opDone = !mCellTransitionFadeOutOp || mCellTransitionFadeOutOp->isFinished();
+                if (opDone && alpha >= 1.f - kCellTransitionAlphaEpsilon)
+                {
+                    executeCellTransitionActions();
+                    mCellTransitionFadeOutOp.reset();
+                    if (mScreenFader->getCurrentAlpha() < 1.f - kCellTransitionAlphaEpsilon)
+                        mScreenFader->notifyAlphaChanged(1.f);
+                    mCellTransitionState = CellTransitionState::Holding;
+                    mCellTransitionHoldTime = 0.f;
+                    mCellTransitionFastFrames = 0;
+                    mCellTransitionHoldLuaSerial = mCellTransitionLuaSerial;
+                    mLastCellTransitionTick = std::chrono::steady_clock::now();
+                }
+                else if (opDone)
+                {
+                    // The fade was cancelled/interrupted before reaching black;
+                    // restart it so a cell change never happens while visible.
+                    startCellTransitionFadeOut();
+                }
+                break;
+            }
+
+            case CellTransitionState::Holding:
+            {
+                if (!mCellTransitionActions.empty())
+                {
+                    executeCellTransitionActions();
+                    if (mScreenFader->getCurrentAlpha() < 1.f - kCellTransitionAlphaEpsilon)
+                        mScreenFader->notifyAlphaChanged(1.f);
+                    mCellTransitionHoldTime = 0.f;
+                    mCellTransitionFastFrames = 0;
+                    mCellTransitionHoldLuaSerial = mCellTransitionLuaSerial;
+                    mLastCellTransitionTick = std::chrono::steady_clock::now();
+                    break;
+                }
+
+                if (mCellTransitionManualHold)
+                    break;
+
+                if (alpha < 1.f - kCellTransitionAlphaEpsilon)
+                {
+                    // A script or manual fade already started clearing the screen;
+                    // let explicit fades keep priority over the automatic fade-in.
+                    mCellTransitionState = CellTransitionState::FadingIn;
+                    break;
+                }
+
+                mCellTransitionHoldTime += elapsed;
+                if (elapsed > 0.f && elapsed <= kCellTransitionFastFrameThreshold)
+                    ++mCellTransitionFastFrames;
+                else
+                    mCellTransitionFastFrames = 0;
+
+                const bool luaUpdated = mCellTransitionLuaSerial > mCellTransitionHoldLuaSerial;
+                const float maxHold = std::clamp(Settings::game().mCellTransitionMaxHold.get(), 0.5f, 10.f);
+                const bool settled = mCellTransitionHoldTime >= kCellTransitionMinHold && luaUpdated
+                    && mCellTransitionFastFrames >= kCellTransitionRequiredFastFrames;
+
+                if ((settled || mCellTransitionHoldTime >= maxHold) && mScreenFader->isEmpty())
+                {
+                    const float fadeInTime = std::clamp(Settings::game().mCellTransitionFadeIn.get(), 0.f, 2.f);
+                    mCellTransitionState = CellTransitionState::FadingIn;
+                    mScreenFader->queue(fadeInTime, 0.f, 0.f);
+                }
+                break;
+            }
+
+            case CellTransitionState::FadingIn:
+            {
+                if (alpha <= kCellTransitionAlphaEpsilon)
+                    mCellTransitionState = CellTransitionState::Idle;
+                break;
+            }
+        }
+    }
+
+    void WindowManager::notifyCellTransitionLuaUpdate()
+    {
+        ++mCellTransitionLuaSerial;
+    }
+
+    void WindowManager::setCellTransitionManualHold(bool hold)
+    {
+        mCellTransitionManualHold = hold;
     }
 
     void WindowManager::fadeScreenIn(const float time, bool clearQueue, float delay)

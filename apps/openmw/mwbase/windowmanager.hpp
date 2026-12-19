@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -340,6 +341,19 @@ namespace MWBase
 
         virtual void pinWindow(MWGui::GuiWindow window) = 0;
         virtual void toggleMaximized(MWGui::Layout* layout) = 0;
+
+        /// Queue \a action to run at a safe frame boundary once the screen has faded to black.
+        /// The transition holds black until loading, Lua and simulation settle, then fades back in.
+        /// If smooth cell transitions are disabled or another transition is currently executing, runs \a action immediately.
+        virtual void requestCellTransition(std::function<void()> action) = 0;
+        /// Advance the cell transition coordinator. Called at a safe point at the start of a frame.
+        virtual void beginCellTransitionFrame(float frameDuration) = 0;
+        /// Notify the cell transition coordinator that a full Lua update cycle completed.
+        virtual void notifyCellTransitionLuaUpdate() = 0;
+        /// Is a deferred cell transition action currently executing?
+        virtual bool isCellTransitionExecuting() const = 0;
+        /// Keep the automatic transition hold black until released by a manual fade (e.g. jail screen).
+        virtual void setCellTransitionManualHold(bool hold) = 0;
 
         /// Fade the screen in, over \a time seconds
         virtual void fadeScreenIn(const float time, bool clearQueue = true, float delay = 0.f) = 0;

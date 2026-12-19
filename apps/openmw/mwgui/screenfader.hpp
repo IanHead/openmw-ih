@@ -18,10 +18,12 @@ namespace MWGui
         FadeOp(ScreenFader* fader, float time, float targetAlpha, float delay);
 
         bool isRunning();
+        bool isFinished() const { return mFinished; }
 
         void start();
         void update(float dt);
         void finish();
+        void cancel();
 
     private:
         ScreenFader* mFader;
@@ -31,6 +33,7 @@ namespace MWGui
         float mStartAlpha;
         float mDelay;
         bool mRunning;
+        bool mFinished = false;
     };
 
     class ScreenFader : public WindowBase
@@ -51,7 +54,7 @@ namespace MWGui
         void setFactor(float factor);
         void setRepeat(bool repeat);
 
-        void queue(float time, float targetAlpha, float delay);
+        FadeOp::Ptr queue(float time, float targetAlpha, float delay);
         bool isEmpty();
         void clearQueue();
 

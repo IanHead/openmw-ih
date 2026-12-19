@@ -92,18 +92,26 @@ namespace MWScript
 
                 ESM::Position pos;
                 MWBase::World* world = MWBase::Environment::get().getWorld();
-                MWWorld::Ptr playerPtr = world->getPlayerPtr();
+                MWBase::WindowManager* windowManager = MWBase::Environment::get().getWindowManager();
 
                 if (const ESM::RefId refId = world->findExteriorPosition(cell, pos); !refId.empty())
                 {
-                    MWWorld::ActionTeleport(refId, pos, false).execute(playerPtr);
-                    playerPtr = world->getPlayerPtr(); // could be changed by ActionTeleport
-                    world->adjustPosition(playerPtr, false);
+                    windowManager->requestCellTransition([refId, pos] {
+                        MWBase::World* currentWorld = MWBase::Environment::get().getWorld();
+                        MWWorld::Ptr playerPtr = currentWorld->getPlayerPtr();
+                        MWWorld::ActionTeleport(refId, pos, false).execute(playerPtr);
+                        playerPtr = currentWorld->getPlayerPtr(); // could be changed by ActionTeleport
+                        currentWorld->adjustPosition(playerPtr, false);
+                    });
                     return;
                 }
                 if (const ESM::RefId refId = world->findInteriorPosition(cell, pos); !refId.empty())
                 {
-                    MWWorld::ActionTeleport(refId, pos, false).execute(playerPtr);
+                    windowManager->requestCellTransition([refId, pos] {
+                        MWBase::World* currentWorld = MWBase::Environment::get().getWorld();
+                        MWWorld::Ptr playerPtr = currentWorld->getPlayerPtr();
+                        MWWorld::ActionTeleport(refId, pos, false).execute(playerPtr);
+                    });
                     return;
                 }
                 throw std::runtime_error("Cell " + std::string(cell) + " is not found");
@@ -122,9 +130,6 @@ namespace MWScript
                 runtime.pop();
 
                 ESM::Position pos;
-                MWBase::World* world = MWBase::Environment::get().getWorld();
-                MWWorld::Ptr playerPtr = world->getPlayerPtr();
-
                 const osg::Vec2f posFromIndex
                     = ESM::indexToPosition(ESM::ExteriorCellLocation(x, y, ESM::Cell::sDefaultWorldspaceId), true);
                 pos.pos[0] = posFromIndex.x();
@@ -133,9 +138,14 @@ namespace MWScript
 
                 pos.rot[0] = pos.rot[1] = pos.rot[2] = 0;
 
-                MWWorld::ActionTeleport(ESM::RefId::esm3ExteriorCell(x, y), pos, false).execute(playerPtr);
-                playerPtr = world->getPlayerPtr(); // could be changed by ActionTeleport
-                world->adjustPosition(playerPtr, false);
+                const ESM::RefId cellId = ESM::RefId::esm3ExteriorCell(x, y);
+                MWBase::Environment::get().getWindowManager()->requestCellTransition([cellId, pos] {
+                    MWBase::World* currentWorld = MWBase::Environment::get().getWorld();
+                    MWWorld::Ptr playerPtr = currentWorld->getPlayerPtr();
+                    MWWorld::ActionTeleport(cellId, pos, false).execute(playerPtr);
+                    playerPtr = currentWorld->getPlayerPtr(); // could be changed by ActionTeleport
+                    currentWorld->adjustPosition(playerPtr, false);
+                });
             }
         };
 

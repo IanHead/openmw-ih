@@ -6,6 +6,7 @@
 #include "../mwbase/environment.hpp"
 #include "../mwbase/luamanager.hpp"
 #include "../mwbase/mechanicsmanager.hpp"
+#include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
 
 #include "../mwmechanics/actorutil.hpp"
@@ -29,6 +30,22 @@ namespace MWWorld
 
     void ActionTeleport::executeImp(const Ptr& actor)
     {
+        MWBase::World* world = MWBase::Environment::get().getWorld();
+        MWBase::WindowManager* windowManager = MWBase::Environment::get().getWindowManager();
+        if (!windowManager->isCellTransitionExecuting() && actor.isInCell() && actor == world->getPlayerPtr())
+        {
+            const ESM::RefId cellId = mCellId;
+            const ESM::Position position = mPosition;
+            const bool teleportFollowers = mTeleportFollowers;
+            windowManager->requestCellTransition([cellId, position, teleportFollowers] {
+                MWBase::World* currentWorld = MWBase::Environment::get().getWorld();
+                MWWorld::Ptr player = currentWorld->getPlayerPtr();
+                MWWorld::ActionTeleport action(cellId, position, teleportFollowers);
+                action.executeImp(player);
+            });
+            return;
+        }
+
         if (mTeleportFollowers)
         {
             // Find any NPCs that are following the actor and teleport them with him

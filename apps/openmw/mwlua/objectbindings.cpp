@@ -22,6 +22,7 @@
 #include "../mwmechanics/creaturestats.hpp"
 
 #include "../mwbase/environment.hpp"
+#include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
 
 #include "luaevents.hpp"
@@ -94,20 +95,31 @@ namespace MWLua
         void teleportPlayer(
             MWWorld::CellStore* destCell, const osg::Vec3f& pos, const osg::Vec3f& rot, bool placeOnGround)
         {
+            auto teleport = [destCell, pos, rot, placeOnGround] {
+                MWBase::World* world = MWBase::Environment::get().getWorld();
+                MWWorld::Ptr ptr = world->getPlayerPtr();
+                auto& stats = ptr.getClass().getCreatureStats(ptr);
+                stats.land(true);
+                stats.setTeleported(true);
+                world->getPlayer().setTeleported(true);
+                bool differentCell = ptr.getCell() != destCell;
+                world->changeToCell(destCell->getCell()->getId(), toPos(pos, rot), false, differentCell);
+                MWWorld::Ptr newPtr = world->getPlayerPtr();
+                world->moveObject(newPtr, pos);
+                world->rotateObject(newPtr, rot);
+                if (placeOnGround)
+                    world->adjustPosition(newPtr, true);
+                MWBase::Environment::get().getLuaManager()->objectTeleported(newPtr);
+            };
+
             MWBase::World* world = MWBase::Environment::get().getWorld();
             MWWorld::Ptr ptr = world->getPlayerPtr();
-            auto& stats = ptr.getClass().getCreatureStats(ptr);
-            stats.land(true);
-            stats.setTeleported(true);
-            world->getPlayer().setTeleported(true);
-            bool differentCell = ptr.getCell() != destCell;
-            world->changeToCell(destCell->getCell()->getId(), toPos(pos, rot), false, differentCell);
-            MWWorld::Ptr newPtr = world->getPlayerPtr();
-            world->moveObject(newPtr, pos);
-            world->rotateObject(newPtr, rot);
-            if (placeOnGround)
-                world->adjustPosition(newPtr, true);
-            MWBase::Environment::get().getLuaManager()->objectTeleported(newPtr);
+            if (ptr.isInCell() && ptr.getCell() != destCell)
+            {
+                MWBase::Environment::get().getWindowManager()->requestCellTransition(std::move(teleport));
+                return;
+            }
+            teleport();
         }
 
         void teleportNotPlayer(const MWWorld::Ptr& ptr, MWWorld::CellStore* destCell, const osg::Vec3f& pos,

@@ -22,7 +22,6 @@ namespace MWGui
     JailScreen::JailScreen()
         : WindowBase("openmw_jail_screen.layout")
         , mDays(1)
-        , mFadeTimeRemaining(0)
     {
         getWidget(mProgressBar, "ProgressBar");
 
@@ -36,35 +35,25 @@ namespace MWGui
     {
         mDays = days;
 
-        MWBase::Environment::get().getWindowManager()->fadeScreenOut(0.5);
-        mFadeTimeRemaining = 0.5;
-
         setVisible(false);
         mProgressBar->setScrollRange(100 + 1);
         mProgressBar->setScrollPosition(0);
         mProgressBar->setTrackSize(0);
+
+        MWBase::WindowManager* windowManager = MWBase::Environment::get().getWindowManager();
+        windowManager->setCellTransitionManualHold(true);
+        windowManager->requestCellTransition([this] {
+            MWWorld::Ptr player = MWMechanics::getPlayer();
+            MWBase::Environment::get().getWorld()->teleportToClosestMarker(
+                player, ESM::RefId::stringRefId("prisonmarker"));
+            setVisible(true);
+            mTimeAdvancer.run(100);
+        });
     }
 
     void JailScreen::onFrame(float dt)
     {
         mTimeAdvancer.onFrame(dt);
-
-        if (mFadeTimeRemaining <= 0)
-            return;
-
-        mFadeTimeRemaining -= dt;
-
-        if (mFadeTimeRemaining <= 0)
-        {
-            MWWorld::Ptr player = MWMechanics::getPlayer();
-            MWBase::Environment::get().getWorld()->teleportToClosestMarker(
-                player, ESM::RefId::stringRefId("prisonmarker"));
-            MWBase::Environment::get().getWindowManager()->fadeScreenOut(
-                0.f); // override fade-in caused by cell transition
-
-            setVisible(true);
-            mTimeAdvancer.run(100);
-        }
     }
 
     void JailScreen::onJailProgressChanged(int cur, int /*total*/)
@@ -76,8 +65,10 @@ namespace MWGui
 
     void JailScreen::onJailFinished()
     {
-        MWBase::Environment::get().getWindowManager()->removeGuiMode(MWGui::GM_Jail);
-        MWBase::Environment::get().getWindowManager()->fadeScreenIn(0.5);
+        MWBase::WindowManager* windowManager = MWBase::Environment::get().getWindowManager();
+        windowManager->removeGuiMode(MWGui::GM_Jail);
+        windowManager->setCellTransitionManualHold(false);
+        windowManager->fadeScreenIn(0.5);
 
         MWWorld::Ptr player = MWMechanics::getPlayer();
 

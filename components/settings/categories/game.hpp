@@ -83,6 +83,13 @@ namespace Settings
         SettingValue<bool> mSmoothStepping{ mIndex, "Game", "smooth stepping" };
         SettingValue<float> mSmoothSteppingTime{ mIndex, "Game", "smooth stepping time",
             makeClampSanitizerFloat(0.01f, 0.5f) };
+        SettingValue<bool> mSmoothCellTransitions{ mIndex, "Game", "smooth cell transitions", true };
+        SettingValue<float> mCellTransitionFadeOut{ mIndex, "Game", "cell transition fade out", 0.25f,
+            makeClampSanitizerFloat(0.f, 2.f) };
+        SettingValue<float> mCellTransitionFadeIn{ mIndex, "Game", "cell transition fade in", 0.4f,
+            makeClampSanitizerFloat(0.f, 2.f) };
+        SettingValue<float> mCellTransitionMaxHold{ mIndex, "Game", "cell transition max hold", 3.f,
+            makeClampSanitizerFloat(0.5f, 10.f) };
     };
 }
 

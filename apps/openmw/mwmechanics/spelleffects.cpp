@@ -480,22 +480,35 @@ namespace MWMechanics
                     return ESM::ActiveEffect::Flag_Invalid;
                 else if (world->isTeleportingEnabled())
                 {
-                    std::string_view marker
-                        = (effect.mEffectId == ESM::MagicEffect::DivineIntervention) ? "divinemarker" : "templemarker";
-                    world->teleportToClosestMarker(target, ESM::RefId::stringRefId(marker));
-                    if (!caster.isEmpty())
-                    {
-                        MWRender::Animation* anim = world->getAnimation(caster);
-                        anim->removeEffect(effect.mEffectId.getRefIdString());
-                        const ESM::Static* fx
-                            = world->getStore().get<ESM::Static>().search(ESM::RefId::stringRefId("VFX_Summon_end"));
-                        if (fx != nullptr)
-                        {
-                            const VFS::Path::Normalized fxModel
-                                = Misc::ResourceHelpers::correctMeshPath(fx->mModel.getNormalized());
-                            anim->addEffect(fxModel.value(), "");
-                        }
-                    }
+                    const ESM::RefId marker
+                        = ESM::RefId::stringRefId((effect.mEffectId == ESM::MagicEffect::DivineIntervention)
+                                ? "divinemarker"
+                                : "templemarker");
+                    const bool casterIsPlayer = !caster.isEmpty() && caster == target;
+                    const MWWorld::Ptr casterCopy = caster;
+                    const ESM::RefId effectId = effect.mEffectId;
+                    MWBase::Environment::get().getWindowManager()->requestCellTransition(
+                        [marker, casterCopy, casterIsPlayer, effectId] {
+                            MWBase::World* currentWorld = MWBase::Environment::get().getWorld();
+                            MWWorld::Ptr player = currentWorld->getPlayerPtr();
+                            currentWorld->teleportToClosestMarker(player, marker);
+                            if (!casterCopy.isEmpty())
+                            {
+                                MWWorld::Ptr animationPtr = casterIsPlayer ? currentWorld->getPlayerPtr() : casterCopy;
+                                MWRender::Animation* anim = currentWorld->getAnimation(animationPtr);
+                                if (anim == nullptr)
+                                    return;
+                                anim->removeEffect(effectId.getRefIdString());
+                                const ESM::Static* fx = currentWorld->getStore().get<ESM::Static>().search(
+                                    ESM::RefId::stringRefId("VFX_Summon_end"));
+                                if (fx != nullptr)
+                                {
+                                    const VFS::Path::Normalized fxModel
+                                        = Misc::ResourceHelpers::correctMeshPath(fx->mModel.getNormalized());
+                                    anim->addEffect(fxModel.value(), "");
+                                }
+                            }
+                        });
                 }
                 else if (caster == getPlayer())
                     MWBase::Environment::get().getWindowManager()->messageBox("#{sTeleportDisabled}");
@@ -521,14 +534,24 @@ namespace MWMechanics
                     world->getPlayer().getMarkedPosition(markedCell, markedPosition);
                     if (markedCell)
                     {
-                        ESM::RefId dest = markedCell->getCell()->getId();
-                        MWWorld::ActionTeleport action(dest, markedPosition, false);
-                        action.execute(target);
-                        if (!caster.isEmpty())
-                        {
-                            MWRender::Animation* anim = world->getAnimation(caster);
-                            anim->removeEffect(effect.mEffectId.getRefIdString());
-                        }
+                        const ESM::RefId dest = markedCell->getCell()->getId();
+                        const bool casterIsPlayer = !caster.isEmpty() && caster == target;
+                        const MWWorld::Ptr casterCopy = caster;
+                        const ESM::RefId effectId = effect.mEffectId;
+                        MWBase::Environment::get().getWindowManager()->requestCellTransition(
+                            [dest, markedPosition, casterCopy, casterIsPlayer, effectId] {
+                                MWBase::World* currentWorld = MWBase::Environment::get().getWorld();
+                                MWWorld::Ptr player = currentWorld->getPlayerPtr();
+                                MWWorld::ActionTeleport action(dest, markedPosition, false);
+                                action.execute(player);
+                                if (!casterCopy.isEmpty())
+                                {
+                                    MWWorld::Ptr animationPtr
+                                        = casterIsPlayer ? currentWorld->getPlayerPtr() : casterCopy;
+                                    if (MWRender::Animation* anim = currentWorld->getAnimation(animationPtr))
+                                        anim->removeEffect(effectId.getRefIdString());
+                                }
+                            });
                     }
                 }
                 else if (caster == getPlayer())

@@ -7,6 +7,8 @@
    and retrieving information from the Gui.
 **/
 
+#include <chrono>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -115,6 +117,7 @@ namespace MWGui
     class VideoWidget;
     class WindowModal;
     class ScreenFader;
+    class FadeOp;
     class DebugWindow;
     class PostProcessorHud;
     class JailScreen;
@@ -361,6 +364,13 @@ namespace MWGui
         void pinWindow(MWGui::GuiWindow window) override;
         void toggleMaximized(Layout* layout) override;
 
+        void executeWithoutCellTransition(std::function<void()> action);
+        void requestCellTransition(std::function<void()> action) override;
+        void beginCellTransitionFrame(float frameDuration) override;
+        void notifyCellTransitionLuaUpdate() override;
+        bool isCellTransitionExecuting() const override { return mCellTransitionExecuting; }
+        void setCellTransitionManualHold(bool hold) override;
+
         /// Fade the screen in, over \a time seconds
         void fadeScreenIn(const float time, bool clearQueue, float delay) override;
         /// Fade the screen out to black, over \a time seconds
@@ -477,6 +487,26 @@ namespace MWGui
         ScreenFader* mBlindnessFader;
         ScreenFader* mHitFader;
         ScreenFader* mScreenFader;
+        enum class CellTransitionState
+        {
+            Idle,
+            FadingOut,
+            Holding,
+            FadingIn
+        };
+        CellTransitionState mCellTransitionState = CellTransitionState::Idle;
+        std::vector<std::function<void()>> mCellTransitionActions;
+        std::shared_ptr<FadeOp> mCellTransitionFadeOutOp;
+        std::chrono::steady_clock::time_point mLastCellTransitionTick;
+        bool mHasCellTransitionTick = false;
+        bool mCellTransitionExecuting = false;
+        bool mCellTransitionManualHold = false;
+        float mCellTransitionHoldTime = 0.f;
+        int mCellTransitionFastFrames = 0;
+        std::uint64_t mCellTransitionLuaSerial = 0;
+        std::uint64_t mCellTransitionHoldLuaSerial = 0;
+        void executeCellTransitionActions();
+        void startCellTransitionFadeOut();
         DebugWindow* mDebugWindow;
         PostProcessorHud* mPostProcessorHud;
         JailScreen* mJailScreen;
