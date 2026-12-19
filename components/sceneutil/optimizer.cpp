@@ -2045,27 +2045,39 @@ void Optimizer::MergeGroupsVisitor::apply(osg::Group &group)
         traverse(group);
     else
     {
-        typedef std::map<osg::StateSet*, std::set<osg::Group*> > GroupMap;
-        GroupMap childGroups;
+        // Child order, not pointer order: which group survives and the order
+        // its new children arrive in decide the vertex order of the geometry
+        // merged afterwards. Ordering by address made that differ from run to
+        // run, so content-keyed caches of the merged meshes never matched.
+        typedef std::vector<std::pair<osg::StateSet*, std::vector<osg::Group*> > > GroupList;
+        GroupList childGroups;
         for (unsigned int i=0; i<group.getNumChildren(); ++i)
         {
             osg::Node* child = group.getChild(i);
             osg::Group* childGroup = child->asGroup();
             if (childGroup && isOperationPermissible(*childGroup))
             {
-                childGroups[childGroup->getStateSet()].insert(childGroup);
+                osg::StateSet* stateSet = childGroup->getStateSet();
+                GroupList::iterator it = childGroups.begin();
+                for (; it != childGroups.end(); ++it)
+                    if (it->first == stateSet)
+                        break;
+                if (it == childGroups.end())
+                    it = childGroups.insert(it, std::make_pair(stateSet, std::vector<osg::Group*>()));
+                if (std::find(it->second.begin(), it->second.end(), childGroup) == it->second.end())
+                    it->second.push_back(childGroup);
             }
         }
 
-        for (GroupMap::iterator it = childGroups.begin(); it != childGroups.end(); ++it)
+        for (GroupList::iterator it = childGroups.begin(); it != childGroups.end(); ++it)
         {
-            const std::set<osg::Group*>& groupSet = it->second;
+            const std::vector<osg::Group*>& groupSet = it->second;
             if (groupSet.size() <= 1)
                 continue;
             else
             {
-                osg::Group* first = *groupSet.begin();
-                for (std::set<osg::Group*>::const_iterator groupIt = ++groupSet.begin(); groupIt != groupSet.end(); ++groupIt)
+                osg::Group* first = groupSet.front();
+                for (std::vector<osg::Group*>::const_iterator groupIt = ++groupSet.begin(); groupIt != groupSet.end(); ++groupIt)
                 {
                     osg::Group* toMerge = *groupIt;
                     for (unsigned int i=0; i<toMerge->getNumChildren(); ++i)

@@ -606,14 +606,18 @@ namespace Render
         auto operator<=>(const EffectBlend&) const = default;
     };
 
-    // [Shaders] vulkan ambient occlusion = native. Half-resolution ambient
-    // occlusion is computed from the finished depth of the scene pass that
-    // carries this, and attenuates ambient and indirect light (never direct
-    // light) in the surface shaders of the next frame's scene pass, which
-    // finds each fragment's occlusion by reprojecting it into this view.
-    // Occlusion costs one frame of latency and no extra geometry pass;
-    // fragments whose history is missing or belongs to another surface
-    // (disocclusions, moving objects, a camera cut) are left unoccluded.
+    // [Shaders] vulkan ambient occlusion = native. The scene pass that carries
+    // this starts with a depth-only pass of its solid opaque world surfaces
+    // (the depth pre-pass members: no alpha test, no blending, not
+    // hardware-instanced, before the first-person depth clear). Half-resolution
+    // ambient occlusion is traced from that depth and filtered, the depth is
+    // cleared, and the pass is then drawn as without it; its surface shaders
+    // attenuate ambient and indirect light (never direct light) by the
+    // occlusion of their own pixel in the same frame. Nothing is carried from
+    // one frame to the next, so there is no latency and nothing to reject.
+    // Surfaces that are not in that depth (alpha-tested, groundcover, blended,
+    // first person) cast no occlusion and take the occlusion of the solid
+    // surface behind them while it is within the sampling radius.
     struct AmbientOcclusionFrame
     {
         // Sampling radius in world units, and the strength of the result
@@ -622,11 +626,6 @@ namespace Render
         float mIntensity = 1;
         // This view: clip space (as rendered) to view space.
         std::array<float, 16> mViewFromClip = IdentityTransform;
-        // This view's view space to the clip space of the scene pass whose
-        // depth produced the stored occlusion (the previous frame's).
-        std::array<float, 16> mHistoryClipFromView = IdentityTransform;
-        // False: no usable history (first frame, camera cut): unoccluded.
-        bool mHistoryValid = false;
     };
 
     struct SceneEnvironment
@@ -658,12 +657,12 @@ namespace Render
     namespace SceneFeature
     {
         inline constexpr std::uint32_t Interior = 1;
-        inline constexpr std::uint32_t WareyaPbr = 2;
+        // (2 selected between two PBR lighting models; wareya's is the only one now.)
         inline constexpr std::uint32_t ParallaxOcclusion = 4;
         inline constexpr std::uint32_t TerrainBlending = 8;
         inline constexpr std::uint32_t PointShadows = 16;
-        // The view's lit surfaces take ambient occlusion from the frame's
-        // AmbientOcclusionFrame history (the window scene only).
+        // The view's lit surfaces take the ambient occlusion computed at the
+        // start of their pass (Pass::mAmbientOcclusion; the window scene only).
         inline constexpr std::uint32_t AmbientOcclusion = 32;
         // The view's PBR surfaces are wet by the frame's Pass::mWetness.
         inline constexpr std::uint32_t Wetness = 64;
@@ -671,6 +670,9 @@ namespace Render
         // sampling; shade lit surfaces as plain albedo.
         inline constexpr std::uint32_t DebugNoSunShadows = 1u << 30;
         inline constexpr std::uint32_t DebugUnlit = 1u << 29;
+        // Developer diagnostics (OPENMW_VULKAN_FEATURE_SET=ambient-occlusion-only):
+        // PBR surfaces show the ambient occlusion they sampled as grey, unfogged.
+        inline constexpr std::uint32_t DebugAmbientOcclusion = 1u << 28;
     }
 
     struct Pass
@@ -984,7 +986,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 36;
+    inline constexpr std::uint32_t BackendAbi = 37;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

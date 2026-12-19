@@ -16,9 +16,9 @@ Groundcover Settings
    Both renderers draw each grass page with hardware instancing, animate it with the same wind
    and trampling, fade it out over the last tenth of the ``rendering distance``, and never let
    it cast shadows. Both also light groundcover per vertex from both sides, because legacy
-   grass is authored for vertex lighting. The Vulkan renderer keeps doing so with ``native pbr``
-   under either ``pbr lighting model``: only grass with its own normal, specular or PBR maps is
-   shaded per pixel, as OpenGL does for grass with a normal map.
+   grass is authored for vertex lighting. The Vulkan renderer keeps doing so with ``native pbr``:
+   only grass with its own normal, specular or PBR maps is shaded per pixel, as OpenGL does for
+   grass with a normal map.
 
 .. omw-setting::
    :title: density

@@ -526,12 +526,13 @@ namespace MWRender::Vulkan
             TerrainSnapshot,
             WaterSnapshot,
             TerrainOccluders,
+            AmbientOcclusionDepth,
             Count
         };
         constexpr std::array<std::string_view, static_cast<std::size_t>(TimingCategory::Count)> TimingCategoryNames{
             "terrain", "statics", "objects", "actors", "alpha-tested", "groundcover", "water", "transparent",
             "particles", "sky", "distortion", "other", "depth pre-pass", "terrain snapshot", "water snapshot",
-            "terrain occluders"
+            "terrain occluders", "ambient occlusion depth"
         };
 
         // 15-16: clustered lighting grid and index list (clusteredlighting.hpp).
@@ -687,6 +688,8 @@ namespace MWRender::Vulkan
             // Member of its group's depth pre-pass, drawn with this pipeline.
             bool mPrepass = false;
             std::size_t mPrepassPipeline = 0;
+            // Member of the pass's ambient occlusion depth (the same pipeline).
+            bool mOcclusionDepth = false;
             // Its DepthShell pipeline, in passes with a terrain snapshot.
             std::size_t mShellPipeline = 0;
             // Diagnostics: content kind for per-category GPU timings.
@@ -790,6 +793,8 @@ namespace MWRender::Vulkan
             std::span<const Sample> mSamples{};
             std::string_view mLabel{};
             Render::SceneEnvironment mEnvironment{};
+            // Set for the one pass of the frame that computes ambient
+            // occlusion from its solid surfaces before shading them.
             std::shared_ptr<const Render::AmbientOcclusionFrame> mAmbientOcclusion;
         };
 
@@ -1125,8 +1130,10 @@ namespace MWRender::Vulkan
                 bool mFailed = false;
             } mOcclusion;
             // Native ambient occlusion (Render::AmbientOcclusionFrame): traced at
-            // half resolution from a finished scene depth, filtered, and kept
-            // for the next frame's surface shaders (data binding 17).
+            // half resolution from the depth of the scene's solid surfaces,
+            // filtered, and sampled by the same pass's surface shaders (data
+            // binding 17). One result image serves every frame in flight: each
+            // frame's commands write it before they read it.
             struct AmbientOcclusionState
             {
                 VkDescriptorSetLayout mLayout = VK_NULL_HANDLE;
@@ -1140,16 +1147,16 @@ namespace MWRender::Vulkan
                 std::shared_ptr<Image> mRaw, mResult;
                 // False: never written (undefined layout).
                 bool mRawWritten = false, mResultWritten = false;
-                // mResult holds the occlusion of the frame before.
-                bool mResultValid = false;
-                // That frame's clip xy to mResult's texture coordinates.
-                std::array<float, 4> mMap{};
+                // This frame's surface shaders sample mResult.
+                bool mSampled = false;
                 bool mFailed = false;
             } mAo;
             bool ensureAmbientOcclusion(std::uint32_t width, std::uint32_t height);
             void destroyAmbientOcclusion() noexcept;
-            void recordAmbientOcclusion(Frame& frame, const Image& depth, bool windowDepth, bool depthReadable,
-                const PreparedPass& scene, const VkViewport& viewport);
+            // Between two parts of the scene's render pass: depth is in its
+            // attachment layout before and after.
+            void recordAmbientOcclusion(
+                Frame& frame, const Image& depth, const PreparedPass& scene, const VkViewport& viewport);
             Render::OcclusionDepth mOcclusionResult;
             bool mOcclusionReady = false;
             bool ensureOcclusionPipeline();
@@ -1996,7 +2003,7 @@ namespace MWRender::Vulkan
             auto layout = vkInfo<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
             // 0-1 instance/light buffers, 2 cascade UBO, 3-10 cascade maps,
             // 11 point-shadow atlas, 12 point-shadow UBO, 13-14 terrain snapshot,
-            // 15-16 light clusters, 17 ambient occlusion history.
+            // 15-16 light clusters, 17 ambient occlusion.
             std::array<VkDescriptorSetLayoutBinding, DataBindingCount> dataBindings{};
             for (unsigned i = 0; i < dataBindings.size(); ++i)
             {
@@ -3287,34 +3294,25 @@ namespace MWRender::Vulkan
                 std::array<float, 4> mAtlas{};
                 // std140 vec4 strength[MaxLights / 4]: tightly packed floats.
                 std::array<float, Render::PointShadowSet::MaxLights> mStrength{};
-                // Ambient occlusion history: view space to its clip space, clip
-                // xy to its texture coordinates (scale, offset), and strength
-                // (x; zero without usable history).
-                std::array<float, 16> mAoFromView = Render::IdentityTransform;
-                std::array<float, 4> mAoMap{};
+                // x: ambient occlusion strength (zero: none this frame),
+                // y: surface wetness, z: occlusion sampling radius (world units).
                 std::array<float, 4> mAoParameters{};
             } data;
             static_assert(Render::PointShadowSet::MaxLights % 4 == 0);
-            static_assert(sizeof(PointShadowData) == 16 * Render::PointShadowSet::MaxLights + 64 + 16 + 16
-                    + 4 * Render::PointShadowSet::MaxLights + 64 + 16 + 16);
-            bool occlusionWanted = false;
-            for (const auto& pass : passes)
-                if (pass.mAmbientOcclusion && !pass.mEffect && mOptions.mAmbientOcclusion)
+            static_assert(sizeof(PointShadowData)
+                == 16 * Render::PointShadowSet::MaxLights + 64 + 16 + 16 + 4 * Render::PointShadowSet::MaxLights + 16);
+            // The pass that computes this frame's occlusion (renderFrame chose it).
+            mAo.mSampled = false;
+            for (const auto& pass : mPreparedPasses)
+                if (pass.mAmbientOcclusion)
                 {
-                    occlusionWanted = true;
-                    const auto& occlusion = *pass.mAmbientOcclusion;
-                    if (occlusion.mHistoryValid && mAo.mResultValid)
-                    {
-                        data.mAoFromView = occlusion.mHistoryClipFromView;
-                        data.mAoMap = mAo.mMap;
-                        data.mAoParameters = { occlusion.mIntensity, 0, 0, 0 };
-                    }
-                    else
-                        mAo.mResultValid = false; // Never mix in an older frame.
+                    // A result image never written yet is not bound; that one
+                    // frame goes unoccluded.
+                    mAo.mSampled = mAo.mResult && mAo.mResultWritten;
+                    if (mAo.mSampled)
+                        data.mAoParameters = { pass.mAmbientOcclusion->mIntensity, 0, pass.mAmbientOcclusion->mRadius, 0 };
                     break;
                 }
-            if (!occlusionWanted)
-                mAo.mResultValid = false;
             // y: surface wetness (Render::Pass::mWetness).
             for (const auto& pass : passes)
                 if (!pass.mEffect && pass.mWetness > 0)
@@ -4156,7 +4154,7 @@ namespace MWRender::Vulkan
                     };
                     a.mRaw = create();
                     a.mResult = create();
-                    a.mRawWritten = a.mResultWritten = a.mResultValid = false;
+                    a.mRawWritten = a.mResultWritten = a.mSampled = false;
                 }
                 return true;
             }
@@ -4183,11 +4181,11 @@ namespace MWRender::Vulkan
             a.mLayout = VK_NULL_HANDLE;
             a.mRaw.reset();
             a.mResult.reset();
-            a.mResultValid = false;
+            a.mSampled = false;
         }
 
-        void VulkanBackend::recordAmbientOcclusion(Frame& frame, const Image& depth, bool windowDepth,
-            bool depthReadable, const PreparedPass& scene, const VkViewport& viewport)
+        void VulkanBackend::recordAmbientOcclusion(
+            Frame& frame, const Image& depth, const PreparedPass& scene, const VkViewport& viewport)
         {
             // The pass rectangle in depth texels (rows as stored).
             const float top = viewport.height < 0 ? viewport.y + viewport.height : viewport.y;
@@ -4207,13 +4205,9 @@ namespace MWRender::Vulkan
             const auto timing = beginTiming(frame, "Ambient occlusion");
             constexpr VkPipelineStageFlags compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
             transition(commands, depth.mImage, VK_IMAGE_ASPECT_DEPTH_BIT,
-                windowDepth && !depthReadable ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-                                              : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                VK_ACCESS_SHADER_READ_BIT,
-                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
-                    | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | compute,
-                compute);
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, compute);
             const auto writable = [&](const Image& image, bool written) {
                 transition(commands, image.mImage, VK_IMAGE_ASPECT_COLOR_BIT,
                     written ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
@@ -4283,23 +4277,17 @@ namespace MWRender::Vulkan
             vkCmdDispatch(commands, groupsX, groupsY, 1);
             readable(*a.mResult);
             a.mResultWritten = true;
-            a.mResultValid = true;
-            // Clip xy to the texture coordinates of the half-resolution image.
-            const float fullWidth = 2.f * static_cast<float>(halfWidth), fullHeight = 2.f * static_cast<float>(halfHeight);
-            a.mMap = { 0.5f * viewport.width / fullWidth, 0.5f * viewport.height / fullHeight,
-                (viewport.x + 0.5f * viewport.width) / fullWidth, (viewport.y + 0.5f * viewport.height) / fullHeight };
             for (const auto& image : { a.mRaw, a.mResult })
                 if (image->mLastSubmission != mSubmission)
                 {
                     frame.mResources.push_back(image);
                     image->mLastSubmission = mSubmission;
                 }
-            // Later window passes load this depth as an attachment; restore it.
-            if (windowDepth && !depthReadable)
-                transition(commands, depth.mImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
-                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                    compute, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
+            // The pass resumes with this depth as its attachment.
+            transition(commands, depth.mImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, compute,
+                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
             endTiming(frame, timing);
         }
 
@@ -4746,7 +4734,7 @@ namespace MWRender::Vulkan
                     write.pBufferInfo = &frame.mPointShadowBuffer;
                 }
                 else if (i == 17)
-                    write.pImageInfo = bindImage(i, mAo.mResultValid ? mAo.mResult : nullptr);
+                    write.pImageInfo = bindImage(i, mAo.mSampled ? mAo.mResult : nullptr);
                 else
                     write.pImageInfo = bindImage(i, i == 13 ? frame.mTerrainColor : frame.mTerrainDepth);
             }
@@ -5309,6 +5297,8 @@ namespace MWRender::Vulkan
                 if (mOptions.mPbr && mOptions.mTerrainOccluders)
                     warm(MaterialShader::DepthShell, Render::BlendMode::Opaque);
             }
+            else if (mOptions.mAmbientOcclusion && mDynamicRaster)
+                warm(MaterialShader::DepthOnly, Render::BlendMode::Opaque);
             for (const auto blend : { Render::BlendMode::Opaque, Render::BlendMode::Alpha })
             {
                 warm(MaterialShader::SurfaceShadowed, blend);
@@ -5652,6 +5642,8 @@ namespace MWRender::Vulkan
                     if (mOptions.mPbr && mOptions.mTerrainOccluders)
                         add(target, MaterialShader::DepthShell, BlendMode::Opaque);
                 }
+                else if (mDynamicRaster && mOptions.mAmbientOcclusion)
+                    add(target, MaterialShader::DepthOnly, BlendMode::Opaque);
                 if (mOptions.mPbr)
                     for (const auto shader : { MaterialShader::PbrSurface, MaterialShader::PbrSolidSurface,
                              MaterialShader::PbrSurfaceShadowed, MaterialShader::PbrSolidSurfaceShadowed })
@@ -6589,13 +6581,26 @@ namespace MWRender::Vulkan
             mDrawStats.mIndirect = mGroupDraws && mMultiDrawIndirect;
             if (mPassSamples.size() < mPreparedPasses.size())
                 mPassSamples.resize(mPreparedPasses.size());
+            // Ambient occlusion: the first pass that asks for it and can lay
+            // down its solid surfaces depth-only first (dynamic raster state,
+            // as the depth pre-pass) into a depth attachment it clears.
+            bool occlusionPass = false;
             for (std::size_t i = 0; i < mPreparedPasses.size(); ++i)
             {
                 auto& pass = mPreparedPasses[i];
                 pass.mLabel = passes[i].mLabel;
                 pass.mEnvironment = passes[i].mEnvironment;
-                pass.mAmbientOcclusion
-                    = passes[i].mEffect || !mOptions.mAmbientOcclusion ? nullptr : passes[i].mAmbientOcclusion;
+                pass.mAmbientOcclusion = nullptr;
+                if (!occlusionPass && passes[i].mAmbientOcclusion && !passes[i].mEffect && mOptions.mAmbientOcclusion
+                    && mDynamicRaster && pass.mClear && (!pass.mTarget || pass.mTarget->mDepth))
+                {
+                    const Image& depth = pass.mTarget ? *pass.mTarget->mDepth : *mDepthImages[mFrameIndex];
+                    if (ensureAmbientOcclusion((depth.mWidth + 1) / 2, (depth.mHeight + 1) / 2))
+                    {
+                        pass.mAmbientOcclusion = passes[i].mAmbientOcclusion;
+                        occlusionPass = true;
+                    }
+                }
                 auto& samples = mPassSamples[i];
                 samples.clear();
                 if (pass.mTarget)
@@ -6794,7 +6799,10 @@ namespace MWRender::Vulkan
                 // Depth pre-pass members: solid surfaces only. Their fragment
                 // shaders never discard (no alpha test, no clip plane) and
                 // their vertex stage leaves the projected depth alone.
-                if (mPreparedPasses[drawPass].mDepthPrepass && isSolidSurface(material)
+                // The same surfaces, laid down once more at the start of the
+                // pass, are the depth its ambient occlusion is traced from.
+                const bool occlusionDepth = mPreparedPasses[drawPass].mAmbientOcclusion != nullptr;
+                if ((mPreparedPasses[drawPass].mDepthPrepass || occlusionDepth) && isSolidSurface(material)
                     && draw.mBlend == Render::BlendMode::Opaque && draw.mDepthTest && draw.mDepthWrite
                     && !draw.mClearDepthBefore && !draw.mInstances
                     && (comparison == Render::AlphaCompare::Less || comparison == Render::AlphaCompare::LessEqual
@@ -6802,7 +6810,8 @@ namespace MWRender::Vulkan
                         || comparison == Render::AlphaCompare::GreaterEqual))
                 {
                     auto& prepared = mPrepared.back();
-                    prepared.mPrepass = true;
+                    prepared.mPrepass = mPreparedPasses[drawPass].mDepthPrepass;
+                    prepared.mOcclusionDepth = occlusionDepth;
                     prepared.mPrepassPipeline
                         = (offscreen ? PipelinesPerTarget * (static_cast<std::size_t>(destination->mTargetFormat) + 1)
                                      : 0)
@@ -6810,8 +6819,9 @@ namespace MWRender::Vulkan
                         + Render::bakedRasterKey(rasterKey, mDynamicRaster);
                     if (!mPipelines[prepared.mPrepassPipeline])
                         createPipeline(prepared.mPrepassPipeline);
-                    ++prepassDraws;
-                    if (mPreparedPasses[drawPass].mTerrainSnapshot && mOptions.mPbr && mOptions.mTerrainOccluders)
+                    prepassDraws += (prepared.mPrepass ? 1 : 0) + (prepared.mOcclusionDepth ? 1 : 0);
+                    if (prepared.mPrepass && mPreparedPasses[drawPass].mTerrainSnapshot && mOptions.mPbr
+                        && mOptions.mTerrainOccluders)
                     {
                         prepared.mShellPipeline = prepared.mPrepassPipeline
                             + RasterKeys * (static_cast<std::size_t>(MaterialShader::DepthShell)
@@ -7595,6 +7605,53 @@ namespace MWRender::Vulkan
                     boundIndices = VK_NULL_HANDLE;
                     boundFog.reset();
                 };
+                // Ambient occlusion (Render::AmbientOcclusionFrame), before
+                // anything is shaded: the world's solid surfaces depth-only,
+                // the occlusion traced from that depth, then the depth cleared
+                // so that the pass itself draws exactly as it would without
+                // (the terrain snapshot needs terrain-only depth, which a
+                // pre-pass kept in place would not leave). The surface
+                // shaders sample the result at their own pixel.
+                if (view.mAmbientOcclusion)
+                {
+                    mPrepassOrder.clear();
+                    for (const auto index : mDrawOrder)
+                    {
+                        // World surfaces only: a depth clear (the first-person
+                        // view) starts another depth range and projection.
+                        if (mPrepared[index].mClearDepthBefore)
+                            break;
+                        if (mPrepared[index].mOcclusionDepth)
+                            mPrepassOrder.push_back(index);
+                    }
+                    if (!mPrepassOrder.empty())
+                    {
+                        markCategory(static_cast<int>(TimingCategory::AmbientOcclusionDepth));
+                        recordDepthOnly(false, 0.f);
+                        markCategory(-1);
+                    }
+                    vkCmdEndRenderPass(frame.mCommands);
+                    recordAmbientOcclusion(
+                        frame, view.mTarget ? *view.mTarget->mDepth : *mDepthImages[mFrameIndex], view, viewport);
+                    resume(view.mTarget ? mTargetPasses[targetSlot].mResume : mMainResumePass);
+                    VkClearAttachment depth{};
+                    depth.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+                    depth.clearValue.depthStencil = { view.mReversedDepth ? 0.f : 1.f, 0 };
+                    const VkClearRect rect{ scissor, 0, 1 };
+                    vkCmdClearAttachments(frame.mCommands, 1, &depth, 1, &rect);
+                    vkCmdSetViewport(frame.mCommands, 0, 1, &viewport);
+                    vkCmdSetScissor(frame.mCommands, 0, 1, &scissor);
+                    // The compute passes pushed their own constants over the
+                    // scene's: the view's environment again (the draws push
+                    // their fog block themselves).
+                    vkCmdPushConstants(frame.mCommands, mPipelineLayout,
+                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 32,
+                        sizeof(Render::SceneEnvironment), &view.mEnvironment);
+                    boundFog.reset();
+                    boundPipeline = VK_NULL_HANDLE;
+                    boundRaster = std::numeric_limits<std::size_t>::max();
+                    boundDepthBias.reset();
+                }
                 for (std::size_t position = 0; position < mDrawOrder.size();)
                 {
                     const std::size_t first = mDrawOrder[position];
@@ -7943,13 +8000,6 @@ namespace MWRender::Vulkan
                 {
                     const Image& depth = view.mTarget ? *view.mTarget->mDepth : *mDepthImages[mFrameIndex];
                     recordOcclusionDepth(frame, depth, !view.mTarget, windowDepthReadable, view, view.mOcclusionTag);
-                    if (view.mTarget)
-                        view.mTarget->mDepth->mReaders |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-                }
-                if (view.mAmbientOcclusion && (!view.mTarget || view.mTarget->mDepth))
-                {
-                    const Image& depth = view.mTarget ? *view.mTarget->mDepth : *mDepthImages[mFrameIndex];
-                    recordAmbientOcclusion(frame, depth, !view.mTarget, windowDepthReadable, view, viewport);
                     if (view.mTarget)
                         view.mTarget->mDepth->mReaders |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
                 }

@@ -116,6 +116,12 @@ namespace RenderAssets
         return traits;
     }
 
+    std::array<std::uint32_t, 4> staticMeshKeyFormat()
+    {
+        return { MeshCacheFormatVersion, MESHOPTIMIZER_VERSION, static_cast<std::uint32_t>(MeshOverdrawThreshold * 1000),
+            static_cast<std::uint32_t>(sizeof(Render::Vertex)) };
+    }
+
     std::optional<MeshCacheKey> staticMeshKey(const osg::Geometry& geometry, unsigned uvUnit, std::uint32_t traitBits)
     {
         if (!geometry.getVertexArray() || !OsgImporter::canImportInParallel(geometry, uvUnit))

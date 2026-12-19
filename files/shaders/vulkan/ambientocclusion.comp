@@ -1,6 +1,7 @@
 #version 450
 // Native ambient occlusion, first pass: trace occlusion at half resolution
-// from a finished scene depth (scalable ambient obscurance, McGuire et al.).
+// from the depth of the scene's solid surfaces, laid down before the scene is
+// shaded (scalable ambient obscurance, McGuire et al.).
 // Writes R: occlusion (1 = open), G: view depth, for the filter pass.
 
 layout(local_size_x = 8, local_size_y = 8) in;

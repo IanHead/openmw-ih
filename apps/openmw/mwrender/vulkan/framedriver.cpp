@@ -221,7 +221,6 @@ namespace MWRender
             // 0 hard, 1 pcf, 2 pcss.
             int mShadowFilter = -1;
             int mParallax = -1;
-            int mWareya = -1;
             // 0: every surface takes the classic (vertex-lit) material path.
             int mPbr = -1;
             int mClustered = -1;
@@ -244,14 +243,12 @@ namespace MWRender
             {
                 constexpr std::uint32_t NoSun = Render::SceneFeature::DebugNoSunShadows;
                 constexpr std::uint32_t Unlit = Render::SceneFeature::DebugUnlit;
-                static const std::array<FeatureSet, 17> all{ {
+                static const std::array<FeatureSet, 15> all{ {
                     { "baseline" },
                     { .mName = "shadows-pcf", .mShadowFilter = 1 },
                     { .mName = "shadows-hard", .mShadowFilter = 0 },
                     { .mName = "shadows-none", .mDebug = NoSun },
                     { .mName = "parallax-off", .mParallax = 0 },
-                    { .mName = "native-model", .mWareya = 0 },
-                    { .mName = "native-model-parallax-off", .mParallax = 0, .mWareya = 0 },
                     { .mName = "pbr-off", .mPbr = 0 },
                     { .mName = "clustered-off", .mClustered = 0 },
                     { .mName = "ssr-off", .mScreenReflections = 0 },
@@ -260,10 +257,10 @@ namespace MWRender
                     { .mName = "unlit", .mParallax = 0, .mDebug = Unlit | NoSun },
                     { .mName = "gl-equivalent-classic", .mShadowFilter = 1, .mParallax = 0, .mPbr = 0,
                         .mTerrainBlend = 0, .mPointShadows = 0 },
-                    { .mName = "gl-equivalent-per-pixel", .mShadowFilter = 1, .mParallax = 0, .mWareya = 0,
-                        .mTerrainBlend = 0, .mPointShadows = 0 },
                     { .mName = "full-no-parallax-pcf", .mShadowFilter = 1, .mParallax = 0 },
                     { "baseline-again" },
+                    // Not part of a cycle's comparison: a picture of the occlusion itself.
+                    { .mName = "ambient-occlusion-only", .mDebug = Render::SceneFeature::DebugAmbientOcclusion },
                 } };
                 return all;
             }
@@ -325,7 +322,8 @@ namespace MWRender
                 }
                 if (mOrder.empty())
                     for (const auto& set : sets())
-                        mOrder.push_back(&set);
+                        if (!(set.mDebug & Render::SceneFeature::DebugAmbientOcclusion))
+                            mOrder.push_back(&set);
                 for (double* next : { &mStartDelay, &mSettle })
                 {
                     if (*end != ',')
@@ -3227,7 +3225,7 @@ namespace MWRender
                     // Groundcover stays vertex-lit unless it has maps, as in
                     // OpenGL (legacy grass is authored for vertex lighting):
                     // per-pixel shading of dense grass costs several times more.
-                    draw.mPbr = (mWareyaPbr && !instanced) || draw.mTerrainSpecularAlpha || draw.mRoughness >= 0
+                    draw.mPbr = !instanced || draw.mTerrainSpecularAlpha || draw.mRoughness >= 0
                         || draw.mMetalness > 0
                         || std::any_of(draw.mPbrMaps.begin(), draw.mPbrMaps.end(),
                             [](auto map) { return static_cast<bool>(map); });
@@ -4835,9 +4833,12 @@ namespace MWRender
                     mFeatures = mFeatureCycle.current();
                 }
                 mPbrActive = mPbrEnabled && mFeatures.mPbr != 0;
-                mWareyaPbr = mPbrActive
-                    && (mFeatures.mWareya >= 0 ? mFeatures.mWareya != 0
-                                               : Settings::shaders().mPbrLightingModel.get() == "wareya");
+                // wareya's model is the only PBR lighting model. Old
+                // configurations may still name the removed one.
+                if (Settings::shaders().mPbrLightingModel.get() != "wareya" && !std::exchange(mLightingModelLogged, true))
+                    Log(Debug::Info) << "Vulkan: [Shaders] pbr lighting model = "
+                                     << Settings::shaders().mPbrLightingModel.get()
+                                     << " is no longer available; using wareya, the only PBR lighting model";
                 mTerrainBlendActive = mPbrActive && mFrameExterior
                     && (mFeatures.mTerrainBlend >= 0 ? mFeatures.mTerrainBlend != 0
                                                      : Settings::terrain().mTerrainBlending.get());
@@ -4873,7 +4874,6 @@ namespace MWRender
                 mNativeAoIntensity = Settings::shaders().mVulkanAmbientOcclusionIntensity;
                 beginUpscaleFrame();
                 mFrameFeatures = (mFrameExterior ? 0u : Render::SceneFeature::Interior)
-                    | (mWareyaPbr ? Render::SceneFeature::WareyaPbr : 0u)
                     | (mPbrActive
                                 && (mFeatures.mParallax >= 0 ? mFeatures.mParallax != 0
                                                              : Settings::shaders().mPbrParallaxOcclusion.get())
@@ -5695,42 +5695,24 @@ namespace MWRender
             return frame;
         }
 
-        // [Shaders] vulkan ambient occlusion: this frame's view for the
-        // occlusion computed from its depth, and the way from it back to the
-        // view the stored occlusion came from.
+        // [Shaders] vulkan ambient occlusion: this frame's view, for the
+        // occlusion the backend computes from the scene's depth before shading it.
         std::shared_ptr<const Render::AmbientOcclusionFrame> ambientOcclusionFrame(const CapturedView& window)
         {
             if (!mNativeAo || !window.mProjection || !(mNativeAoIntensity > 0))
-            {
-                mAoHistory = false;
                 return {};
-            }
-            const osg::Matrixd viewProjection = mFrame.mView * *window.mProjection;
-            osg::Matrixd viewFromClip, worldFromView;
-            if (!viewFromClip.invert(*window.mProjection) || !worldFromView.invert(mFrame.mView))
-            {
-                mAoHistory = false;
+            osg::Matrixd viewFromClip;
+            if (!viewFromClip.invert(*window.mProjection))
                 return {};
-            }
             auto frame = std::make_shared<Render::AmbientOcclusionFrame>();
             frame->mRadius = mNativeAoRadius;
             frame->mIntensity = mNativeAoIntensity;
             frame->mViewFromClip = matrix(viewFromClip);
-            // Only the frame before holds this frame's history.
-            frame->mHistoryValid = mAoHistory && mAoSerial + 1 == mSerial;
-            if (frame->mHistoryValid)
-                frame->mHistoryClipFromView = matrix(worldFromView * mAoViewProjection);
-            mAoViewProjection = viewProjection;
-            mAoSerial = mSerial;
-            mAoHistory = true;
             return frame;
         }
         bool mNativeAo = false;
         bool mRestartLogged = false;
         float mNativeAoRadius = 96, mNativeAoIntensity = 1;
-        bool mAoHistory = false;
-        std::uint64_t mAoSerial = 0;
-        osg::Matrixd mAoViewProjection;
 
         // GPU occlusion: hand the newest completed depth tiles to cull callbacks.
         void publishOcclusionDepth()
@@ -5851,7 +5833,7 @@ namespace MWRender
 
         // Per-frame settings snapshot (wareya PBR, parallax, terrain blending).
         bool mFrameExterior = false;
-        bool mWareyaPbr = false;
+        bool mLightingModelLogged = false;
         bool mTerrainBlendActive = false;
         bool mTerrainBlendCapture = false;
         float mTerrainBlendDistance = 40;

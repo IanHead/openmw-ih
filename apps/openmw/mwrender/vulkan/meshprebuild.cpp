@@ -27,6 +27,7 @@
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
 #include <components/settings/values.hpp>
+#include <components/version/version.hpp>
 #include <components/vfs/manager.hpp>
 
 #include <osg/Geometry>
@@ -51,7 +52,8 @@ namespace MWRender
         constexpr std::string_view ManifestName = "prebuild.manifest";
         constexpr std::string_view ManifestMagic = "omw-vulkan-mesh-prebuild";
         // 2: small meshes are cached too (pack file); older manifests omit them.
-        constexpr std::uint32_t ManifestVersion = 2;
+        // 3: per-model file identity; format and data fingerprints are separate.
+        constexpr std::uint32_t ManifestVersion = 3;
 
         class GeometryCollector : public osg::NodeVisitor
         {
@@ -91,34 +93,92 @@ namespace MWRender
             hasher.add(value.data(), value.size());
         }
 
-        // Cheap identity of the loaded data: format version, conversion
-        // settings, and the names, sizes and times of data directories,
-        // archives and content files. Loose files replaced deep inside a data
-        // directory are not noticed; their meshes then miss the cache at
-        // runtime (content-keyed, so never stale) and convert lazily.
-        RenderAssets::MeshCacheKey fingerprint(const VulkanMeshPrebuildInputs& inputs, bool optimize)
+        // A data directory's name and whether it belongs to the install.
+        // Directories inside the resources directory are named relative to
+        // it: an AppImage is mounted at a new random path on every launch
+        // (/tmp/.mount_XXXXXX/...), and hashing that path made every launch
+        // look like a new data setup.
+        struct DirectoryName
+        {
+            std::string mName;
+            bool mBundled = false;
+        };
+
+        DirectoryName stableName(const std::filesystem::path& directory, const std::filesystem::path& resources)
+        {
+            const auto canonical = [](const std::filesystem::path& path) {
+                std::error_code error;
+                auto result = std::filesystem::weakly_canonical(path, error);
+                return error ? path.lexically_normal() : result;
+            };
+            const auto text = [](const std::filesystem::path& path) {
+                const auto value = path.generic_u8string();
+                return std::string(value.begin(), value.end());
+            };
+            const auto full = canonical(directory);
+            if (!resources.empty())
+            {
+                const auto relative = full.lexically_relative(canonical(resources));
+                if (!relative.empty() && *relative.begin() != "..")
+                    return { "<resources>/" + text(relative), true };
+            }
+            return { text(full), false };
+        }
+
+        void addBuildIdentity(RenderAssets::MeshHasher& hasher)
+        {
+            addString(hasher, Version::getVersion());
+            addString(hasher, Version::getCommitHash());
+        }
+
+        // What the keys recorded for a model depend on besides the model file.
+        RenderAssets::MeshCacheKey formatFingerprint(bool optimize)
         {
             RenderAssets::MeshHasher hasher;
-            hasher.addValue(RenderAssets::MeshCacheFormatVersion);
+            hasher.addValue(RenderAssets::staticMeshKeyFormat());
             hasher.addValue(static_cast<std::uint32_t>(optimize));
+            return hasher.key();
+        }
+
+        // Cheap identity of the loaded data: the names, sizes and times of
+        // data directories, archives and content files. Bundled resources are
+        // identified by the build instead. While it matches, the manifest is
+        // trusted as a whole; loose files replaced deep inside a data
+        // directory are then not noticed, and their meshes miss the cache at
+        // runtime (content-keyed, so never stale) and convert lazily. When it
+        // does not match, every model's own file is compared (modelIdentity).
+        RenderAssets::MeshCacheKey dataFingerprint(const VulkanMeshPrebuildInputs& inputs)
+        {
+            RenderAssets::MeshHasher hasher;
+            std::vector<bool> bundled;
+            bundled.reserve(inputs.mDataDirectories.size());
             for (const auto& directory : inputs.mDataDirectories)
             {
-                const auto name = directory.generic_u8string();
-                hasher.addValue(static_cast<std::uint64_t>(name.size()));
-                hasher.add(name.data(), name.size());
-                addFileIdentity(hasher, directory);
-                addFileIdentity(hasher, directory / "meshes");
+                const auto name = stableName(directory, inputs.mResourceDirectory);
+                bundled.push_back(name.mBundled);
+                addString(hasher, name.mName);
+                if (name.mBundled)
+                    addBuildIdentity(hasher);
+                else
+                {
+                    addFileIdentity(hasher, directory);
+                    addFileIdentity(hasher, directory / "meshes");
+                }
             }
             const auto addFiles = [&](const std::vector<std::string>& names) {
                 for (const auto& name : names)
                 {
                     addString(hasher, name);
-                    for (const auto& directory : inputs.mDataDirectories)
+                    for (std::size_t i = 0; i < inputs.mDataDirectories.size(); ++i)
                     {
+                        const auto& directory = inputs.mDataDirectories[i];
                         std::error_code error;
                         if (std::filesystem::exists(directory / name, error))
                         {
-                            addFileIdentity(hasher, directory / name);
+                            if (bundled[i])
+                                addBuildIdentity(hasher);
+                            else
+                                addFileIdentity(hasher, directory / name);
                             break;
                         }
                     }
@@ -129,9 +189,42 @@ namespace MWRender
             return hasher.key();
         }
 
-        using Manifest = std::unordered_map<std::string, std::vector<RenderAssets::MeshCacheKey>>;
+        // Identity of the file the VFS resolves a model to: its modification
+        // time (the archive's, for a model inside an archive) and its name as
+        // stored. A different file under the same name with the same time is
+        // not noticed; its meshes then convert lazily, as above.
+        RenderAssets::MeshCacheKey modelIdentity(const VFS::Manager& vfs, const VFS::Path::Normalized& path)
+        {
+            RenderAssets::MeshHasher hasher;
+            try
+            {
+                hasher.addValue(static_cast<std::int64_t>(vfs.getLastModified(path).time_since_epoch().count()));
+                addString(hasher, vfs.getStem(path));
+            }
+            catch (const std::exception&)
+            {
+                hasher.addValue(std::uint32_t{ 0 });
+            }
+            return hasher.key();
+        }
 
-        Manifest readManifest(const std::filesystem::path& path, const RenderAssets::MeshCacheKey& expected)
+        struct ManifestEntry
+        {
+            RenderAssets::MeshCacheKey mIdentity;
+            std::vector<RenderAssets::MeshCacheKey> mKeys;
+        };
+
+        struct Manifest
+        {
+            // The data fingerprint matched: entries are trusted without
+            // looking at the model files.
+            bool mCurrent = false;
+            std::unordered_map<std::string, ManifestEntry> mModels;
+        };
+
+        // Line format: model <tab> identity <tab> key,key,...
+        Manifest readManifest(const std::filesystem::path& path, const RenderAssets::MeshCacheKey& format,
+            const RenderAssets::MeshCacheKey& data)
         {
             Manifest result;
             std::ifstream file(path);
@@ -139,18 +232,24 @@ namespace MWRender
             if (!std::getline(file, line))
                 return result;
             std::istringstream header(line);
-            std::string magic, digest;
+            std::string magic, formatName, dataName;
             std::uint32_t version = 0;
-            header >> magic >> version >> digest;
-            if (magic != ManifestMagic || version != ManifestVersion || digest != expected.name())
+            header >> magic >> version >> formatName >> dataName;
+            if (magic != ManifestMagic || version != ManifestVersion || formatName != format.name())
                 return result;
+            result.mCurrent = dataName == data.name();
             while (std::getline(file, line))
             {
                 const auto tab = line.find('\t');
-                if (tab == std::string::npos)
+                const auto second = tab == std::string::npos ? tab : line.find('\t', tab + 1);
+                if (second == std::string::npos)
                     continue;
-                auto& keys = result[line.substr(0, tab)];
-                std::string_view rest = std::string_view(line).substr(tab + 1);
+                const auto identity
+                    = RenderAssets::MeshCacheKey::parse(std::string_view(line).substr(tab + 1, second - tab - 1));
+                if (!identity)
+                    continue;
+                ManifestEntry entry{ *identity, {} };
+                std::string_view rest = std::string_view(line).substr(second + 1);
                 bool valid = true;
                 while (!rest.empty())
                 {
@@ -161,33 +260,33 @@ namespace MWRender
                         valid = false;
                         break;
                     }
-                    keys.push_back(*key);
+                    entry.mKeys.push_back(*key);
                     rest = comma == std::string_view::npos ? std::string_view() : rest.substr(comma + 1);
                 }
-                if (!valid)
-                    result.erase(line.substr(0, tab));
+                if (valid)
+                    result.mModels.insert_or_assign(line.substr(0, tab), std::move(entry));
             }
             return result;
         }
 
-        void writeManifest(
-            const std::filesystem::path& path, const RenderAssets::MeshCacheKey& digest, const Manifest& manifest)
+        void writeManifest(const std::filesystem::path& path, const RenderAssets::MeshCacheKey& format,
+            const RenderAssets::MeshCacheKey& data, const Manifest& manifest)
         {
-            std::vector<const Manifest::value_type*> entries;
-            entries.reserve(manifest.size());
-            for (const auto& entry : manifest)
+            std::vector<const std::pair<const std::string, ManifestEntry>*> entries;
+            entries.reserve(manifest.mModels.size());
+            for (const auto& entry : manifest.mModels)
                 entries.push_back(&entry);
             std::sort(entries.begin(), entries.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
             auto temporary = path;
             temporary += ".tmp";
             {
                 std::ofstream file(temporary, std::ios::trunc);
-                file << ManifestMagic << ' ' << ManifestVersion << ' ' << digest.name() << '\n';
+                file << ManifestMagic << ' ' << ManifestVersion << ' ' << format.name() << ' ' << data.name() << '\n';
                 for (const auto* entry : entries)
                 {
-                    file << entry->first << '\t';
-                    for (std::size_t i = 0; i < entry->second.size(); ++i)
-                        file << (i ? "," : "") << entry->second[i].name();
+                    file << entry->first << '\t' << entry->second.mIdentity.name() << '\t';
+                    for (std::size_t i = 0; i < entry->second.mKeys.size(); ++i)
+                        file << (i ? "," : "") << entry->second.mKeys[i].name();
                     file << '\n';
                 }
                 if (!file)
@@ -238,31 +337,56 @@ namespace MWRender
         const VFS::Manager& vfs = *inputs.mResources.getVFS();
         std::erase_if(models, [&](const auto& path) { return !vfs.exists(path); });
 
-        const auto digest = fingerprint(inputs, optimize);
+        const auto format = formatFingerprint(optimize);
+        const auto data = dataFingerprint(inputs);
         const auto manifestPath = directory / ManifestName;
-        Manifest manifest = readManifest(manifestPath, digest);
+        Manifest manifest = readManifest(manifestPath, format, data);
         cache->waitIndexed();
+        // Per model: done if it is recorded, every mesh recorded for it is
+        // still in the cache and, when the data setup has changed since the
+        // record was written, its file is still the same one.
         std::vector<std::size_t> work;
+        std::vector<char> pending(models.size(), 0);
         for (std::size_t i = 0; i < models.size(); ++i)
         {
-            const auto found = manifest.find(models[i].value());
-            if (found == manifest.end()
-                || !std::all_of(found->second.begin(), found->second.end(),
-                    [&](const auto& key) { return cache->contains(key); }))
+            const auto found = manifest.mModels.find(models[i].value());
+            bool done = found != manifest.mModels.end()
+                && std::all_of(found->second.mKeys.begin(), found->second.mKeys.end(),
+                    [&](const auto& key) { return cache->contains(key); });
+            if (done && !manifest.mCurrent)
+            {
+                done = modelIdentity(vfs, models[i]) == found->second.mIdentity;
+            }
+            if (!done)
+            {
                 work.push_back(i);
+                pending[i] = 1;
+            }
         }
         const double checkMs = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        const std::string_view setup = manifest.mCurrent ? "data setup unchanged"
+            : manifest.mModels.empty() ? "no usable record of an earlier run"
+                                       : "data setup changed, model files compared";
         if (work.empty())
         {
+            if (!manifest.mCurrent)
+            {
+                // Record the new setup so the next launch takes the short path.
+                Manifest updated;
+                for (const auto& path : models)
+                    if (const auto found = manifest.mModels.find(path.value()); found != manifest.mModels.end())
+                        updated.mModels.insert(*found);
+                writeManifest(manifestPath, format, data, updated);
+            }
             Log(Debug::Info) << "Vulkan mesh prebuild: all " << models.size() << " referenced models are cached ("
-                             << checkMs << "ms)";
+                             << setup << ", " << checkMs << "ms)";
             return;
         }
 
         RenderAssets::StaticMeshBuilder builder;
         builder.setCache(cache);
         Resource::SceneManager& scenes = *inputs.mResources.getSceneManager();
-        std::vector<std::vector<RenderAssets::MeshCacheKey>> results(work.size());
+        std::vector<ManifestEntry> results(work.size());
         std::vector<char> completed(work.size(), 0);
         std::atomic<std::size_t> next{ 0 };
         std::atomic<std::size_t> finished{ 0 };
@@ -275,12 +399,15 @@ namespace MWRender
                 if (index >= work.size())
                     break;
                 const auto& path = models[work[index]];
+                // Before the file is read: a file replaced meanwhile shows up
+                // as changed next time.
+                results[index].mIdentity = modelIdentity(vfs, path);
                 try
                 {
                     const auto root = scenes.loadTemplateUncached(path);
                     GeometryCollector collector;
                     const_cast<osg::Node&>(*root).accept(collector);
-                    auto& keys = results[index];
+                    auto& keys = results[index].mKeys;
                     for (const auto* geometry : collector.mGeometries)
                     {
                         auto traits = RenderAssets::classifyStaticMesh(*geometry);
@@ -350,20 +477,23 @@ namespace MWRender
         if (inputs.mTrimCaches)
             inputs.mTrimCaches();
 
+        // Models left unprocessed by a cancelled run keep no record: an old
+        // one may describe a file that has since been replaced.
         Manifest updated;
-        for (const auto& path : models)
-            if (const auto found = manifest.find(path.value()); found != manifest.end())
-                updated.insert(*found);
+        for (std::size_t i = 0; i < models.size(); ++i)
+            if (!pending[i])
+                if (const auto found = manifest.mModels.find(models[i].value()); found != manifest.mModels.end())
+                    updated.mModels.insert(*found);
         for (std::size_t i = 0; i < work.size(); ++i)
             if (completed[i])
-                updated[models[work[i]].value()] = std::move(results[i]);
-        writeManifest(manifestPath, digest, updated);
+                updated.mModels.insert_or_assign(models[work[i]].value(), std::move(results[i]));
+        writeManifest(manifestPath, format, data, updated);
 
         const auto stats = builder.stats();
         const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
         Log(Debug::Info) << "Vulkan mesh prebuild: " << (cancel ? "cancelled, " : "") << finished << " of "
                          << work.size() << " models processed (" << models.size() - work.size()
-                         << " already cached, " << failed << " failed to load), " << stats.mBuilt
+                         << " already cached; " << setup << "; " << failed << " failed to load), " << stats.mBuilt
                          << " meshes converted, " << stats.mOptimized << " optimised (" << stats.mOptimizeNanoseconds / 1e9
                          << "s CPU), " << stats.mCacheStores << " cached, in " << seconds << "s on " << threads
                          << " threads";

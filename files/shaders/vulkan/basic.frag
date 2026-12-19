@@ -509,6 +509,14 @@ void main()
     if (!debugUnlit)
     {
         sceneAmbientOcclusion = screenAmbientOcclusion(viewPosition, occlusionSlope);
+        // Render::SceneFeature::DebugAmbientOcclusion: the occlusion alone.
+        if ((fog.features.x & 0x10000000u) != 0u)
+        {
+            outColor = vec4(vec3(sceneAmbientOcclusion), result.a);
+            if (writeNormals)
+                outNormals = vec4(surfaceNormal * 0.5 + 0.5, result.a);
+            return;
+        }
         result.rgb = shadePbr(sampled, surfaceNormal, primary, secondary, dx, dy);
     }
 #else

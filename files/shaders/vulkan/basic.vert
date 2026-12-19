@@ -223,10 +223,21 @@ void main()
     // pushed fog.color.x units away from the viewer along view depth. Each
     // vertex keeps its pixel; fog.depthProjection holds the projection's
     // depth and w rows (clip z = x * view z + y, clip w = z * view z + w).
+    //
+    // The pushed depth is set per vertex and interpolated like any clip z.
+    // With h(w) = clip z' as a function of the vertex's clip w, the
+    // interpolated shell lies at least the push distance behind the real
+    // surface wherever h is concave (Jensen). w / (w + d) is concave only on
+    // w > -d: a vertex farther than d behind the eye lands on the other
+    // branch of the hyperbola, and the shell of a triangle that runs past
+    // the camera (a long wall beside the viewer) then came out in front of
+    // the wall near the screen edge and hid it. Vertices behind the eye plane
+    // therefore take the depth of a point d in front of the eye, which
+    // continues h along its tangent at w = 0 and keeps it concave everywhere.
     if (materialShader == 19u)
     {
         vec4 p = fog.depthProjection;
-        float viewZ = (gl_Position.w - p.w) / p.z - fog.color.x;
+        float viewZ = min((gl_Position.w - p.w) / p.z - fog.color.x, -fog.color.x);
         gl_Position.z = (p.x * viewZ + p.y) / (p.z * viewZ + p.w) * gl_Position.w;
         return;
     }

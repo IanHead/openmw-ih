@@ -21,7 +21,6 @@ namespace Settings
         SettingValue<bool> mForcePerPixelLighting{ mIndex, "Shaders", "force per pixel lighting" };
         SettingValue<bool> mClampLighting{ mIndex, "Shaders", "clamp lighting" };
         SettingValue<bool> mNativePbr{ mIndex, "Shaders", "native pbr" };
-        // Vulkan PBR shading model: wareya's OpenMW-PBR lighting or the earlier native GGX model.
         // Flickering lights (not pulsing ones): animation speed relative to
         // vanilla, and flame movement in world units near the camera (0 = off).
         SettingValue<float> mLightFlickerSpeed{ mIndex, "Shaders", "light flicker speed",
@@ -30,8 +29,10 @@ namespace Settings
             makeClampSanitizerFloat(0.f, 1.f) };
         SettingValue<float> mLightFlickerMovement{ mIndex, "Shaders", "light flicker movement",
             makeClampSanitizerFloat(0.f, 16.f) };
-        SettingValue<std::string> mPbrLightingModel{ mIndex, "Shaders", "pbr lighting model",
-            makeEnumSanitizerString({ "wareya", "native" }) };
+        // Obsolete: wareya's OpenMW-PBR lighting is the only Vulkan PBR shading
+        // model. The key is still read so old configurations load, and any value
+        // means wareya (the earlier "native" GGX model was removed).
+        SettingValue<std::string> mPbrLightingModel{ mIndex, "Shaders", "pbr lighting model" };
         SettingValue<bool> mPbrParallaxOcclusion{ mIndex, "Shaders", "pbr parallax occlusion" };
         // Vulkan: skin actors in a compute pass instead of on the CPU.
         SettingValue<bool> mGpuSkinning{ mIndex, "Shaders", "gpu skinning" };

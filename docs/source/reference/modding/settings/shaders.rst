@@ -10,7 +10,9 @@ Shaders Settings
    Select physically based materials for the Vulkan world renderer. Sun and
    local lights shade eligible objects and terrain per pixel. Existing normal,
    specular and emissive maps contribute where their UV bindings are supported.
-   See ``pbr lighting model`` below for the shading model used.
+   The shading model is the port of wareya's OpenMW-PBR lighting (GPL-3.0; see
+   ``files/shaders/vulkan/PBR-CREDITS.md``): every lit surface is shaded per
+   pixel, with roughness estimated from the albedo where a material has no maps.
    To disable it, set ``native pbr = false`` under ``[Shaders]`` in
    ``settings.cfg`` and restart OpenMW. The existing automatic object and
    terrain map settings control discovery of loose legacy maps.
@@ -72,14 +74,14 @@ Shaders Settings
 .. omw-setting::
    :title: pbr lighting model
    :type: string
-   :range: wareya, native
+   :range: wareya
    :default: wareya
 
-   Vulkan only; requires ``native pbr``. ``wareya`` shades every lit surface
-   with the lighting model from wareya's OpenMW-PBR shaders (GPL-3.0; see
-   ``files/shaders/vulkan/PBR-CREDITS.md``). ``native`` keeps the original
-   native PBR path, which uses lightweight legacy lighting for albedo-only
-   materials.
+   Obsolete. The Vulkan renderer's physically based materials (``native pbr``)
+   always use the lighting model from wareya's OpenMW-PBR shaders. The earlier
+   ``native`` model was removed. The key is still accepted so that old
+   configurations load; every value means ``wareya``, and a configuration
+   that still asks for ``native`` is reported once in the log.
 
 .. omw-setting::
    :title: pbr parallax occlusion
@@ -87,7 +89,7 @@ Shaders Settings
    :range: true, false
    :default: true
 
-   Vulkan only, with either PBR lighting model (``native`` or ``wareya``).
+   Vulkan only; requires ``native pbr``.
    Materials with a normal-height map (``normal height map pattern``, height
    in the alpha channel) get parallax occlusion mapping and parallax
    self-shadowing from the sun. The effect fades out smoothly with distance.
@@ -327,12 +329,17 @@ Shaders Settings
    :default: off
 
    Vulkan renderer only. ``native`` computes ambient occlusion at half
-   resolution from the scene depth of each finished frame and applies it in the
-   surface shaders of the next frame, to ambient and indirect light only:
-   direct sunlight and lamp light are not darkened. It costs far less than
-   screen-space ambient occlusion post-processing shaders, which it is meant to
-   replace: remove those (HBAO, VAIO and similar) from the post-processing
-   chain when enabling it, or surfaces are darkened twice.
+   resolution and applies it in the surface shaders, to ambient and indirect
+   light only: direct sunlight and lamp light are not darkened. Each frame
+   first draws the depth of its solid surfaces, traces the occlusion from it
+   and then shades the scene with it, so the occlusion belongs to the frame it
+   is shown in: it does not trail behind the camera or appear late on newly
+   revealed surfaces. Alpha-tested surfaces (foliage, fences), groundcover and
+   transparent surfaces cast no occlusion; they take the occlusion of the
+   solid scene directly behind them. It costs far less than screen-space
+   ambient occlusion post-processing shaders, which it is meant to replace:
+   remove those (HBAO and similar) from the post-processing chain when
+   enabling it, or surfaces are darkened twice.
 
 .. omw-setting::
    :title: vulkan rain wetness

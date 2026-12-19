@@ -4,6 +4,7 @@
 #include "meshcache.hpp"
 #include "osgimporter.hpp"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -55,6 +56,10 @@ namespace RenderAssets
     // the conversion parameters and format versions. No value for custom
     // array/primitive types, whose bytes cannot be read generically.
     std::optional<MeshCacheKey> staticMeshKey(const osg::Geometry& geometry, unsigned uvUnit, std::uint32_t traitBits);
+    // The build-wide inputs of staticMeshKey(): entry format, optimiser
+    // version and threshold, vertex layout. Records of which keys a model
+    // produces (the pre-build manifest) are only valid for the same values.
+    std::array<std::uint32_t, 4> staticMeshKeyFormat();
 
     // Every optimised asset mesh is kept, so a mesh is only ever optimised
     // once. Large meshes get their own file; small ones go to the cache's

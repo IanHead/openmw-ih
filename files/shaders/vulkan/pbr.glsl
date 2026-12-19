@@ -44,48 +44,6 @@ vec3 mappedNormal(vec3 normal, vec2 du, vec2 dv, vec3 dx, vec3 dy, vec3 sampleNo
     return dot(result, result) > 1e-10 ? pbrUnit(result) : normal;
 }
 
-struct PbrSurface
-{
-    vec3 normal;
-    vec3 eye;
-    vec3 albedo;
-    vec3 reflectance;
-    vec3 grazingReflectance;
-    float roughness;
-    float alphaSquared;
-    float smithView;
-    float ndotv;
-    bool hasSpecular;
-};
-
-vec3 pbrFresnel(PbrSurface surface, float cosine)
-{
-    float x = 1.0 - clamp(cosine, 0.0, 1.0);
-    float x2 = x * x;
-    return mix(surface.reflectance, surface.grazingReflectance, x2 * x2 * x);
-}
-
-vec3 pbrDirect(PbrSurface surface, vec3 direction, vec3 diffuse, vec3 specular)
-{
-    float ndotl = dot(surface.normal, direction);
-    if (ndotl <= 0.0)
-        return vec3(0.0);
-    vec3 lambert = ndotl * diffuse * surface.albedo;
-    if (!surface.hasSpecular)
-        return lambert;
-    vec3 halfway = pbrUnit(direction + surface.eye);
-    float ndoth = clamp(dot(surface.normal, halfway), 0.0, 1.0);
-    vec3 fresnel = pbrFresnel(surface, dot(direction, halfway));
-    float h2 = ndoth * ndoth;
-    float denominator = (1.0 - h2) + h2 * surface.alphaSquared;
-    float distribution = surface.alphaSquared / (denominator * denominator);
-    // Fast height-correlated Smith visibility. Light colors use OpenMW's
-    // familiar Lambert normalization, so the common 1/pi cancels out.
-    float visibility = 0.5 / max(ndotl * surface.smithView
-        + surface.ndotv * mix(ndotl, 1.0, surface.roughness), 1e-5);
-    return lambert * (1.0 - fresnel) + specular * fresnel * (ndotl * distribution * visibility);
-}
-
 float roughnessFromShininess(float shininess)
 {
     // Legacy Blinn-Phong exponent to a perceptual microfacet roughness.
@@ -225,7 +183,8 @@ vec4 samplePbr(PbrMap map, mat2 primary, mat2 secondary, uint alternate)
 #include "pbrwareya.glsl"
 #include "pointshadows.glsl"
 
-vec3 shadeWareya(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 dx, vec3 dy)
+// The PBR lighting model: the port of wareya's OpenMW-PBR (pbrwareya.glsl).
+vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 dx, vec3 dy)
 {
     InstanceData data = instances[pbrInstance];
     uint flags = data.lighting.z;
@@ -317,152 +276,6 @@ vec3 shadeWareya(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec
     vec3 result = wpbrShade(s, data, shadowing);
     // Emission is modulated by albedo, as in the original.
     result += albedo * sunSpecularColor * data.tint.rgb;
-    if ((flags & 256u) != 0u)
-    {
-        vec3 glow = samplePbr(pbrEmissive, primary, secondary, alternate & 8u).rgb;
-        result += (flags & 8192u) != 0u ? glow : decodeSrgb(glow);
-    }
-    result = max(result, vec3(0.0));
-    return (flags & 4096u) != 0u ? encodeSrgb(result) : result;
-}
-
-vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 dx, vec3 dy)
-{
-    if ((fog.features.x & 2u) != 0u)
-        return shadeWareya(base, normal, primary, secondary, dx, dy);
-    InstanceData data = instances[pbrInstance];
-    uint flags = data.lighting.z;
-    uint alternate = (flags >> 19u) & 15u;
-    vec3 baseColor = (flags & 2048u) != 0u ? decodeSrgb(base.rgb) : base.rgb;
-    vec3 albedo = baseColor * color.rgb;
-    float bakedStrength = -1.0;
-    float normalVariance = 0.0;
-    if ((flags & 32u) != 0u)
-    {
-        bool useSecondary = (alternate & 1u) != 0u;
-        vec2 coordinates = useSecondary ? maskUV : pbrSurfaceUV;
-        mat2 gradient = useSecondary ? secondary : primary;
-        vec3 texel = textureGrad(pbrTexture(pbrNormal), coordinates, gradient[0], gradient[1]).xyz;
-        if ((flags & 32768u) != 0u)
-            texel = encodeSrgb(texel);
-        if ((flags & 262144u) != 0u)
-            bakedStrength = texel.b;
-        vec3 mapped = normalFromMap(texel, flags);
-        float lengthSquared = dot(mapped, mapped);
-        if ((flags & 512u) == 0u && lengthSquared > 1e-10)
-            normalVariance = 0.25 * max(1.0 - lengthSquared, 0.0);
-        normal = mappedNormal(normal, gradient[0], gradient[1], dx, dy, mapped);
-    }
-    float shininess = data.specular.w;
-    bool hasPropertiesMap = (flags & 128u) != 0u;
-    float defaultWeight = pbrDefaultDielectricWeight(data.uvRow0.w, data.uvRow1.w, hasPropertiesMap);
-    // The terrain composite carries a weight for each texel. Its packed
-    // roughness texture alone cannot distinguish glossy layers from matte ones.
-    vec3 dielectricWeight = vec3(pbrTerrainDielectricWeight(defaultWeight, bakedStrength));
-    if (bakedStrength < 0.0 && defaultWeight == 0.0 && shininess > 0.0)
-        dielectricWeight = clamp(specularColor, 0.0, 1.0);
-    if ((flags & 64u) != 0u)
-    {
-        vec4 legacy = samplePbr(pbrSpecular, primary, secondary, alternate & 2u);
-        if ((flags & 65536u) != 0u)
-            legacy.rgb = encodeSrgb(legacy.rgb);
-        shininess = 255.0 * legacy.a;
-        dielectricWeight = clamp(legacy.rgb * data.ambient.a, 0.0, 1.0);
-    }
-    else if ((flags & 1024u) != 0u)
-    {
-        shininess = 128.0;
-        dielectricWeight = vec3(base.a);
-    }
-    float roughness = data.uvRow0.w;
-    float metalness = data.uvRow1.w;
-    float occlusion = 1.0;
-    if (hasPropertiesMap)
-    {
-        vec3 packed = textureGrad(pbrTexture(pbrProperties), pbrSurfaceUV, primary[0], primary[1]).rgb;
-        if ((flags & 131072u) != 0u)
-            packed = encodeSrgb(packed);
-        packed = materialProperties(packed);
-        occlusion = packed.r;
-        roughness = packed.g;
-        metalness = packed.b;
-    }
-    occlusion *= sceneAmbientOcclusion;
-    // Wet surfaces: water in the pores darkens the diffuse colour, and a thin
-    // film reflects like a smooth dielectric.
-    float wet = surfaceWetness(normal);
-    if (wet > 0.0)
-    {
-        baseColor *= mix(1.0, 0.62, wet);
-        albedo *= mix(1.0, 0.62, wet);
-        roughness = roughness < 0.0 ? mix(0.85, 0.3, wet) : mix(roughness, min(roughness, 0.3), wet);
-        dielectricWeight = max(dielectricWeight, vec3(wet));
-    }
-    // Analytically filtered hemispherical environment. Its first directional
-    // band fades with lobe width, with uniform ambient in unprobed interiors.
-    vec3 up = fog.worldUp.xyz * fog.hemisphere.w;
-    float skyDiffuse = clamp(dot(normal, up), -1.0, 1.0);
-    vec3 ambientAlbedo = baseColor * data.tint.rgb * sunDiffuseColor * (1.0 - metalness);
-    vec3 indirect = ambientAlbedo * (1.0 + fog.hemisphere.rgb * skyDiffuse);
-    bool hasSpecular = metalness > 0.0 || any(greaterThan(dielectricWeight, vec3(0.0)));
-    PbrSurface surface = PbrSurface(normal, vec3(0.0), albedo * (1.0 - metalness),
-        vec3(0.0), vec3(0.0), 0.0, 0.0, 0.0, 0.0, hasSpecular);
-    if (hasSpecular)
-    {
-        if (roughness < 0.0)
-            roughness = roughnessFromShininess(shininess);
-        // Broaden the lobe as averaged RGB normals shorten in coarse mips.
-        float alpha = clamp(roughness * roughness + normalVariance, 0.18 * 0.18, 1.0);
-        surface.eye = pbrUnit(-viewPosition);
-        surface.reflectance = mix(0.04 * dielectricWeight, albedo, metalness);
-        surface.grazingReflectance = mix(dielectricWeight, vec3(1.0), metalness);
-        surface.roughness = alpha;
-        surface.alphaSquared = alpha * alpha;
-        surface.ndotv = clamp(dot(normal, surface.eye), 0.0, 1.0);
-        surface.smithView = mix(surface.ndotv, 1.0, alpha);
-        float skySpecular = clamp(dot(reflect(-surface.eye, normal), up), -1.0, 1.0) * (1.0 - alpha);
-        PbrEnvironmentBrdf dfg = pbrEnvironmentBrdf(sqrt(alpha), surface.ndotv);
-        vec3 indirectF = clamp(surface.reflectance * dfg.scale + surface.grazingReflectance * dfg.bias, 0.0, 1.0);
-        indirect = indirect * (1.0 - indirectF) + indirectF * (1.0 + fog.hemisphere.rgb * skySpecular);
-    }
-    vec3 result = occlusion * data.sunAmbient.rgb * indirect + sunSpecularColor * data.tint.rgb;
-
-    vec3 direction = pbrUnit(data.sunPosition.xyz);
-    // pbrDirect is zero on surfaces facing away from the sun: no shadow lookups there.
-    if ((any(notEqual(data.sunDiffuse.rgb, vec3(0))) || any(notEqual(data.sunSpecular.rgb, vec3(0))))
-        && dot(surface.normal, direction) > 0.0)
-    {
-        float visibility = receivesShadows && shadows.flags.x > 0u ? sunVisibility() : 1.0;
-        // Parallax self-shadowing (1.0 unless main() ran parallax for this fragment).
-        if (visibility > 0.0 && (flags & PbrFlagParallax) != 0u && (flags & 32u) != 0u)
-            visibility *= wpbrSelfShadow(pbrNormal, pbrSurfaceUV, direction);
-        result += visibility * pbrDirect(surface, direction, data.sunDiffuse.rgb, data.sunSpecular.rgb);
-    }
-    bool classic = pointLightClassic(data.lighting);
-    uvec4 range = pointLightRange(data.lighting, viewPosition);
-    for (uint i = 0u; i < range.y; ++i)
-    {
-        uint index = pointLightIndex(range, i);
-        vec4 falloff = lights[index].attenuation;
-        vec3 delta = lights[index].position.xyz - viewPosition;
-        float distanceSquared = dot(delta, delta);
-        if (!classic && (falloff.w <= 0.0 || distanceSquared >= falloff.w * falloff.w))
-            continue;
-        float distance = sqrt(distanceSquared);
-        float attenuation = 1.0 / max(dot(falloff.xyz, vec3(1.0, distance, distanceSquared)), 1e-6);
-        if (!classic)
-        {
-            float fade = clamp(4.0 * distance / falloff.w - 3.0, 0.0, 1.0);
-            fade = 1.0 - fade * fade;
-            attenuation *= fade * fade;
-        }
-        attenuation *= pointLightFarFade(data.lighting, viewPosition, falloff.w);
-        result += attenuation * (occlusion * ambientAlbedo * lights[index].ambient.rgb
-            + ((data.lighting.z & ClusteredLightsFlag) != 0u
-                    ? pointLightVisibilityIndexed(lights[index].position.w, surface.normal)
-                    : pointLightVisibility(lights[index].position.xyz, falloff.w, surface.normal))
-                * pbrDirect(surface, delta / max(distance, 1e-6), lights[index].diffuse.rgb, lights[index].specular.rgb));
-    }
     if ((flags & 256u) != 0u)
     {
         vec3 glow = samplePbr(pbrEmissive, primary, secondary, alternate & 8u).rgb;

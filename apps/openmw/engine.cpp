@@ -1156,6 +1156,7 @@ void OMW::Engine::prepareEngine()
             .mListener = *listener,
             .mCachePath = mCfgMgr.getCachePath(),
             .mDataDirectories = { mDataDirs.begin(), mDataDirs.end() },
+            .mResourceDirectory = mResDir,
             .mArchives = mArchives,
             .mContentFiles = mContentFiles,
             .mTrimCaches = [this] { mResourceSystem->updateCache(mViewer->elapsedTime()); } });
