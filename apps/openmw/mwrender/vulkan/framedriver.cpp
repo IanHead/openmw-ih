@@ -709,6 +709,18 @@ namespace MWRender
             Deferred
         };
 
+        // Static-mesh classification for geometries currently in view, or
+        // classified on the owner for an earlier frame. The map is populated on
+        // the owner thread before a frame is handed to the frame thread (and
+        // after it joins), and only read while that frame is prepared; the
+        // observer pointer rejects a reused address after a geometry is freed.
+        struct ClassifiedGeometry
+        {
+            osg::observer_ptr<const osg::Geometry> mSource;
+            RenderAssets::StaticMeshTraits mTraits;
+            bool mStaticSurface = false;
+        };
+
         struct GpuMesh
         {
             Render::Backend& mBackend;
@@ -1592,13 +1604,22 @@ namespace MWRender
             {
                 if (mOnFrameThread && !mesh.mClassified && RenderAssets::staticMeshNeedsScene(geometry))
                 {
-                    // The classification walks the scene graph above the
-                    // drawable, which the simulation may be changing. Leave
-                    // it pending for this frame; the owner classifies it after
-                    // joining, so no frame waits on the simulation's step.
-                    mesh.mWork = MeshWork::Deferred;
-                    queueClassification(mesh);
-                    return mesh;
+                    if (const auto* cached = classifiedGeometry(&geometry))
+                    {
+                        mesh.mTraits = cached->mTraits;
+                        mesh.mClassified = true;
+                    }
+                    else
+                    {
+                        // The classification walks the scene graph above the
+                        // drawable, which the simulation may be changing. The
+                        // owner normally classifies every culled geometry
+                        // before handing the frame over; leave an unseen one
+                        // pending rather than make the frame thread wait.
+                        mesh.mWork = MeshWork::Deferred;
+                        queueClassification(mesh);
+                        return mesh;
+                    }
                 }
                 if (!planStaticMesh(mesh, geometry, uvUnit))
                     return mesh;
@@ -1672,10 +1693,85 @@ namespace MWRender
         // Two facts about a drawable come from the scene graph above it, not
         // from the frame's cull result: whether it is a static (terrain
         // blending) and its place in its model file (mesh cache traits). Only
-        // the simulation thread may walk that graph. The frame thread queues
-        // the mesh records concerned and leaves them out of this frame; the
-        // owner classifies them after joining the frame, and the next frame
-        // plans them.
+        // the simulation thread may walk that graph.
+        //
+        // The owner classifies every culled geometry before handing a frame to
+        // the frame thread, so a newly seen drawable is drawn in its first
+        // frame instead of disappearing for one frame while it waits for
+        // classification. Anything not reached there (for example a composite
+        // whose drawable was just generated) still falls back to a request
+        // serviced after the join.
+        const ClassifiedGeometry* classifiedGeometry(const osg::Geometry* geometry) const
+        {
+            if (!geometry)
+                return nullptr;
+            const auto found = mClassifiedGeometries.find(geometry);
+            if (found == mClassifiedGeometries.end() || found->second.mSource.get() != geometry)
+                return nullptr;
+            return &found->second;
+        }
+
+        void rememberClassifiedGeometry(const osg::Geometry& geometry, const RenderAssets::StaticMeshTraits& traits,
+            bool staticSurface)
+        {
+            auto& entry = mClassifiedGeometries[&geometry];
+            entry.mSource = &geometry;
+            entry.mTraits = traits;
+            entry.mStaticSurface = staticSurface;
+        }
+
+        void preclassifyGeometry(const osg::Drawable& drawable)
+        {
+            const auto* geometry = drawable.asGeometry();
+            if (!geometry || !RenderAssets::staticMeshNeedsScene(*geometry))
+                return;
+            if (classifiedGeometry(geometry))
+                return;
+            rememberClassifiedGeometry(
+                *geometry, RenderAssets::classifyStaticMesh(*geometry), computeStaticSurface(drawable));
+        }
+
+        void preclassifyBin(const osgUtil::RenderBin& bin)
+        {
+            const auto add = [&](const osgUtil::RenderLeaf& leaf) {
+                if (const auto* drawable = leaf._drawable.get())
+                    preclassifyGeometry(*drawable);
+            };
+            for (const auto* entry : bin.getRenderLeafList())
+                if (entry)
+                    add(*entry);
+            for (const auto& graph : bin.getStateGraphList())
+                if (graph)
+                    for (const auto& entry : graph->_leaves)
+                        if (entry)
+                            add(*entry);
+            for (const auto& [order, child] : bin.getRenderBinList())
+                if (child)
+                    preclassifyBin(*child);
+        }
+
+        // Owner thread, in the exclusive section before the frame thread is
+        // handed this frame's cull result.
+        void preclassifyFrameGeometries()
+        {
+            if (mSerial % 600 == 0)
+            {
+                for (auto it = mClassifiedGeometries.begin(); it != mClassifiedGeometries.end();)
+                {
+                    if (it->second.mSource.get() == nullptr)
+                        it = mClassifiedGeometries.erase(it);
+                    else
+                        ++it;
+                }
+            }
+            for (std::size_t i = 0; i < mViewCount; ++i)
+                if (mViews[i].mStage)
+                    preclassifyBin(*const_cast<osgUtil::RenderStage*>(mViews[i].mStage));
+            for (unsigned i = 0; i < mPointShadowCount; ++i)
+                if (mPointSlots[i].mCulled && mPointSlots[i].mStage)
+                    preclassifyBin(*mPointSlots[i].mStage);
+        }
+
         void queueClassification(GpuMesh& mesh)
         {
             if (mesh.mClassifyQueued)
@@ -1697,14 +1793,15 @@ namespace MWRender
                     continue;
                 if (mesh->mStaticSurface < 0)
                     mesh->mStaticSurface = computeStaticSurface(*drawable) ? 1 : 0;
-                if (!mesh->mClassified)
+                if (const auto* geometry = dynamic_cast<const osg::Geometry*>(drawable);
+                    geometry && RenderAssets::staticMeshNeedsScene(*geometry))
                 {
-                    if (const auto* geometry = dynamic_cast<const osg::Geometry*>(drawable);
-                        geometry && RenderAssets::staticMeshNeedsScene(*geometry))
+                    if (!mesh->mClassified)
                     {
                         mesh->mTraits = RenderAssets::classifyStaticMesh(*geometry);
                         mesh->mClassified = true;
                     }
+                    rememberClassifiedGeometry(*geometry, mesh->mTraits, mesh->mStaticSurface != 0);
                 }
             }
             for (GpuMesh* mesh : mClassifyRequests)
@@ -3003,13 +3100,16 @@ namespace MWRender
                 return false;
             if (mesh->mStaticSurface < 0)
             {
-                if (mOnFrameThread)
+                if (const auto* cached = classifiedGeometry(drawable.asGeometry()))
+                    mesh->mStaticSurface = cached->mStaticSurface ? 1 : 0;
+                else if (mOnFrameThread)
                 {
                     // Known from the next frame on (see classifyOnOwner).
                     queueClassification(*mesh);
                     return false;
                 }
-                mesh->mStaticSurface = computeStaticSurface(drawable) ? 1 : 0;
+                else
+                    mesh->mStaticSurface = computeStaticSurface(drawable) ? 1 : 0;
             }
             return mesh->mStaticSurface != 0;
         }
@@ -3865,6 +3965,10 @@ namespace MWRender
             { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, -1 } },
         };
         static constexpr double PointShadowNear = 1.0;
+        // Frames between updates of a shadow slot containing casters that can
+        // change (animating actors, morphs). Staggered per slot; static slots
+        // refresh every 8 frames to notice new casters.
+        static constexpr unsigned kPointShadowDynamicInterval = 4;
 
         // Light-relative world position to forward zero-to-one clip space.
         static osg::Matrixd pointFaceProjection(unsigned face, double n, double f)
@@ -4170,12 +4274,18 @@ namespace MWRender
                 if (!drawable || !modelView)
                     continue;
                 std::uint64_t caster = mixSignature(0, reinterpret_cast<std::uintptr_t>(drawable));
-                // Deforming without a transform change: skinned rigs, particles,
-                // and DYNAMIC data (morphs). Cull callbacks are not a signal:
-                // occlusion culling attaches them to ordinary static drawables.
+                // A rig changes only with its transform (hashed below) or its
+                // pose; an idle actor whose pose repeats stays cached. Other
+                // DYNAMIC data (morphs, scripts) has no revision to read, so
+                // it keeps refreshing while a slot contains it. Cull callbacks
+                // are not a signal: occlusion culling attaches them to ordinary
+                // static drawables.
+                const auto* renderGeometry = exactCast<SceneUtil::RigGeometry::RenderGeometry>(request.mGeometry);
                 const bool dynamic = request.mParticles || !request.mGeometry
-                    || drawable->getDataVariance() == osg::Object::DYNAMIC || request.mRig;
-                if (dynamic)
+                    || drawable->getDataVariance() == osg::Object::DYNAMIC || renderGeometry;
+                if (renderGeometry)
+                    caster = mixSignature(caster, renderGeometry->getPoseRevision());
+                else if (dynamic)
                     caster = mixSignature(caster, mSerial);
                 anyDynamic = anyDynamic || dynamic;
                 for (unsigned i = 0; i < 16; ++i)
@@ -4478,17 +4588,27 @@ namespace MWRender
                 slot.mSyntheticLeaves.clear();
                 if (!slot.mSource)
                     continue;
-                // A light that has not moved, whose casters are all rigid and
-                // whose faces all matched last time, almost never changes: its
-                // caster cull (a scene traversal per light) runs every eighth
-                // frame, staggered, to notice casters entering or moving.
-                if (mPointShadowCaching && slot.mClean && !slot.mDynamic && !slot.mIncomplete
+                // A light that has not moved and whose faces all matched last
+                // time only needs an occasional caster cull to notice new or
+                // moved casters. A slot whose casters can change (actors,
+                // morphs) refreshes on a shorter staggered cadence; reusing
+                // the cached faces between updates keeps a room with many
+                // static lights cheap even while actors animate.
+                if (mPointShadowCaching && !slot.mIncomplete
                     && slot.mWorld == slot.mCulledWorld && slot.mRadius == slot.mCulledRadius
-                    && slot.mCulledGeneration == mPointAtlasGeneration && (mSerial + i) % 8 != 0)
+                    && slot.mCulledGeneration == mPointAtlasGeneration)
                 {
-                    slot.mFaceReuse.fill(true);
-                    slot.mReuse = true;
-                    continue;
+                    // Static slots need every face to have matched before they
+                    // may skip; a dynamic slot always refreshes on its cadence
+                    // even when the last cull redrew some faces.
+                    const unsigned interval = slot.mDynamic ? kPointShadowDynamicInterval : 8;
+                    const bool maySkip = slot.mDynamic || slot.mClean;
+                    if (maySkip && (mSerial + i) % interval != 0)
+                    {
+                        slot.mFaceReuse.fill(true);
+                        slot.mReuse = true;
+                        continue;
+                    }
                 }
                 if (fromViews)
                 {
@@ -5123,6 +5243,7 @@ namespace MWRender
             auto& view = *mSceneViews[scene];
             captureStage(*view.getRenderStage(), true);
             cullPointShadows(mFrame.mEye, mFrameExterior);
+            preclassifyFrameGeometries();
             // Clustered lights name their shadow slot, sparing each lit
             // pixel a search of the slots for every light.
             std::array<const SceneUtil::LightSource*, Render::PointShadowSet::MaxLights> shadowSources{};
@@ -5643,6 +5764,7 @@ namespace MWRender
         RenderAssets::OsgStateView mEffectState;
         std::map<std::vector<std::uintptr_t>, SharedMesh> mSharedMeshes;
         std::unordered_map<std::pair<const osg::Geometry*, unsigned>, std::unique_ptr<GpuMesh>, MeshLookupHash> mMeshes;
+        std::unordered_map<const osg::Geometry*, ClassifiedGeometry> mClassifiedGeometries;
         std::unordered_map<const osg::Array*, std::unique_ptr<GpuMesh>> mGuiMeshes;
         std::map<std::tuple<const osgParticle::ParticleSystem*, const osgUtil::RenderStage*, unsigned>, ParticleRecord>
             mParticleMeshes;
