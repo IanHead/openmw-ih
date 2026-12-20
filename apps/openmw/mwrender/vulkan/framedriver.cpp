@@ -2492,7 +2492,7 @@ namespace MWRender
             struct SecondaryResolved
             {
                 std::uint64_t mFrame = 0;
-                std::uint16_t mLayout = 0xffff;
+                std::uint32_t mLayout = 0xffffffffu;
                 std::array<std::uint8_t, 4> mLegacyUV{};
                 std::array<std::uint8_t, 4> mPbrUV{};
                 std::array<float, 6> mMaskUVTransform{};
@@ -2720,8 +2720,11 @@ namespace MWRender
             };
 
             const State::PbrInputs* pbr = anyPbr ? &pbrInputs(cached) : nullptr;
+            // Terrain layer PBR maps (normal/specular on their own units without
+            // a texture matrix) always follow the diffuse layer UVs and tiling.
+            const bool terrainLayer = draw.mTerrainLayer;
             std::array<int, 4> legacyChannel{ 3, 3, 3, 3 }, pbrChannel{ 3, 3, 3, 3 };
-            std::uint16_t layout = 0;
+            std::uint32_t layout = terrainLayer ? 1u << 16 : 0u;
             for (std::size_t i = 0; i < 4; ++i)
             {
                 if (draw.mLegacyMaps[i])
@@ -2729,13 +2732,14 @@ namespace MWRender
                     const int channel = channelForUnit(cached.mLegacyUnits[i]);
                     legacyChannel[i] = channel < 0 ? 3 : channel;
                 }
-                layout |= static_cast<std::uint16_t>(legacyChannel[i] & 3) << (2 * i);
+                layout |= static_cast<std::uint32_t>(legacyChannel[i] & 3) << (2 * i);
                 if (draw.mPbrMaps[i])
                 {
-                    const int channel = pbr && pbr->mUnits[i] ? channelForUnit(pbr->mUnits[i]) : 0;
+                    const int channel
+                        = !terrainLayer && pbr && pbr->mUnits[i] ? channelForUnit(pbr->mUnits[i]) : 0;
                     pbrChannel[i] = channel < 0 ? 3 : channel;
                 }
-                layout |= static_cast<std::uint16_t>(pbrChannel[i] & 3) << (2 * (4 + i));
+                layout |= static_cast<std::uint32_t>(pbrChannel[i] & 3) << (2 * (4 + i));
             }
 
             State::SecondaryResolved* slot = nullptr;
@@ -2790,7 +2794,7 @@ namespace MWRender
                 entry.mLegacyUV[i]
                     = assign(legacyChannel[i], static_cast<bool>(draw.mLegacyMaps[i]), cached.mLegacyTransforms[i]);
                 const std::array<float, 6> pbrTransform
-                    = pbr && pbr->mUnits[i] ? pbr->mTransforms[i] : transforms[0];
+                    = !terrainLayer && pbr && pbr->mUnits[i] ? pbr->mTransforms[i] : transforms[0];
                 entry.mPbrUV[i] = assign(pbrChannel[i], static_cast<bool>(draw.mPbrMaps[i]), pbrTransform);
             }
             entry.mMaskUVTransform = transforms[1];
