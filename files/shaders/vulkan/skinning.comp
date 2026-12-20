@@ -10,8 +10,8 @@
 layout(local_size_x = 64) in;
 
 // Render::Vertex: position (0..2), uv (3..4), packed color (5), alpha (6),
-// mask uv (7..8), normal (9..11): twelve 32-bit words.
-const uint VertexWords = 12u;
+// mask uv (7..8), uv2 (9..10), normal (11..13): fourteen 32-bit words.
+const uint VertexWords = 14u;
 
 // Bind vertices, then (vertexCount + 1) influence offsets, then influence
 // pairs (bone index, weight bits). Offsets are in 32-bit words.
@@ -51,7 +51,8 @@ void main()
     uint dst = p.outputOffset + vertex * VertexWords;
 
     vec3 position = uintBitsToFloat(uvec3(source[src], source[src + 1u], source[src + 2u]));
-    vec3 normal = uintBitsToFloat(uvec3(source[src + 9u], source[src + 10u], source[src + 11u]));
+    vec3 normal
+        = uintBitsToFloat(uvec3(source[src + 11u], source[src + 12u], source[src + 13u]));
 
     uint first = source[p.headerOffset + vertex];
     uint last = source[p.headerOffset + vertex + 1u];
@@ -88,9 +89,9 @@ void main()
     skinned[dst] = positionBits.x;
     skinned[dst + 1u] = positionBits.y;
     skinned[dst + 2u] = positionBits.z;
-    for (uint word = 3u; word < 9u; ++word)
+    for (uint word = 3u; word < 11u; ++word)
         skinned[dst + word] = source[src + word];
-    skinned[dst + 9u] = normalBits.x;
-    skinned[dst + 10u] = normalBits.y;
-    skinned[dst + 11u] = normalBits.z;
+    skinned[dst + 11u] = normalBits.x;
+    skinned[dst + 12u] = normalBits.y;
+    skinned[dst + 13u] = normalBits.z;
 }
