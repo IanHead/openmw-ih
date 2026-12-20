@@ -526,6 +526,9 @@ namespace Render
         bool mClassicFalloff = true;
         bool mShadowCasting = false;
         bool mShadowAlphaTest = false;
+        // Depth-only replay of alpha-blended/masked geometry for post-processing
+        // depth (the Vulkan equivalent of OpenGL's transparent depth postpass).
+        bool mEffectDepthReplay = false;
         float mDepthBiasConstant = 0;
         float mDepthBiasSlope = 0;
         std::shared_ptr<const ShadowSet> mShadows;
@@ -986,7 +989,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 37;
+    inline constexpr std::uint32_t BackendAbi = 38;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

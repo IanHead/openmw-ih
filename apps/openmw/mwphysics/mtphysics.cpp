@@ -273,7 +273,7 @@ namespace
                 if (mAdvanceSimulation)
                 {
                     if (frameData.mStepDelta != 0 && Settings::game().mSmoothStepping)
-                        actor->addStepSnap(frameData.mStepDelta, 64.f);
+                        actor->beginStepSmoothing();
                     MWWorld::Ptr standingOn;
                     if (frameData.mStandingOn != nullptr)
                     {

@@ -225,6 +225,7 @@ namespace MWRender::Vulkan
         std::map<const osg::Program*, ProgramRecord> mPrograms;
         std::map<std::pair<std::string, std::string>, std::shared_ptr<Program>> mCode;
         std::uint64_t mSerial = 0, mCompilations = 0;
+        bool mNeedsSceneDepth = false;
         struct Prepared
         {
             const Fx::DispatchNode* node = nullptr;
@@ -711,6 +712,7 @@ void main() {
             std::span<const Render::Draw> distortion)
         {
             ++mSerial;
+            mNeedsSceneDepth = false;
             for (auto& [key, named] : mNamed)
                 named.mPooled = nullptr;
             std::erase_if(mTransientTargets, [&](const auto& slot) { return mSerial - slot.mSeen > 256; });
@@ -867,6 +869,7 @@ void main() {
                         needsDistortion |= resource.mName == "omw_SamplerDistortion";
                         needsDepth |= resource.mName == "omw_SamplerDepth" || resource.mName == "omw_SamplerWorldDepth";
                     }
+            mNeedsSceneDepth = needsDepth;
             const auto sceneFormat = needsNormals
                 ? (floatBuffers ? Render::TargetFormat::SceneRGBA16F : Render::TargetFormat::SceneRGBA8)
                 : format;
@@ -1154,6 +1157,7 @@ void main(){ outputColor=vec4(textureLod(sceneDepth,uv,0.0).r,0,0,1); }
             {
                 mInitialized.clear();
                 mExposureQueued = false;
+                mNeedsSceneDepth = false;
                 return;
             }
             if (!presentDirectly)
@@ -1238,14 +1242,20 @@ void main(){ outputColor=vec4(textureLod(sceneDepth,uv,0.0).r,0,0,1); }
         {
             mImpl->mInitialized.clear();
             mImpl->mExposureQueued = false;
+            mImpl->mNeedsSceneDepth = false;
         }
         catch (const std::exception& error)
         {
             mImpl->mInitialized.clear();
             mImpl->mExposureQueued = false;
+            mImpl->mNeedsSceneDepth = false;
             if (mImpl->mWarnings.insert(error.what()).second)
                 Log(Debug::Warning) << "Vulkan OMWFX: " << error.what();
         }
+    }
+    bool Effects::needsSceneDepth() const
+    {
+        return mImpl->mNeedsSceneDepth;
     }
     std::uint64_t Effects::shaderCompilations() const
     {

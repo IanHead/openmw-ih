@@ -47,6 +47,8 @@
 #include <components/terrain/compositemaprenderer.hpp>
 #include <components/terrain/terraindrawable.hpp>
 
+#include <iterator>
+
 #include <MyGUI_VertexData.h>
 
 #include <osg/BlendFunc>
@@ -2395,6 +2397,12 @@ namespace MWRender
             std::uint64_t mInvisibleFrame = 0;
             std::uint64_t mFrame = 0;
             std::uint64_t mLocalRevision = 0, mParentRevision = 0, mPathRevision = 0;
+            // Shadow-caster fast path: 0 unknown, 1 solid (no alpha test,
+            // blend, clip plane), 2 full. Cached per state per frame.
+            std::uint64_t mShadowFrame = 0;
+            std::uint8_t mShadowClass = 0;
+            bool mShadowDoubleSided = false;
+            bool mShadowFlipWinding = false;
             struct PbrInputs
             {
                 std::array<const osg::Texture2D*, 4> mMaps{};
@@ -2454,6 +2462,50 @@ namespace MWRender
                 cached.mInvisibleFrame = mSerial;
             }
             return cached.mInvisible;
+        }
+
+        // Shadow views only need depth: a caster without blending, alpha test,
+        // alpha-test-shadows or a clip plane can skip draw-state material,
+        // texture and PBR resolution entirely (the backend selects its
+        // vertex-only ShadowSolid pipeline for it).
+        bool shadowCasterSolid(State& cached)
+        {
+            if (cached.mShadowFrame != mSerial)
+            {
+                cached.mShadowFrame = mSerial;
+                cached.mShadowClass = 2;
+                if (mSwitches.mSolidShadowCasters && !materialTextures(cached).mWater)
+                {
+                    const auto& resolved = cached.mState;
+                    const bool blend = (resolved.getMode(GL_BLEND) & osg::StateAttribute::ON) != 0;
+                    bool alphaFunc = false;
+                    if (const auto* alpha
+                        = dynamic_cast<const osg::AlphaFunc*>(resolved.getAttribute(osg::StateAttribute::ALPHAFUNC));
+                        alpha
+                        && ((resolved.getMode(GL_ALPHA_TEST) & osg::StateAttribute::ON)
+                            || dynamic_cast<const Shader::RemovedAlphaFunc*>(alpha)))
+                        alphaFunc = true;
+                    bool alphaTestShadows = false;
+                    if (const auto* uniform = RenderAssets::nativeUniform(resolved, NativeUniform::AlphaTestShadows))
+                        uniform->get(alphaTestShadows);
+                    const bool clip = (resolved.getMode(GL_CLIP_PLANE0) & osg::StateAttribute::ON) != 0;
+                    if (!blend && !alphaFunc && !alphaTestShadows && !clip)
+                    {
+                        cached.mShadowClass = 1;
+                        cached.mShadowDoubleSided = !(resolved.getMode(GL_CULL_FACE) & osg::StateAttribute::ON);
+                        bool flip = false;
+                        if (const auto* face
+                            = dynamic_cast<const osg::FrontFace*>(resolved.getAttribute(osg::StateAttribute::FRONTFACE)))
+                            flip = face->getMode() == osg::FrontFace::CLOCKWISE;
+                        if (const auto* cull
+                            = dynamic_cast<const osg::CullFace*>(resolved.getAttribute(osg::StateAttribute::CULLFACE));
+                            cull && cull->getMode() == osg::CullFace::FRONT)
+                            flip = !flip;
+                        cached.mShadowFlipWinding = flip;
+                    }
+                }
+            }
+            return cached.mShadowClass == 1;
         }
 
         const State::PbrInputs& pbrInputs(State& cached)
@@ -3086,6 +3138,11 @@ namespace MWRender
             bool mTerrainBlend = false;
             // mGeometry is a SceneUtil::RigGeometry::RenderGeometry.
             bool mRig = false;
+            // Solid shadow caster (see shadowCasterSolid): depth-only fast path.
+            bool mShadowSolid = false;
+            // Leaf of the transparent (depth-sorted) bin, eligible for the
+            // post-processing depth replay.
+            bool mDepthSorted = false;
             // Diagnostics (category timings): a static surface.
             bool mStatic = false;
         };
@@ -3151,6 +3208,7 @@ namespace MWRender
             auto* preparedMesh = request.mMesh;
             const bool sky = request.mSky;
             const auto& resolved = cached.mState;
+            const bool shadowSolid = mShadowCasting && request.mShadowSolid && mSwitches.mSolidShadowCasters;
             try
             {
                 if (!mShadowCasting && terrain && terrain->getCompositeMap())
@@ -3159,7 +3217,7 @@ namespace MWRender
                     if (record == mComposites.end() || (!record->second.mReady && record->second.mQueued != mSerial))
                         return LeafResult::Pending;
                 }
-                if (cached.mDrawFrame != mSerial || cached.mStreamedDraw != mStreamMaterialTextures)
+                if (!shadowSolid && (cached.mDrawFrame != mSerial || cached.mStreamedDraw != mStreamMaterialTextures))
                 {
                     cached.mDraw = {};
                     prepareDraw(cached);
@@ -3182,7 +3240,11 @@ namespace MWRender
                             mDraws.pop_back();
                     }
                 };
-                auto& draw = draws.emplace_back(cached.mDraw);
+                if (shadowSolid)
+                    draws.emplace_back(); // Minimal depth-only caster draw.
+                else
+                    draws.emplace_back(cached.mDraw);
+                auto& draw = draws.back();
                 Emit emit{ draws };
                 draw.mTerrainLayer = terrain != nullptr;
                 if (mCategoryTimings)
@@ -3191,7 +3253,8 @@ namespace MWRender
                         : request.mRig       ? Render::DrawCategory::Actor
                         : request.mStatic    ? Render::DrawCategory::Static
                                              : Render::DrawCategory::Object;
-                const unsigned uvUnit = cached.mUVUnit;
+                const unsigned uvUnit
+                    = shadowSolid ? materialTextures(cached).mDiffuse.value_or(0) : cached.mUVUnit;
                 const bool water = draw.mWater;
                 if (mClipPlane && (resolved.getMode(GL_CLIP_PLANE0) & osg::StateAttribute::ON))
                 {
@@ -3229,6 +3292,35 @@ namespace MWRender
                     draw.mMesh = mesh(*geometry, uvUnit);
                 if (!draw.mMesh)
                     return LeafResult::Pending;
+                if (shadowSolid)
+                {
+                    // Only the clip matrix is read by the vertex-only shadow
+                    // pipeline; skip material preparation, inverse/normal
+                    // matrices and texture planning for solid casters.
+                    const ProjectionKey projectionKey{ leaf._projection.get(),
+                        resolved.getUniform(NativeUniform::ProjectionMatrix), true, false };
+                    const auto& shadowProjection = projection(leaf, resolved, projectionKey);
+                    draw.mClipFromModel = matrix(*leaf._modelview * shadowProjection.mJittered);
+                    draw.mViewFromModel = matrix(*leaf._modelview);
+                    draw.mDoubleSided = cached.mShadowDoubleSided;
+                    draw.mFlipWinding = cached.mShadowFlipWinding;
+                    draw.mShadowCasting = true;
+                    draw.mDepthBiasConstant = Settings::shadows().mPolygonOffsetUnits;
+                    draw.mDepthBiasSlope = Settings::shadows().mPolygonOffsetFactor;
+                    draw.mLighting = false;
+                    draw.mLights.reset();
+                    draw.mShadows.reset();
+                    draw.mSky = draw.mWater = draw.mDistortion = false;
+                    draw.mDepthTest = draw.mDepthWrite = true;
+                    draw.mDepthCompare = Render::AlphaCompare::LessEqual;
+                    draw.mAlphaCompare = Render::AlphaCompare::Always;
+                    draw.mAlphaCutoff = 0;
+                    draw.mBlend = Render::BlendMode::Opaque;
+                    draw.mFogEnd = 0;
+                    draw.mShadowAlphaTest = false;
+                    emit.mKeep = true;
+                    return LeafResult::Emitted;
+                }
                 // OSG uses row vectors. Transposing its product is exactly the
                 // column-major matrix consumed by the native vertex pipeline.
                 const auto& transforms = transform(leaf, resolved);
@@ -3408,6 +3500,44 @@ namespace MWRender
                     draw.mFogEnd = 0;
                     draw.mShadowAlphaTest = alphaTest;
                 }
+                if (mDepthReplay && request.mDepthSorted && !mShadowCasting && !request.mDistortion && !sky && !water
+                    && !particleSystem && !draw.mInstances && draw.mDiffuse[3] >= 0.5f
+                    && leaf.getDrawable()->getNodeMask() != Mask_ParticleSystem
+                    && (draw.mBlend != Render::BlendMode::Opaque
+                        || draw.mAlphaCompare != Render::AlphaCompare::Always || !draw.mDepthWrite))
+                {
+                    // OpenGL's transparent depth postpass: replay alpha-clipped
+                    // transparent geometry into the scene depth read by post
+                    // effects, without touching colour or ordering. The shadow
+                    // material's fragment stage already clips at 0.5 and writes
+                    // no colour; it reads the draw's diffuse map and alpha.
+                    Render::Draw replay = draw;
+                    replay.mEffectDepthReplay = true;
+                    replay.mShadowCasting = true;
+                    replay.mShadowAlphaTest = true;
+                    replay.mAlphaCompare = Render::AlphaCompare::Always;
+                    replay.mAlphaCutoff = 0;
+                    replay.mBlend = Render::BlendMode::Opaque;
+                    replay.mDepthTest = true;
+                    replay.mDepthWrite = true;
+                    replay.mDepthCompare = Render::AlphaCompare::LessEqual;
+                    replay.mDepthBiasConstant = 0;
+                    replay.mDepthBiasSlope = 0;
+                    replay.mClearDepthBefore = false;
+                    replay.mTerrainBlend = false;
+                    replay.mTerrainLayer = false;
+                    replay.mPbr = false;
+                    replay.mPbrBake = Render::Draw::PbrBake::None;
+                    replay.mLighting = false;
+                    replay.mLights.reset();
+                    replay.mShadows.reset();
+                    replay.mSky = replay.mWater = replay.mDistortion = false;
+                    replay.mInstances = {};
+                    replay.mGroundcover.reset();
+                    replay.mMaskTexture = {};
+                    replay.mFogEnd = 0;
+                    mDepthReplay->push_back(std::move(replay));
+                }
                 emit.mKeep = true;
                 return LeafResult::Emitted;
             }
@@ -3441,31 +3571,36 @@ namespace MWRender
             }
         };
 
-        void queueLeaf(const osgUtil::RenderLeaf& leaf, DrawPlan& plan, bool sky)
+        void queueLeaf(const osgUtil::RenderLeaf& leaf, DrawPlan& plan, bool sky, State* resolvedState = nullptr,
+            bool depthSorted = false)
         {
             const auto* geometry = leaf.getDrawable()->asGeometry();
             const auto* particle = geometry ? nullptr : dynamic_cast<const osgParticle::ParticleSystem*>(leaf.getDrawable());
             if ((!geometry || !geometry->getVertexArray()) && !particle)
                 return;
-            auto& cached = [&]() -> State& {
+            State& cached = resolvedState ? *resolvedState : [&]() -> State& {
                 PrepareTimer timer{ mPrepare.mStateResolve };
                 return state(leaf._parent);
             }();
             const auto& resolved = cached.mState;
             if (!mShadowCasting && invisible(cached))
                 return; // GL occlusion-query proxies have no visible output.
-            auto& imagesPlanned = cached.mImagesPlannedFrame[mStreamMaterialTextures];
-            if (imagesPlanned != mSerial)
+            const bool shadowSolid = mShadowCasting && !particle && !sky && shadowCasterSolid(cached);
+            if (!shadowSolid)
             {
-                try
+                auto& imagesPlanned = cached.mImagesPlannedFrame[mStreamMaterialTextures];
+                if (imagesPlanned != mSerial)
                 {
-                    planMaterialImages(resolved, sky, &materialTextures(cached), mStreamMaterialTextures);
+                    try
+                    {
+                        planMaterialImages(resolved, sky, &materialTextures(cached), mStreamMaterialTextures);
+                    }
+                    catch (const std::invalid_argument&)
+                    {
+                        // Preserve the owner-thread draw diagnostic.
+                    }
+                    imagesPlanned = mSerial;
                 }
-                catch (const std::invalid_argument&)
-                {
-                    // Preserve the owner-thread draw diagnostic.
-                }
-                imagesPlanned = mSerial;
             }
             GpuMesh* mesh = nullptr;
             const auto* terrain = exactCast<Terrain::TerrainDrawable>(geometry);
@@ -3535,13 +3670,15 @@ namespace MWRender
             Render::reserveFor(plan.mLeaves, plan.mLeaves.size() + 1);
             plan.mLeaves.push_back({ &leaf, geometry, terrain, particle, &cached, mesh, sky, mProjectionOutput != nullptr });
             plan.mLeaves.back().mRig = rig != nullptr;
+            plan.mLeaves.back().mShadowSolid = shadowSolid;
+            plan.mLeaves.back().mDepthSorted = depthSorted;
             plan.mLeaves.back().mTerrainBlend = mTerrainBlendCapture && geometry && !terrain && !particle && !sky
                 && isStaticSurface(mesh, *geometry);
             plan.mLeaves.back().mStatic = mCategoryTimings && !mShadowCasting && geometry && !terrain && !particle
                 && !sky && isStaticSurface(mesh, *geometry);
         }
 
-        void bin(osgUtil::RenderBin& bin, DrawPlan& plan, bool parentSky = false)
+        void bin(osgUtil::RenderBin& bin, DrawPlan& plan, bool parentSky = false, bool parentDepthSorted = false)
         {
             if (bin.getBinNum() == RenderBin_Distortion && mDistortionOutput)
             {
@@ -3550,7 +3687,7 @@ namespace MWRender
                 auto* projection = mProjectionOutput;
                 mProjectionOutput = nullptr;
                 const auto begin = output->mLeaves.size();
-                this->bin(bin, *output, parentSky);
+                this->bin(bin, *output, parentSky, parentDepthSorted);
                 for (std::size_t i = begin; i < output->mLeaves.size(); ++i)
                     output->mLeaves[i].mDistortion = true;
                 mDistortionOutput = output;
@@ -3561,16 +3698,34 @@ namespace MWRender
             if (bin.getBinNum() == RenderBin_FirstPerson)
                 mProjectionOutput = nullptr;
             const bool sky = parentSky || bin.getBinNum() == RenderBin_Sky;
+            const bool depthSorted = parentDepthSorted || bin.getBinNum() == RenderBin_DepthSorted;
             const auto first = plan.mLeaves.size();
             auto next = bin.getRenderBinList().begin();
             for (; next != bin.getRenderBinList().end() && next->first < 0; ++next)
-                this->bin(*next->second, plan, sky);
+                this->bin(*next->second, plan, sky, depthSorted);
             const auto own = plan.mLeaves.size();
             for (const auto& entry : bin.getRenderLeafList())
-                queueLeaf(*entry, plan, sky);
+                queueLeaf(*entry, plan, sky, nullptr, depthSorted);
             for (const auto& graph : bin.getStateGraphList())
+            {
+                if (!graph)
+                    continue;
+                // Leaves in one state graph share a resolved state.
+                const osgUtil::StateGraph* stateGraph = nullptr;
+                State* graphState = nullptr;
                 for (const auto& entry : graph->_leaves)
-                    queueLeaf(*entry, plan, sky);
+                {
+                    if (!entry)
+                        continue;
+                    if (stateGraph != entry->_parent)
+                    {
+                        PrepareTimer timer{ mPrepare.mStateResolve };
+                        graphState = &state(entry->_parent);
+                        stateGraph = entry->_parent;
+                    }
+                    queueLeaf(*entry, plan, sky, graphState, depthSorted);
+                }
+            }
             if (mTerrainBlendCapture && !sky && bin.getBinNum() == RenderBin_Default && plan.mLeaves.size() != own)
             {
                 // Terrain blending samples complete terrain: draw the base
@@ -3588,12 +3743,12 @@ namespace MWRender
                 std::vector<LeafRequest> deferred(split, plan.mLeaves.end());
                 plan.mLeaves.erase(split, plan.mLeaves.end());
                 for (; next != bin.getRenderBinList().end() && next->first < RenderBin_OpaqueResolve; ++next)
-                    this->bin(*next->second, plan, sky);
+                    this->bin(*next->second, plan, sky, depthSorted);
                 Render::reserveFor(plan.mLeaves, plan.mLeaves.size() + deferred.size());
                 plan.mLeaves.insert(plan.mLeaves.end(), deferred.begin(), deferred.end());
             }
             for (; next != bin.getRenderBinList().end(); ++next)
-                this->bin(*next->second, plan, sky);
+                this->bin(*next->second, plan, sky, depthSorted);
             if (!mShadowCasting && bin.getBinNum() == RenderBin_FirstPerson && plan.mLeaves.size() != first)
             {
                 plan.mRanges.clearDepth(first, plan.mLeaves.size());
@@ -3605,6 +3760,8 @@ namespace MWRender
         {
             std::vector<Render::Draw> mDraws;
             std::vector<Render::Draw> mDistortion;
+            // Depth-only replay draws for post-processing depth (window view).
+            std::vector<Render::Draw> mDepthReplay;
             DrawPlan mScenePlan, mDistortionPlan;
             const osgUtil::RenderStage* mStage = nullptr;
             std::optional<std::array<float, 4>> mClip;
@@ -3666,6 +3823,8 @@ namespace MWRender
             mTransformKeys.clear();
             for (const auto& request : plan.mLeaves)
             {
+                if (request.mShadowSolid)
+                    continue; // Solid shadow casters compute only their clip matrix.
                 const auto& leaf = *request.mLeaf;
                 if (!leaf._modelview || !leaf._projection)
                     continue;
@@ -3700,6 +3859,7 @@ namespace MWRender
             precomputeTransforms(plan);
             Render::reserveFor(draws, plan.mLeaves.size());
             plan.mRanges.begin(plan.mLeaves.size(), draws.size());
+            mDepthReplay = view.mWindow && !mShadowCasting ? &view.mDepthReplay : nullptr;
             for (std::size_t i = 0; i < plan.mLeaves.size(); ++i)
             {
                 const auto& request = plan.mLeaves[i];
@@ -3718,6 +3878,7 @@ namespace MWRender
                     }
                 plan.mRanges.emitted(i, draws.size());
             }
+            mDepthReplay = nullptr;
             plan.mRanges.apply([&](std::size_t draw) { draws[draw].mClearDepthBefore = true; });
         }
 
@@ -3925,6 +4086,7 @@ namespace MWRender
                 view.mScenePlan.clear();
                 view.mDistortionPlan.clear();
                 view.mDistortion.clear();
+                view.mDepthReplay.clear();
                 view.mProjection.reset();
                 // Its leaves are queued by planView.
             }
@@ -4017,10 +4179,6 @@ namespace MWRender
             // A caster produced no draw yet (e.g. mesh still streaming): never
             // cache that row, or it would freeze without the missing shadow.
             bool mIncomplete = false;
-            // Refresh budgeting: when each face was last drawn, and for which
-            // light (a slot reassigned to another light holds a foreign tile).
-            std::array<std::uint64_t, 6> mLastRendered{};
-            std::array<const SceneUtil::LightSource*, 6> mTileSource{};
             // Cull skipping: the light's state at its last caster cull, whether
             // that cull saw deforming casters, and whether every face matched.
             osg::Vec3d mCulledWorld;
@@ -4045,6 +4203,28 @@ namespace MWRender
             double mRadius = 0;
             bool mBound = false;
             bool mDuplicate = false;
+        };
+
+        // Static exterior point-shadow casters are reused across gathers: the
+        // same drawable and world transform keeps its cached bounds and is
+        // identified without hashing/sorting every view's leaves. Entries hold
+        // a reference only until the next gather prunes what was not seen, so
+        // a paged-out drawable is released promptly and its address is never
+        // reused while cached.
+        struct StaticPointCaster
+        {
+            osg::ref_ptr<const osg::Drawable> mDrawable;
+            osg::Matrixd mWorld;
+            osg::Vec3d mCenter;
+            double mRadius = 0;
+            bool mBound = false;
+            std::uint64_t mGather = 0;
+        };
+        struct DynamicPointCaster
+        {
+            osg::Matrixd mWorld;
+            const osgUtil::RenderLeaf* mLeaf = nullptr;
+            std::uint64_t mGather = 0;
         };
 
         static std::uint64_t mixSignature(std::uint64_t hash, std::uint64_t value)
@@ -4073,70 +4253,6 @@ namespace MWRender
             return true;
         }
 
-        // Walk one already-culled stage's bins collecting caster candidates.
-        void collectPointCasterLeaves(const osgUtil::RenderBin& bin, const osg::Matrixd& inverseView,
-            unsigned allowed, const osg::Node* root, std::vector<PointCasterCandidate>& out) const
-        {
-            const int number = bin.getBinNum();
-            // Sky and first-person bins hold nothing the point caster mask
-            // admits; skipping them avoids walking their leaves.
-            if (number == RenderBin_Sky || number == RenderBin_FirstPerson || number == RenderBin_OcclusionQuery
-                || number == RenderBin_SunGlare)
-                return;
-            const auto add = [&](const osgUtil::RenderLeaf& leaf) {
-                const auto* drawable = leaf._drawable.get();
-                if (!drawable || !leaf._modelview || !leaf._projection)
-                    return;
-                const auto* geometry = drawable->asGeometry();
-                if (!geometry || !geometry->getVertexArray())
-                    return;
-                if (!pointCandidateAllowed(*drawable, allowed, root))
-                    return;
-                PointCasterCandidate candidate;
-                candidate.mLeaf = &leaf;
-                candidate.mDrawable = drawable;
-                // Source leaf modelview is model * sourceView; strip the view
-                // to recover the model transform used relative to the light.
-                candidate.mWorld = *leaf._modelview * inverseView;
-                const bool rig = exactCast<SceneUtil::RigGeometry::RenderGeometry>(geometry) != nullptr;
-                const auto& bound = culledBound(*geometry, rig);
-                if (bound.valid())
-                {
-                    const auto& m = candidate.mWorld;
-                    const double scale
-                        = std::sqrt(m(0, 0) * m(0, 0) + m(0, 1) * m(0, 1) + m(0, 2) * m(0, 2));
-                    candidate.mCenter = osg::Vec3d(bound.center()) * m;
-                    candidate.mRadius = bound.radius() * scale;
-                    candidate.mBound = true;
-                }
-                out.push_back(candidate);
-            };
-            for (const auto* entry : bin.getRenderLeafList())
-                if (entry)
-                    add(*entry);
-            for (const auto& graph : bin.getStateGraphList())
-                if (graph)
-                    for (const auto& entry : graph->_leaves)
-                        if (entry)
-                            add(*entry);
-            for (const auto& [order, child] : bin.getRenderBinList())
-                if (child)
-                    collectPointCasterLeaves(*child, inverseView, allowed, root, out);
-        }
-
-        static std::uint64_t pointCandidateHash(const osg::Drawable* drawable, const osg::Matrixd& m)
-        {
-            std::uint64_t hash = mixSignature(0, reinterpret_cast<std::uintptr_t>(drawable));
-            for (int i = 0; i < 16; ++i)
-            {
-                const float value = static_cast<float>(m.ptr()[i]);
-                std::uint32_t bits;
-                std::memcpy(&bits, &value, sizeof(bits));
-                hash = mixSignature(hash, bits);
-            }
-            return hash;
-        }
-
         static bool samePointCandidateTransform(const osg::Matrixd& a, const osg::Matrixd& b)
         {
             for (int i = 0; i < 16; ++i)
@@ -4148,11 +4264,129 @@ namespace MWRender
             return true;
         }
 
+        // Add one source leaf as a point-shadow caster. Statics keep their
+        // bounds in mStaticPointCasters across gathers while their world
+        // transform matches; dynamic casters (rigs, morphs) recompute bounds
+        // every gather from the frame's cull bound and pose.
+        void addPointCasterLeaf(const osgUtil::RenderLeaf& leaf, const osg::Matrixd& inverseView,
+            unsigned allowed, const osg::Node* root)
+        {
+            const auto* drawable = leaf._drawable.get();
+            if (!drawable || !leaf._modelview || !leaf._projection)
+                return;
+            const auto* geometry = drawable->asGeometry();
+            if (!geometry || !geometry->getVertexArray())
+                return;
+            if (!pointCandidateAllowed(*drawable, allowed, root))
+                return;
+            // Source leaf modelview is model * sourceView; strip the view to
+            // recover the model transform used relative to the light.
+            const osg::Matrixd world = *leaf._modelview * inverseView;
+            const bool rig = exactCast<SceneUtil::RigGeometry::RenderGeometry>(geometry) != nullptr;
+            const bool dynamic = rig || drawable->getDataVariance() == osg::Object::DYNAMIC;
+            const auto computeBound = [&](osg::Vec3d& center, double& radius) {
+                center = {};
+                radius = 0;
+                const auto& source = culledBound(*geometry, rig);
+                if (!source.valid())
+                    return false;
+                const double scale = std::sqrt(
+                    world(0, 0) * world(0, 0) + world(0, 1) * world(0, 1) + world(0, 2) * world(0, 2));
+                center = osg::Vec3d(source.center()) * world;
+                radius = source.radius() * scale;
+                return true;
+            };
+            PointCasterCandidate candidate;
+            candidate.mLeaf = &leaf;
+            candidate.mDrawable = drawable;
+            candidate.mWorld = world;
+            if (dynamic)
+            {
+                auto& entries = mDynamicPointCasters[drawable];
+                for (auto& entry : entries)
+                {
+                    if (!samePointCandidateTransform(entry.mWorld, world))
+                        continue;
+                    if (entry.mGather == mPointGatherSerial)
+                        return; // Same drawable already collected this gather.
+                    entry.mGather = mPointGatherSerial;
+                    entry.mLeaf = &leaf;
+                    candidate.mBound = computeBound(candidate.mCenter, candidate.mRadius);
+                    mPointCasterCandidates.push_back(candidate);
+                    return;
+                }
+                DynamicPointCaster entry;
+                entry.mWorld = world;
+                entry.mLeaf = &leaf;
+                entry.mGather = mPointGatherSerial;
+                entries.push_back(std::move(entry));
+                candidate.mBound = computeBound(candidate.mCenter, candidate.mRadius);
+                mPointCasterCandidates.push_back(candidate);
+                return;
+            }
+            auto& entries = mStaticPointCasters[drawable];
+            StaticPointCaster* matched = nullptr;
+            for (auto& entry : entries)
+                if (entry.mDrawable.get() == drawable && samePointCandidateTransform(entry.mWorld, world))
+                {
+                    matched = &entry;
+                    break;
+                }
+            if (matched)
+            {
+                if (matched->mGather == mPointGatherSerial)
+                    return; // Duplicate across views: already queued.
+                matched->mGather = mPointGatherSerial;
+                candidate.mCenter = matched->mCenter;
+                candidate.mRadius = matched->mRadius;
+                candidate.mBound = matched->mBound;
+                mPointCasterCandidates.push_back(candidate);
+                return;
+            }
+            StaticPointCaster entry;
+            entry.mDrawable = drawable;
+            entry.mWorld = world;
+            entry.mBound = computeBound(entry.mCenter, entry.mRadius);
+            entry.mGather = mPointGatherSerial;
+            entries.push_back(entry);
+            candidate.mCenter = entry.mCenter;
+            candidate.mRadius = entry.mRadius;
+            candidate.mBound = entry.mBound;
+            mPointCasterCandidates.push_back(candidate);
+        }
+
+        // Walk one already-culled stage's bins collecting caster candidates.
+        void collectPointCasterLeaves(const osgUtil::RenderBin& bin, const osg::Matrixd& inverseView,
+            unsigned allowed, const osg::Node* root)
+        {
+            const int number = bin.getBinNum();
+            // Sky and first-person bins hold nothing the point caster mask
+            // admits; skipping them avoids walking their leaves.
+            if (number == RenderBin_Sky || number == RenderBin_FirstPerson || number == RenderBin_OcclusionQuery
+                || number == RenderBin_SunGlare)
+                return;
+            const auto add = [&](const osgUtil::RenderLeaf& leaf) { addPointCasterLeaf(leaf, inverseView, allowed, root); };
+            for (const auto* entry : bin.getRenderLeafList())
+                if (entry)
+                    add(*entry);
+            for (const auto& graph : bin.getStateGraphList())
+                if (graph)
+                    for (const auto& entry : graph->_leaves)
+                        if (entry)
+                            add(*entry);
+            for (const auto& [order, child] : bin.getRenderBinList())
+                if (child)
+                    collectPointCasterLeaves(*child, inverseView, allowed, root);
+        }
+
         // Exterior point shadows: the main scene cull and the sun cascade
         // culls have already collected the casters near the view. Gather them
-        // instead of traversing the scene graph once per light.
+        // instead of traversing the scene graph once per light. Static
+        // candidates reuse their cached identity and bounds across frames;
+        // dynamic ones are refreshed from this frame's leaves.
         void gatherPointCasters()
         {
+            ++mPointGatherSerial;
             mPointCasterCandidates.clear();
             auto* root = lightManager();
             if (!root)
@@ -4172,49 +4406,30 @@ namespace MWRender
                 osg::Matrixd inverse;
                 if (!inverse.invert(*viewMatrix))
                     continue;
-                collectPointCasterLeaves(*view.mStage, inverse, allowed, root, mPointCasterCandidates);
+                collectPointCasterLeaves(*view.mStage, inverse, allowed, root);
             }
-            const std::size_t count = mPointCasterCandidates.size();
-            if (count < 2)
-                return;
-            mPointCasterHashOrder.clear();
-            mPointCasterHashOrder.reserve(count);
-            for (std::size_t i = 0; i < count; ++i)
-            {
-                const auto& candidate = mPointCasterCandidates[i];
-                mPointCasterHashOrder.emplace_back(pointCandidateHash(candidate.mDrawable, candidate.mWorld), i);
-            }
-            std::sort(mPointCasterHashOrder.begin(), mPointCasterHashOrder.end(),
-                [](const auto& left, const auto& right) {
-                    return left.first != right.first ? left.first < right.first : left.second < right.second;
-                });
-            for (std::size_t begin = 0; begin < count;)
-            {
-                std::size_t end = begin + 1;
-                while (end < count && mPointCasterHashOrder[end].first == mPointCasterHashOrder[begin].first)
-                    ++end;
-                for (std::size_t k = begin; k < end; ++k)
+            // Drop cached records not seen this gather: a paged-out or
+            // off-view caster must not linger (nor keep its drawable alive).
+            const auto prune = [&](auto& cache) {
+                for (auto it = cache.begin(); it != cache.end();)
                 {
-                    auto& candidate = mPointCasterCandidates[mPointCasterHashOrder[k].second];
-                    for (std::size_t previous = begin; previous < k; ++previous)
-                    {
-                        const auto& other = mPointCasterCandidates[mPointCasterHashOrder[previous].second];
-                        if (other.mDuplicate || other.mDrawable != candidate.mDrawable)
-                            continue;
-                        if (samePointCandidateTransform(other.mWorld, candidate.mWorld))
-                        {
-                            candidate.mDuplicate = true;
-                            break;
-                        }
-                    }
+                    auto& entries = it->second;
+                    std::erase_if(entries, [&](const auto& entry) { return entry.mGather != mPointGatherSerial; });
+                    if (entries.empty())
+                        it = cache.erase(it);
+                    else
+                        ++it;
                 }
-                begin = end;
-            }
-            std::size_t kept = 0;
-            for (std::size_t i = 0; i < count; ++i)
-                if (!mPointCasterCandidates[i].mDuplicate)
-                    mPointCasterCandidates[kept++] = mPointCasterCandidates[i];
-            mPointCasterCandidates.resize(kept);
+            };
+            prune(mStaticPointCasters);
+            prune(mDynamicPointCasters);
+        }
+
+        void clearPointCasterCaches()
+        {
+            mPointCasterCandidates.clear();
+            mStaticPointCasters.clear();
+            mDynamicPointCasters.clear();
         }
 
         // Plan one light's casters from the gathered source leaves: filter to
@@ -4346,6 +4561,12 @@ namespace MWRender
                 {
                     slot.mSource = nullptr;
                     slot.mStrength = 0;
+                    slot.mRenderedSignature = {};
+                    slot.mFaceReuse = {};
+                    slot.mReuse = false;
+                    slot.mIncomplete = false;
+                    slot.mClean = false;
+                    slot.mCulledGeneration = 0;
                 }
                 return;
             }
@@ -4366,6 +4587,11 @@ namespace MWRender
                 mPointSlots[i].mSource = nullptr;
                 mPointSlots[i].mStrength = 0;
                 mPointSlots[i].mRenderedSignature = {};
+                mPointSlots[i].mFaceReuse = {};
+                mPointSlots[i].mReuse = false;
+                mPointSlots[i].mIncomplete = false;
+                mPointSlots[i].mClean = false;
+                mPointSlots[i].mCulledGeneration = 0;
             }
             const double multiplier = manager->getPointLightRadiusMultiplier();
             const double reach = Settings::shaders().mMaximumLightDistance > 0
@@ -4417,13 +4643,27 @@ namespace MWRender
                 {
                     slot.mSource = nullptr; // Removed or out of range: never dereference it again.
                     slot.mStrength = 0;
+                    slot.mRenderedSignature = {};
+                    slot.mFaceReuse = {};
+                    slot.mReuse = false;
+                    slot.mIncomplete = false;
+                    slot.mClean = false;
+                    slot.mCulledGeneration = 0;
                     continue;
                 }
                 slot.mWorld = found->mPosition;
                 slot.mRadius = found->mRadius;
                 slot.mStrength = std::clamp(slot.mStrength + (desired(slot.mSource) ? step : -step), 0.f, 1.f);
                 if (slot.mStrength <= 0 && !desired(slot.mSource))
+                {
                     slot.mSource = nullptr;
+                    slot.mRenderedSignature = {};
+                    slot.mFaceReuse = {};
+                    slot.mReuse = false;
+                    slot.mIncomplete = false;
+                    slot.mClean = false;
+                    slot.mCulledGeneration = 0;
+                }
             }
             for (std::size_t i = 0; i < wanted; ++i)
             {
@@ -4441,6 +4681,13 @@ namespace MWRender
                 free->mWorld = candidate.mPosition;
                 free->mRadius = candidate.mRadius;
                 free->mStrength = elapsed > 0 ? 0.f : 1.f;
+                // A reassigned row must render every face for the new light
+                // before any tile can be reused.
+                free->mRenderedSignature = {};
+                free->mFaceReuse = {};
+                free->mReuse = false;
+                free->mIncomplete = false;
+                free->mCulledGeneration = 0;
             }
             for (unsigned i = 0; i < mPointSlots.size(); ++i)
                 if (mPointSlots[i].mSource)
@@ -4531,7 +4778,6 @@ namespace MWRender
                 slot.mRenderedSignature = {};
                 slot.mFaceReuse = {};
                 slot.mReuse = false;
-                slot.mTileSource = {};
                 slot.mClean = false;
             }
         }
@@ -4572,13 +4818,15 @@ namespace MWRender
         void cullPointShadows(const osg::Vec3d& eye, bool exterior)
         {
             selectPointLights(eye, exterior);
+            const bool fromViews = exterior && mSwitches.mPointCastersFromViews;
+            if (!mPointShadowCount || !fromViews)
+                clearPointCasterCaches();
             const auto faceSize = pointFaceSize();
             // Settle the atlas before planning: a new atlas invalidates every
             // tile, which cull skipping below must know about.
             if (mPointShadowCount)
                 ensurePointAtlas(faceSize);
             mPointShadowCaching = Settings::shadows().mPointLightShadowCaching;
-            const bool fromViews = exterior && mSwitches.mPointCastersFromViews;
             for (unsigned i = 0; i < mPointShadowCount; ++i)
             {
                 auto& slot = mPointSlots[i];
@@ -4670,43 +4918,6 @@ namespace MWRender
                     slot.mReuse = slot.mReuse && slot.mFaceReuse[face];
                 }
                 slot.mClean = slot.mReuse;
-            }
-            if (mPointShadowCaching)
-                budgetPointShadowRefreshes();
-        }
-
-        // Faces that need a redraw only because something changed (nearby open
-        // flames move every frame, animated actors deform) still hold a valid,
-        // slightly older shadow. Redraw at most a budget of those per frame,
-        // oldest first, so every light refreshes in a round robin within a few
-        // frames instead of re-rendering up to 96 cube faces every frame.
-        // Faces holding nothing valid for their light are always drawn.
-        void budgetPointShadowRefreshes()
-        {
-            constexpr std::size_t RefreshBudget = 18; // Faces; three lights' worth.
-            mPointRefreshes.clear();
-            for (unsigned i = 0; i < mPointShadowCount; ++i)
-            {
-                const auto& slot = mPointSlots[i];
-                if (!slot.mSource)
-                    continue;
-                for (unsigned face = 0; face < 6; ++face)
-                    if (!slot.mFaceReuse[face] && slot.mTileSource[face] == slot.mSource
-                        && slot.mLastRendered[face] != 0)
-                        mPointRefreshes.push_back({ slot.mLastRendered[face], i * 6 + face });
-            }
-            if (mPointRefreshes.size() <= RefreshBudget)
-                return;
-            std::nth_element(mPointRefreshes.begin(), mPointRefreshes.begin() + RefreshBudget, mPointRefreshes.end());
-            for (auto it = mPointRefreshes.begin() + RefreshBudget; it != mPointRefreshes.end(); ++it)
-            {
-                auto& slot = mPointSlots[it->second / 6];
-                slot.mFaceReuse[it->second % 6] = true; // Deferred: keeps its previous tile.
-            }
-            for (unsigned i = 0; i < mPointShadowCount; ++i)
-            {
-                auto& slot = mPointSlots[i];
-                slot.mReuse = std::all_of(slot.mFaceReuse.begin(), slot.mFaceReuse.end(), [](bool reuse) { return reuse; });
             }
         }
 
@@ -4892,8 +5103,6 @@ namespace MWRender
                         { face * mPointAtlasFace, i * mPointAtlasFace, mPointAtlasFace, mPointAtlasFace } });
                     mPasses.back().mLabel = "Point light shadows";
                     slot.mRenderedSignature[face] = slot.mIncomplete ? 0 : slot.mSignature[face];
-                    slot.mLastRendered[face] = mSerial;
-                    slot.mTileSource[face] = slot.mSource;
                     ++mPointShadowRowsRendered;
                 }
             }
@@ -5264,6 +5473,8 @@ namespace MWRender
         void prepareFrame()
         {
             mPrepare = {};
+            std::size_t windowViewIndex = mViewCount;
+            std::size_t windowPassIndex = mPasses.size();
             {
                 PrepareTimer timer{ mPrepare.mScene };
                 {
@@ -5292,6 +5503,11 @@ namespace MWRender
                 for (std::size_t i = 0; i < mViewCount; ++i)
                 {
                     const auto& view = mViews[i];
+                    if (view.mWindow)
+                    {
+                        windowViewIndex = i;
+                        windowPassIndex = mPasses.size();
+                    }
                     mPasses.push_back({ view.mDraws, view.mTarget, view.mColor, view.mClear, view.mViewport });
                     mPasses.back().mReversedDepth = view.mReversedDepth;
                     mPasses.back().mEnvironment = view.mEnvironment;
@@ -5362,6 +5578,28 @@ namespace MWRender
                     }
                 mEffects->append(mPasses, *mEffectCanvas, mEffectState, projection, mFrame.mView, distortion);
                 mPrepare.mShaderCompilations = mEffects->shaderCompilations();
+                if (mEffects->needsSceneDepth() && Settings::postProcessing().mTransparentPostpass
+                    && windowViewIndex < mViewCount && windowPassIndex < mPasses.size()
+                    && !mViews[windowViewIndex].mDepthReplay.empty())
+                {
+                    auto& view = mViews[windowViewIndex];
+                    auto& draws = view.mDraws;
+                    // The post-processing depth covers the world before the
+                    // first-person depth clear (OpenGL replays the transparent
+                    // bin likewise before that bin).
+                    std::size_t insertAt = draws.size();
+                    for (std::size_t d = 0; d < draws.size(); ++d)
+                        if (draws[d].mClearDepthBefore)
+                        {
+                            insertAt = d;
+                            break;
+                        }
+                    Render::reserveFor(draws, draws.size() + view.mDepthReplay.size());
+                    draws.insert(draws.begin() + insertAt, std::make_move_iterator(view.mDepthReplay.begin()),
+                        std::make_move_iterator(view.mDepthReplay.end()));
+                    view.mDepthReplay.clear();
+                    mPasses[windowPassIndex].mDraws = draws;
+                }
             }
             // Interface colors and text remain outside the scene effects.
             {
@@ -5388,7 +5626,10 @@ namespace MWRender
             {
                 PrepareTimer timer{ mPrepare.mScene };
                 for (std::size_t i = mViewCount; i < mViews.size(); ++i)
+                {
                     mViews[i].mDraws.clear();
+                    mViews[i].mDepthReplay.clear();
+                }
                 for (std::size_t i = mCompositeViewCount; i < mCompositeViews.size(); ++i)
                     mCompositeViews[i].mDraws.clear();
                 clearAssetPlans();
@@ -5831,6 +6072,9 @@ namespace MWRender
         State mDefaultState;
         Render::TextureHandle mTransparent;
         std::vector<CapturedView> mViews;
+        // Destination for transparent-bin depth replay draws while assembling
+        // the window view (null elsewhere).
+        std::vector<Render::Draw>* mDepthReplay = nullptr;
         std::vector<CapturedView> mCompositeViews;
         std::vector<Render::Draw> mCompositeLayers;
         unsigned mPbrCompositeBudget = 0;
@@ -6176,10 +6420,10 @@ namespace MWRender
         std::array<PointShadowSlot, Render::PointShadowSet::MaxLights> mPointSlots;
         unsigned mPointShadowCount = 0;
         std::vector<PointCasterCandidate> mPointCasterCandidates;
-        std::vector<std::pair<std::uint64_t, std::size_t>> mPointCasterHashOrder;
+        std::unordered_map<const osg::Drawable*, std::vector<StaticPointCaster>> mStaticPointCasters;
+        std::unordered_map<const osg::Drawable*, std::vector<DynamicPointCaster>> mDynamicPointCasters;
+        std::uint64_t mPointGatherSerial = 0;
         std::vector<PointCandidate> mPointCandidates;
-        // (last rendered serial, slot * 6 + face) of faces waiting for a refresh.
-        std::vector<std::pair<std::uint64_t, unsigned>> mPointRefreshes;
         // (slot, face) lists to build this frame.
         std::vector<std::pair<PointShadowSlot*, unsigned>> mPointFaceJobs;
         double mPointFadeTime = 0;

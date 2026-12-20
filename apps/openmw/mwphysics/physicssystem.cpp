@@ -732,16 +732,25 @@ namespace MWPhysics
         const auto world = MWBase::Environment::get().getWorld();
         const bool smoothStepping = Settings::game().mSmoothStepping;
         const float smoothingTime = Settings::game().mSmoothSteppingTime;
-        // Visual-only step easing: the scene node (and with it the camera) lags
-        // physics vertically by a decaying offset. RefData stays exact.
+        // Visual-only step easing: the scene node (and with it the camera) follows
+        // a critically damped vertical spring toward the interpolated physics
+        // height. Horizontal motion and RefData stay exact.
         const auto applyStepSmoothing = [&](Actor& actor, const MWWorld::Ptr& moved) {
-            if (actor.getStepSmoothing() == 0)
-                return;
-            const float offset = smoothStepping ? actor.decayStepSmoothing(dt, smoothingTime) : 0.f;
-            if (!smoothStepping)
+            SceneUtil::PositionAttitudeTransform* node = moved.getRefData().getBaseNode();
+            if (!smoothStepping || !node)
+            {
                 actor.clearStepSmoothing();
-            if (SceneUtil::PositionAttitudeTransform* node = moved.getRefData().getBaseNode())
-                node->setPosition(moved.getRefData().getPosition().asVec3() + osg::Vec3f(0, 0, offset));
+                return;
+            }
+            const osg::Vec3f pos = moved.getRefData().getPosition().asVec3();
+            if (!actor.isStepSmoothingActive())
+            {
+                actor.noteVisualZ(pos.z());
+                return;
+            }
+            const float z = actor.updateStepSmoothing(pos.z(), dt, smoothingTime);
+            node->setPosition(osg::Vec3f(pos.x(), pos.y(), z));
+            actor.noteVisualZ(z);
         };
 
         // copy new ptr position in temporary vector. player is handled separately as its movement might change active

@@ -692,6 +692,10 @@ namespace MWRender::Vulkan
             bool mOcclusionDepth = false;
             // Its DepthShell pipeline, in passes with a terrain snapshot.
             std::size_t mShellPipeline = 0;
+            // Terrain material layer (its first opaque layer writes depth).
+            bool mTerrainLayer = false;
+            // Transparent depth replay for post-processing.
+            bool mEffectDepthReplay = false;
             // Diagnostics: content kind for per-category GPU timings.
             TimingCategory mTimingCategory = TimingCategory::Other;
         };
@@ -5294,6 +5298,7 @@ namespace MWRender::Vulkan
             if (mDepthPrepassEnabled && mGroupDraws && mOptions.mSortOpaqueDraws)
             {
                 warm(MaterialShader::DepthOnly, Render::BlendMode::Opaque);
+                warm(MaterialShader::DepthOnly, Render::BlendMode::WeightedReplace);
                 if (mOptions.mPbr && mOptions.mTerrainOccluders)
                     warm(MaterialShader::DepthShell, Render::BlendMode::Opaque);
             }
@@ -5639,6 +5644,7 @@ namespace MWRender::Vulkan
                 if (mDynamicRaster && mDepthPrepassEnabled && mGroupDraws && mOptions.mSortOpaqueDraws)
                 {
                     add(target, MaterialShader::DepthOnly, BlendMode::Opaque);
+                    add(target, MaterialShader::DepthOnly, BlendMode::WeightedReplace);
                     if (mOptions.mPbr && mOptions.mTerrainOccluders)
                         add(target, MaterialShader::DepthShell, BlendMode::Opaque);
                 }
@@ -5989,8 +5995,15 @@ namespace MWRender::Vulkan
                 const bool ordered = compare == Render::AlphaCompare::Less
                     || compare == Render::AlphaCompare::LessEqual || compare == Render::AlphaCompare::Greater
                     || compare == Render::AlphaCompare::GreaterEqual;
-                return blend == static_cast<std::size_t>(Render::BlendMode::Opaque) && depthMode == 2 && ordered
-                    && !draw.mClearDepthBefore && !draw.mWater && material != MaterialShader::Water
+                // The first terrain layer uses a destination-zero blend and
+                // writes opaque depth/colour: it is reorderable like other
+                // solid surfaces, which also lets its early depth pass and the
+                // terrain occluder shell precede the terrain run.
+                const bool terrainBase = draw.mTerrainLayer
+                    && blend == static_cast<std::size_t>(Render::BlendMode::WeightedReplace) && isSolidSurface(material);
+                return (blend == static_cast<std::size_t>(Render::BlendMode::Opaque) || terrainBase) && depthMode == 2
+                    && ordered && !draw.mClearDepthBefore && !draw.mWater && !draw.mEffectDepthReplay
+                    && material != MaterialShader::Water
                     && material != MaterialShader::Sky && material != MaterialShader::Distortion
                     && material != MaterialShader::Overlay && material != MaterialShader::PbrBake;
             };
@@ -6802,9 +6815,11 @@ namespace MWRender::Vulkan
                 // The same surfaces, laid down once more at the start of the
                 // pass, are the depth its ambient occlusion is traced from.
                 const bool occlusionDepth = mPreparedPasses[drawPass].mAmbientOcclusion != nullptr;
+                const bool terrainBase = draw.mTerrainLayer
+                    && draw.mBlend == Render::BlendMode::WeightedReplace && isSolidSurface(material);
                 if ((mPreparedPasses[drawPass].mDepthPrepass || occlusionDepth) && isSolidSurface(material)
-                    && draw.mBlend == Render::BlendMode::Opaque && draw.mDepthTest && draw.mDepthWrite
-                    && !draw.mClearDepthBefore && !draw.mInstances
+                    && (draw.mBlend == Render::BlendMode::Opaque || terrainBase) && draw.mDepthTest && draw.mDepthWrite
+                    && !draw.mClearDepthBefore && !draw.mInstances && !draw.mEffectDepthReplay
                     && (comparison == Render::AlphaCompare::Less || comparison == Render::AlphaCompare::LessEqual
                         || comparison == Render::AlphaCompare::Greater
                         || comparison == Render::AlphaCompare::GreaterEqual))
@@ -6859,6 +6874,8 @@ namespace MWRender::Vulkan
                         prepared.mInstancedRecord = instancedDraws++;
                     }
                 }
+                mPrepared.back().mTerrainLayer = draw.mTerrainLayer;
+                mPrepared.back().mEffectDepthReplay = draw.mEffectDepthReplay;
                 // Blending reads PBR instance flags; it never applies to the terrain itself.
                 mPrepared.back().mTerrainBlend = draw.mTerrainBlend && isPbr(material) && !draw.mTerrainLayer
                     && mPreparedPasses[drawPass].mTerrainSnapshot && material != MaterialShader::PbrBake;

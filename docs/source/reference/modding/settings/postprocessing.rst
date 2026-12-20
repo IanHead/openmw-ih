@@ -42,6 +42,7 @@ Post-Processing Settings
 
    Re-renders transparent objects with alpha-clipping using a fixed threshold.
    Important for vanilla content where blended objects disable depth writes and have large alpha margins.
+   Applies to post-processing depth in both the OpenGL and Vulkan renderers.
 
    .. warning::
       Can be performance heavy with vanilla assets.

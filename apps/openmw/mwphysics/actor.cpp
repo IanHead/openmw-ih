@@ -37,6 +37,8 @@ namespace MWPhysics
         , mActive(false)
         , mTaskScheduler(scheduler)
     {
+        mLastVisualZ = ptr.getRefData().getPosition().asVec3().z();
+        mStepVisualZ = mLastVisualZ;
         // We can not create actor without collisions - he will fall through the ground.
         // In this case we should autogenerate collision box based on mesh shape
         // (NPCs have bodyparts and use a different approach)
@@ -164,6 +166,7 @@ namespace MWPhysics
         mPositionOffset = osg::Vec3f();
         mStandingOnPtr = nullptr;
         mSkipSimulation = true;
+        mLastVisualZ = worldPosition.z();
         clearStepSmoothing(); // Teleports and script moves never ease.
     }
 

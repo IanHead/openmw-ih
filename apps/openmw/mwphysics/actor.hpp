@@ -66,30 +66,50 @@ namespace MWPhysics
          */
         void setSimulationPosition(const osg::Vec3f& position);
 
-        /// Visual-only vertical offset that eases out stair/ledge snaps.
-        /// Physics records a snap of `delta`; the visual starts at the old height.
-        void addStepSnap(float delta, float limit)
+        /// Visual-only vertical easing for stair/ledge snaps.
+        /// Physics only records that a discontinuity happened; the visual z is
+        /// tracked with a critically damped spring toward the interpolated
+        /// physics height. Applying a raw snap offset on top of the already
+        /// interpolated physics position double-counted the step and caused a
+        /// visible dip/snap before the ease settled.
+        void beginStepSmoothing()
         {
-            mStepSmoothing = std::clamp(mStepSmoothing - delta, -limit, limit);
+            if (mStepSmoothingActive)
+                return;
+            mStepSmoothingActive = true;
+            mStepVisualZ = mLastVisualZ;
+            mStepVelocity = 0.f;
         }
-        /// Ease the offset back to zero over `dt` seconds as a critically damped
-        /// spring (time scale `tau`); returns the offset. Unlike an exponential
-        /// decay, the eased motion starts and ends with zero relative velocity,
-        /// so a step never jolts the body or camera.
-        float decayStepSmoothing(float dt, float tau)
+        bool isStepSmoothingActive() const { return mStepSmoothingActive; }
+        void noteVisualZ(float z) { mLastVisualZ = z; }
+        /// Advance the visual z toward `targetZ` over `dt` seconds (spring time
+        /// scale `tau`). Starts and ends with zero relative velocity, so the
+        /// body and camera ease instead of snapping at either end.
+        float updateStepSmoothing(float targetZ, float dt, float tau)
         {
+            if (!mStepSmoothingActive)
+                return targetZ;
+            const float step = std::max(dt, 0.f);
             const float omega = 1.5f / std::max(tau, 1e-3f);
-            const float x = mStepSmoothing, v = mStepVelocity;
-            const float decay = std::exp(-omega * dt);
-            const float k = v + omega * x;
-            mStepSmoothing = (x + k * dt) * decay;
-            mStepVelocity = (v - omega * k * dt) * decay;
-            if (std::abs(mStepSmoothing) < 0.05f && std::abs(mStepVelocity) < 1.f)
-                mStepSmoothing = mStepVelocity = 0;
-            return mStepSmoothing;
+            const float decay = std::exp(-omega * step);
+            const float x = mStepVisualZ - targetZ;
+            const float k = mStepVelocity + omega * x;
+            mStepVisualZ = targetZ + (x + k * step) * decay;
+            mStepVelocity = (mStepVelocity - omega * k * step) * decay;
+            if (std::abs(mStepVisualZ - targetZ) < 0.05f && std::abs(mStepVelocity) < 1.f)
+            {
+                mStepSmoothingActive = false;
+                mStepVelocity = 0.f;
+                return targetZ;
+            }
+            return mStepVisualZ;
         }
-        void clearStepSmoothing() { mStepSmoothing = mStepVelocity = 0; }
-        float getStepSmoothing() const { return mStepSmoothing; }
+        void clearStepSmoothing()
+        {
+            mStepSmoothingActive = false;
+            mStepVelocity = 0.f;
+            mStepVisualZ = mLastVisualZ;
+        }
 
         void updateCollisionObjectPosition();
 
@@ -204,8 +224,10 @@ namespace MWPhysics
         osg::Vec3f mScale;
         osg::Vec3f mPositionOffset;
         bool mSkipSimulation = true;
-        float mStepSmoothing = 0;
-        float mStepVelocity = 0; // d(offset)/dt of the step-easing spring.
+        float mStepVisualZ = 0;
+        float mStepVelocity = 0; // visual vertical velocity of the step spring.
+        float mLastVisualZ = 0;
+        bool mStepSmoothingActive = false;
         mutable std::mutex mPositionMutex;
 
         unsigned int mStuckFrames;

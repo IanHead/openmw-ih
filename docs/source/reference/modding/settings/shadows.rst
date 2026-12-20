@@ -260,9 +260,10 @@ Shadows Settings
    Maximum number of point lights casting shadows at once, chosen by
    brightness, size and distance. With ``point light shadow caching``, a light
    costs almost nothing while nothing in its range moves. A light whose range
-   contains changing geometry refreshes its shadow faces on a short staggered
-   cadence instead of every frame. The shadow atlas needs 6 x 4 bytes per face
-   texel per light (about 6 MB per light at a resolution of 512).
+   contains changing geometry updates on a short staggered cadence instead of
+   every frame; every face whose casters changed is redrawn in that updating
+   frame. The shadow atlas needs 6 x 4 bytes per face texel per light (about
+   6 MB per light at a resolution of 512).
 
 .. omw-setting::
    :title: point light shadow resolution
@@ -298,4 +299,6 @@ Shadows Settings
    only when a caster's transform or skeleton pose changes, or something
    appears. A torch in a still room then costs almost nothing after its first
    frame; lights whose range contains animating actors update at a throttled,
-   staggered rate rather than re-rendering every frame.
+   staggered cadence rather than re-rendering every frame. When a light updates,
+   every changed face is redrawn in that frame rather than reusing an older
+   tile.
