@@ -29,6 +29,11 @@ namespace Loading
     class Reporter;
 }
 
+namespace SceneUtil
+{
+    class OcclusionCuller;
+}
+
 namespace Terrain
 {
     class Storage;
@@ -109,6 +114,7 @@ namespace Terrain
 
         void enableHeightCullCallback(bool enable, bool perView);
         HeightCullCallback* getHeightCullCallback(float highz, unsigned int mask);
+        void setOcclusionCuller(SceneUtil::OcclusionCuller* culler);
 
         void setActiveGrid(const osg::Vec4i& grid) { mActiveGrid = grid; }
 

@@ -208,6 +208,7 @@ namespace Terrain
         unsigned int lodFlags, bool compile, const TerrainDrawable* templateGeometry)
     {
         osg::ref_ptr<TerrainDrawable> geometry(new TerrainDrawable);
+        geometry->setOcclusionCuller(mOcclusionCuller);
 
         if (!templateGeometry)
         {

@@ -3,6 +3,7 @@
 
 #include "model.hpp"
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -21,6 +22,10 @@ namespace osg
 
 namespace RenderAssets
 {
+    // The three texture-coordinate arrays imported into Render::Vertex: the
+    // primary UV unit followed by the next distinct coordinate sets.
+    std::array<const osg::Array*, 3> uvChannelArrays(const osg::Geometry& geometry, unsigned uvUnit);
+
     struct MeshBuffers
     {
         std::vector<Render::Vertex> mVertices;
@@ -33,8 +38,9 @@ namespace RenderAssets
         std::vector<std::uint64_t> mVertexSources;
         std::size_t mSourceVertexCount = 0;
         unsigned mUVUnit = 0;
-        std::array<osg::observer_ptr<const osg::Array>, 3> mStaticChannels;
-        std::array<unsigned, 3> mStaticRevisions{};
+        // Primary UV, mask/secondary UV, third UV, and vertex colours.
+        std::array<osg::observer_ptr<const osg::Array>, 4> mStaticChannels;
+        std::array<unsigned, 4> mStaticRevisions{};
     };
 
     // CPU import bridge for existing readers. It consumes raw, immutable

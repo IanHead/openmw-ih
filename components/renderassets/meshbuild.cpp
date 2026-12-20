@@ -134,8 +134,8 @@ namespace RenderAssets
         hashArray(hasher, geometry.getVertexArray());
         hashArray(hasher, geometry.getNormalArray());
         hashArray(hasher, geometry.getColorArray());
-        hashArray(hasher, geometry.getTexCoordArray(uvUnit));
-        hashArray(hasher, geometry.getTexCoordArray(0));
+        for (const auto* uv : uvChannelArrays(geometry, uvUnit))
+            hashArray(hasher, uv);
         hasher.addValue(static_cast<std::uint32_t>(geometry.getNumPrimitiveSets()));
         for (const auto& primitive : geometry.getPrimitiveSetList())
         {

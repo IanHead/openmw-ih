@@ -4,6 +4,7 @@
 #include <tuple>
 
 #include <components/resource/resourcemanager.hpp>
+#include <components/sceneutil/occlusionculling.hpp>
 
 #include "buffercache.hpp"
 #include "quadtreeworld.hpp"
@@ -84,6 +85,7 @@ namespace Terrain
         void setCompositeMapSize(unsigned int size) { mCompositeMapSize = size; }
         void setCompositeMapLevel(float level) { mCompositeMapLevel = level; }
         void setMaxCompositeGeometrySize(float maxCompGeometrySize) { mMaxCompGeometrySize = maxCompGeometrySize; }
+        void setOcclusionCuller(SceneUtil::OcclusionCuller* culler) { mOcclusionCuller = culler; }
 
         void updateTextureFiltering();
 
@@ -121,6 +123,7 @@ namespace Terrain
         unsigned int mCompositeMapSize;
         float mCompositeMapLevel;
         float mMaxCompGeometrySize;
+        osg::ref_ptr<SceneUtil::OcclusionCuller> mOcclusionCuller;
     };
 
 }

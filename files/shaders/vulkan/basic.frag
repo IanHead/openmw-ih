@@ -32,6 +32,11 @@ layout(location = 17) flat in uvec2 textureSlots;
 #else
 layout(set = 0, binding = 0) uniform sampler2D diffuseMap;
 layout(set = 1, binding = 0) uniform sampler2D blendMap;
+// Set 4: legacy NiTexturingProperty secondary maps.
+layout(set = 4, binding = 0) uniform sampler2D legacyDarkMap;
+layout(set = 4, binding = 1) uniform sampler2D legacyDetailMap;
+layout(set = 4, binding = 2) uniform sampler2D legacyDecalMap;
+layout(set = 4, binding = 3) uniform sampler2D legacyEmissiveMap;
 #endif
 #ifdef NATIVE_PBR
 #include "sceneinstance.glsl"
@@ -41,6 +46,9 @@ layout(set = 3, binding = 0) uniform sampler2D opaqueWaterDepth;
 layout(set = 3, binding = 1) uniform sampler2D waterSceneColor;
 #include "waterssr.glsl"
 #endif
+
+// Opaque scene depth snapshot captured before transparent/particle draws.
+layout(set = 5, binding = 0) uniform sampler2D opaqueSceneDepth;
 layout(push_constant) uniform SceneState
 {
     vec4 color;
@@ -75,6 +83,12 @@ layout(location = 14) in vec3 sunDiffuseColor;
 layout(location = 15) in vec3 sunSpecularColor;
 #ifdef NATIVE_PBR
 layout(location = 16) flat in uint pbrInstance;
+#endif
+layout(location = 19) in vec2 uv2;
+layout(location = 20) in flat uvec4 mapData;
+layout(location = 22) in flat vec4 softParams;
+#ifdef BINDLESS
+layout(location = 21) flat in uvec4 legacySlots;
 #endif
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 outNormals;
@@ -268,6 +282,155 @@ float sunVisibility()
 #include "ambientocclusion.glsl"
 #endif
 
+#ifdef BINDLESS
+#define legacyDarkMap bindlessTexture(legacySlots.x)
+#define legacyDetailMap bindlessTexture(legacySlots.y)
+#define legacyDecalMap bindlessTexture(legacySlots.z)
+#define legacyEmissiveMap bindlessTexture(legacySlots.w)
+#endif
+
+// NiTexturingProperty secondary texture stages (OpenGL compatibility
+// objects.frag): x: dark, detail, decal, emissive. Each nibble stores the UV
+// channel in bits 0-1 and presence in bit 2.
+uint legacyMapInfo(uint index)
+{
+    return (mapData.x >> (4u * index)) & 15u;
+}
+
+bool legacyMapPresent(uint index)
+{
+    return (legacyMapInfo(index) & 4u) != 0u;
+}
+
+vec2 legacyMapUV()
+{
+    return uv;
+}
+
+vec2 legacyMapCoordinates(uint index)
+{
+    uint info = legacyMapInfo(index);
+    uint channel = info & 3u;
+    vec2 result = uv;
+    if (channel == 1u)
+        result = maskUV;
+    else if (channel == 2u)
+        result = uv2;
+    return result;
+}
+
+vec4 sampleLegacyMap(uint index)
+{
+    vec2 coord = legacyMapCoordinates(index);
+    if (index == 0u)
+        return texture(legacyDarkMap, coord);
+    if (index == 1u)
+        return texture(legacyDetailMap, coord);
+    if (index == 2u)
+        return texture(legacyDecalMap, coord);
+    return texture(legacyEmissiveMap, coord);
+}
+
+#ifdef NATIVE_PBR
+// Multiply the base colour by the legacy stages in the same encoding as the
+// diffuse sample; shadePbr converts the combined colour to linear light.
+vec3 legacyToBaseEncoding(vec3 value, uint index, bool gammaBase)
+{
+    bool gammaMap = ((mapData.z >> index) & 1u) != 0u;
+    if (gammaMap == gammaBase)
+        return value;
+    return gammaBase ? encodeSrgb(value) : decodeSrgb(value);
+}
+
+// Returns the alpha factor of the dark stage (OpenGL multiplies its alpha
+// before alpha testing). The caller's sampled value already carries it.
+float applyLegacyPbrMaps(inout vec4 sampled, bool gammaBase, float diffuseAlpha)
+{
+    float alpha = 1.0;
+    if (legacyMapPresent(0u))
+    {
+        vec4 dark = sampleLegacyMap(0u);
+        sampled.rgb *= legacyToBaseEncoding(dark.rgb, 0u, gammaBase);
+        sampled.a *= dark.a;
+        alpha = dark.a;
+    }
+    if (legacyMapPresent(1u))
+    {
+        vec4 detail = sampleLegacyMap(1u);
+        sampled.rgb *= legacyToBaseEncoding(detail.rgb, 1u, gammaBase) * 2.0;
+    }
+    if (legacyMapPresent(2u))
+    {
+        vec4 decal = sampleLegacyMap(2u);
+        sampled.rgb = mix(sampled.rgb, legacyToBaseEncoding(decal.rgb, 2u, gammaBase),
+            decal.a * diffuseAlpha);
+    }
+    return alpha;
+}
+#else
+void applyLegacyClassicMaps(inout vec4 sampled, float diffuseAlpha)
+{
+    if (legacyMapPresent(0u))
+        sampled *= sampleLegacyMap(0u);
+    if (legacyMapPresent(1u))
+        sampled.rgb *= sampleLegacyMap(1u).rgb * 2.0;
+    if (legacyMapPresent(2u))
+    {
+        vec4 decal = sampleLegacyMap(2u);
+        sampled.rgb = mix(sampled.rgb, decal.rgb, decal.a * diffuseAlpha);
+    }
+}
+#endif
+
+// Scene view distance from a zero-to-one depth value (fog.depthProjection).
+float softSceneDistance(float depth)
+{
+    vec4 projection = fog.depthProjection;
+    float denominator = depth * projection.z - projection.x;
+    if (abs(denominator) < 1e-8)
+        return 0.0;
+    return abs((projection.y - depth * projection.w) / denominator);
+}
+
+// OpenGL compatibility shader's calcSoftParticleFade (lib/particle/soft.glsl)
+// evaluated against the opaque depth snapshot for the same view.
+float softParticleFade(vec3 viewPos, vec3 viewNormal)
+{
+    uint flags = floatBitsToUint(softParams.w);
+    if ((flags & 1u) == 0u)
+        return 1.0;
+    ivec2 size = textureSize(opaqueSceneDepth, 0);
+    ivec2 pixel = clamp(ivec2(gl_FragCoord.xy), ivec2(0), size - 1);
+    float rawDepth = texelFetch(opaqueSceneDepth, pixel, 0).r;
+    float particleDepth = viewPos.z;
+    float sceneDepth = -softSceneDistance(rawDepth);
+    float delta = particleDepth - sceneDepth;
+    float falloff = max(softParams.x * 0.33, 1e-6);
+    float viewBias = 1.0;
+    if ((flags & 2u) != 0u)
+    {
+        float viewLength = max(length(viewPos), 1e-6);
+        vec3 viewDir = viewPos / viewLength;
+        vec3 normal = viewNormal * inversesqrt(max(dot(viewNormal, viewNormal), 1e-12));
+        float VdotN = dot(viewDir, normal);
+        float quick = clamp(viewLength / max(softParams.y, 1e-6), 0.0, 1.0);
+        quick = 1.0 - quick * quick;
+        quick = 1.0 - quick * quick;
+        viewBias = abs(VdotN) * quick * (1.0 - pow(1.0 - abs(VdotN), 1.3));
+    }
+    float fade = 0.845 * pow(clamp(delta / falloff, 0.0, 1.0), 1.30) * viewBias;
+    // The OpenGL shader treats the water plane as a virtual occluder.
+    if ((flags & 4u) != 0u && (flags & 8u) == 0u && dot(fog.worldUp.xyz, fog.worldUp.xyz) > 0.5)
+    {
+        float cameraHeight = fog.worldUp.w;
+        float worldHeight = cameraHeight + dot(viewPos, fog.worldUp.xyz);
+        float cameraSide = cameraHeight >= softParams.z ? 1.0 : -1.0;
+        float waterDistance = cameraSide * (worldHeight - softParams.z);
+        fade *= smoothstep(0.0, max(softParams.x, 0.001), waterDistance);
+    }
+    return fade;
+}
+
 void main()
 {
     // (Derivative taken before any discard.)
@@ -281,7 +444,7 @@ void main()
     }
     // Gradients must be evaluated before clip/alpha rejection. The geometric
     // frame and all maps share this derivative footprint.
-    mat2 primary = mat2(0.0), secondary = mat2(0.0);
+    mat2 primary = mat2(0.0), secondary = mat2(0.0), tertiary = mat2(0.0);
     vec3 dx = vec3(0.0), dy = vec3(0.0);
     // Exact 32-bit flags; the interpolated float copy only holds 24 bits.
     uint flags = instances[pbrInstance].lighting.z;
@@ -289,8 +452,11 @@ void main()
     {
         primary = mat2(dFdx(uv), dFdy(uv));
     }
-    if (((flags >> 19u) & 15u) != 0u)
+    uint pbrChannels = mapData.y;
+    if ((pbrChannels & 0x55u) != 0u)
         secondary = mat2(dFdx(maskUV), dFdy(maskUV));
+    if ((pbrChannels & 0xAAu) != 0u)
+        tertiary = mat2(dFdx(uv2), dFdy(uv2));
     if ((flags & 32u) != 0u)
     {
         dx = dFdx(viewPosition);
@@ -320,8 +486,13 @@ void main()
         pbrSurfaceUV = wpbrParallaxOcclusion(pbrNormal, uv, viewPosition, pbrParallaxFrame);
     // Displaced lookups keep the undisplaced footprint, as wareya's POM_GRAD.
     vec4 sampled = parallax ? textureGrad(diffuseMap, pbrSurfaceUV, primary[0], primary[1]) : texture(diffuseMap, uv);
+    float legacyAlpha = 1.0;
+    if (surfaceShader == 0u || surfaceShader == 5u)
+        legacyAlpha = applyLegacyPbrMaps(sampled, (flags & 2048u) != 0u, color.a);
     if (!masked)
         maskAlpha = sampled.a;
+    else
+        maskAlpha *= legacyAlpha;
     if (surfaceShader != 5u && clipDistance < 0.0)
         discard;
     vec4 result = sampled * color;
@@ -344,6 +515,8 @@ void main()
         discard;
     bool waterSurface = surfaceShader == 1u;
     vec4 sampled = texture(diffuseMap, waterSurface ? uv * 3.75 + skyMoon.z * vec2(-.015, -.005) : uv);
+    if (surfaceShader == 0u || surfaceShader == 5u)
+        applyLegacyClassicMaps(sampled, color.a);
     vec4 result = sampled * color;
     vec3 surfaceNormal = vec3(0.0, 0.0, 1.0);
     if (surfaceShader == 1u || (writeNormals && surfaceShader != 2u && surfaceShader != 4u))
@@ -470,6 +643,8 @@ void main()
     }
     if (surfaceShader != 4u)
         result.rgb += specularColor;
+    if ((surfaceShader == 0u || surfaceShader == 5u) && legacyMapPresent(3u))
+        result.rgb += sampleLegacyMap(3u).rgb;
 #endif
     bool accepted = true;
     switch (surfaceShader == 4u || surfaceShader == 5u ? 0 : int(alphaPolicy.y))
@@ -517,7 +692,7 @@ void main()
                 outNormals = vec4(surfaceNormal * 0.5 + 0.5, result.a);
             return;
         }
-        result.rgb = shadePbr(sampled, surfaceNormal, primary, secondary, dx, dy);
+        result.rgb = shadePbr(sampled, surfaceNormal, primary, secondary, tertiary, dx, dy);
     }
 #else
     if (surfaceShader == 6u)
@@ -560,6 +735,8 @@ void main()
     if ((fog.features.x & 8u) != 0u && (flags & PbrFlagTerrainBlend) != 0u)
         result = terrainBlend(result, (uint(alphaPolicy.z) & 8u) != 0u, surfaceNormal); // Reversed depth bit.
 #endif
+    if (surfaceShader == 0u || surfaceShader == 5u)
+        result.a *= softParticleFade(viewPosition, viewNormal);
     outColor = result;
     if (writeNormals)
         outNormals = vec4(surfaceShader == 2u ? vec3(0.5) : surfaceNormal * 0.5 + 0.5, result.a);

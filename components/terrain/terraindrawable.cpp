@@ -6,6 +6,8 @@
 #include <string>
 
 #include <components/sceneutil/lightmanager.hpp>
+#include <components/sceneutil/occlusioncallback.hpp>
+#include <components/sceneutil/occlusionculling.hpp>
 
 #include "compositemaprenderer.hpp"
 
@@ -20,6 +22,7 @@ namespace Terrain
         : osg::Geometry(copy, copyop)
         , mPasses(copy.mPasses)
         , mLightListCallback(copy.mLightListCallback)
+        , mOcclusionCuller(copy.mOcclusionCuller)
     {
     }
 
@@ -70,6 +73,15 @@ namespace Terrain
 
         const std::string& cameraName = cv->getCurrentCamera()->getName();
         bool shadowcam = cameraName == "ShadowCamera" || cameraName.find("ShadowCamera:") == 0;
+
+        if (!shadowcam && mOcclusionCuller && mOcclusionCuller->gpuMode()
+            && mOcclusionCuller->smallObjectTestingEnabled() && mOcclusionCuller->isFrameActiveFor(*cv) && bb.valid())
+        {
+            const osg::Matrixd modelToWorld = *cv->getModelViewMatrix() * mOcclusionCuller->getViewInverse();
+            const osg::BoundingBox worldBB = SceneUtil::occlusionWorldBounds(bb, modelToWorld);
+            if (worldBB.valid() && !mOcclusionCuller->testVisibleAABB(worldBB))
+                return;
+        }
 
         if (cv->getCullingMode() & osg::CullStack::CLUSTER_CULLING
             && clusterCull(mClusterCullingCallback, cv->getEyePoint(), shadowcam))
@@ -131,6 +143,11 @@ namespace Terrain
     void TerrainDrawable::setLightListCallback(SceneUtil::LightListCallback* lightListCallback)
     {
         mLightListCallback = lightListCallback;
+    }
+
+    void TerrainDrawable::setOcclusionCuller(SceneUtil::OcclusionCuller* culler)
+    {
+        mOcclusionCuller = culler;
     }
 
     void TerrainDrawable::compileGLObjects(osg::RenderInfo& renderInfo) const

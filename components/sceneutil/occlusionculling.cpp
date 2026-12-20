@@ -163,11 +163,12 @@ namespace SceneUtil
         {
             const osg::Vec4d clip = osg::Vec4d(osg::Vec3d(worldBB.corner(i)), 1.0) * depth->mViewProjection;
             const double w = clip.w();
+            // A box crossing the near plane projects with w <= 0 corners;
+            // stay conservative there instead of extrapolating a rectangle.
             if (!std::isfinite(w) || w <= mNearClip)
-                return true; // Near-plane crossings stay visible.
+                return true;
             const double x = clip.x() / w, y = clip.y() / w;
-            // Anything off-screen in the depth's view may be visible now.
-            if (!(x >= -1 && x <= 1 && y >= -1 && y <= 1))
+            if (!std::isfinite(x) || !std::isfinite(y))
                 return true;
             minX = std::min(minX, static_cast<float>(x));
             maxX = std::max(maxX, static_cast<float>(x));
@@ -176,6 +177,16 @@ namespace SceneUtil
             nearest = std::min(nearest, w);
         }
         ++mTestCalls;
+        // A box completely outside the view is hidden by the viewport itself.
+        if (maxX < -1.f || minX > 1.f || maxY < -1.f || minY > 1.f)
+            return false;
+        // Clip the projected screen rectangle to the depth grid. The box
+        // projection is convex while w > 0, so its visible part lies inside
+        // this rectangle; nearest is still a lower bound over the whole box.
+        minX = std::max(minX, -1.f);
+        maxX = std::min(maxX, 1.f);
+        minY = std::max(minY, -1.f);
+        maxY = std::min(maxY, 1.f);
         // One tile of padding on every side, never testing fewer pixels.
         const auto tile = [](float ndc, unsigned size) {
             return static_cast<int>(std::floor((ndc * 0.5f + 0.5f) * static_cast<float>(size)));

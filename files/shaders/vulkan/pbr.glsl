@@ -173,10 +173,20 @@ vec4 terrainBlend(vec4 result, bool reversedDepth, vec3 normal)
     return result;
 }
 
-vec4 samplePbr(PbrMap map, mat2 primary, mat2 secondary, uint alternate)
+vec4 samplePbr(PbrMap map, mat2 primary, mat2 secondary, mat2 tertiary, uint channel)
 {
-    return alternate != 0u ? textureGrad(pbrTexture(map), maskUV, secondary[0], secondary[1])
-                          : textureGrad(pbrTexture(map), pbrSurfaceUV, primary[0], primary[1]);
+    if (channel == 2u)
+        return textureGrad(pbrTexture(map), uv2, tertiary[0], tertiary[1]);
+    if (channel == 1u)
+        return textureGrad(pbrTexture(map), maskUV, secondary[0], secondary[1]);
+    return textureGrad(pbrTexture(map), pbrSurfaceUV, primary[0], primary[1]);
+}
+
+// Selected vertex UV channel for each PBR map (normal, specular, properties,
+// emissive), packed two bits each in mapData.y.
+uint pbrMapUVChannel(uint index)
+{
+    return (instances[pbrInstance].mapData.y >> (2u * index)) & 3u;
 }
 
 #define WPBR_PARALLAX
@@ -184,19 +194,18 @@ vec4 samplePbr(PbrMap map, mat2 primary, mat2 secondary, uint alternate)
 #include "pointshadows.glsl"
 
 // The PBR lighting model: the port of wareya's OpenMW-PBR (pbrwareya.glsl).
-vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 dx, vec3 dy)
+vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, mat2 tertiary, vec3 dx, vec3 dy)
 {
     InstanceData data = instances[pbrInstance];
     uint flags = data.lighting.z;
-    uint alternate = (flags >> 19u) & 15u;
     // Unconverted 8-bit albedo is gamma encoded; sRGB images were decoded by the sampler.
     bool gammaAlbedo = (flags & 2048u) != 0u;
     vec3 albedo = gammaAlbedo ? decodeSrgb(base.rgb) : base.rgb;
     if ((flags & 32u) != 0u)
     {
-        bool useSecondary = (alternate & 1u) != 0u;
-        vec2 coordinates = useSecondary ? maskUV : pbrSurfaceUV;
-        mat2 gradient = useSecondary ? secondary : primary;
+        uint channel = pbrMapUVChannel(0u);
+        vec2 coordinates = channel == 2u ? uv2 : channel == 1u ? maskUV : pbrSurfaceUV;
+        mat2 gradient = channel == 2u ? tertiary : channel == 1u ? secondary : primary;
         vec3 texel = textureGrad(pbrTexture(pbrNormal), coordinates, gradient[0], gradient[1]).xyz;
         if ((flags & 32768u) != 0u)
             texel = encodeSrgb(texel);
@@ -211,7 +220,7 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 d
     vec3 specularTint = vec3(0.0);
     if ((flags & 64u) != 0u)
     {
-        vec4 spec = samplePbr(pbrSpecular, primary, secondary, alternate & 2u);
+        vec4 spec = samplePbr(pbrSpecular, primary, secondary, tertiary, pbrMapUVChannel(1u));
         if ((flags & 65536u) != 0u)
             spec.rgb = encodeSrgb(spec.rgb);
         wpbrSpecMap(spec, s.metallicity, s.roughness, s.ao, s.sss);
@@ -224,7 +233,10 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 d
     else if ((flags & 128u) != 0u)
     {
         // Packed occlusion/roughness/metalness (authored materials and terrain bakes).
-        vec3 packed = textureGrad(pbrTexture(pbrProperties), pbrSurfaceUV, primary[0], primary[1]).rgb;
+        uint channel = pbrMapUVChannel(2u);
+        vec2 coordinates = channel == 2u ? uv2 : channel == 1u ? maskUV : pbrSurfaceUV;
+        mat2 gradient = channel == 2u ? tertiary : channel == 1u ? secondary : primary;
+        vec3 packed = textureGrad(pbrTexture(pbrProperties), coordinates, gradient[0], gradient[1]).rgb;
         if ((flags & 131072u) != 0u)
             packed = encodeSrgb(packed);
         packed = materialProperties(packed);
@@ -278,7 +290,7 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, vec3 d
     result += albedo * sunSpecularColor * data.tint.rgb;
     if ((flags & 256u) != 0u)
     {
-        vec3 glow = samplePbr(pbrEmissive, primary, secondary, alternate & 8u).rgb;
+        vec3 glow = samplePbr(pbrEmissive, primary, secondary, tertiary, pbrMapUVChannel(3u)).rgb;
         result += (flags & 8192u) != 0u ? glow : decodeSrgb(glow);
     }
     result = max(result, vec3(0.0));

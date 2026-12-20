@@ -301,4 +301,5 @@ Shadows Settings
    frame; lights whose range contains animating actors update at a throttled,
    staggered cadence rather than re-rendering every frame. When a light updates,
    every changed face is redrawn in that frame rather than reusing an older
-   tile.
+   tile. A moving light keeps its cached faces while it stays within half a
+   shadow-map texel and refreshes all faces once it drifts farther.

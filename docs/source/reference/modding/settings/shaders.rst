@@ -495,6 +495,7 @@ Shaders Settings
    :location: :bdg-success:`Launcher > Settings > Visuals > Shaders`
 
    Enables soft particles effect for smoother particle intersections.
+   Supported by both the OpenGL and Vulkan renderers.
 
 .. omw-setting::
    :title: weather particle occlusion

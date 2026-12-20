@@ -52,9 +52,11 @@ namespace MWRender
         {
         public:
             explicit InstancedComputeNearFarCullCallback(std::span<const Groundcover::GroundcoverEntry> instances,
-                const osg::Vec3& chunkPosition, const osg::BoundingBox& instanceBounds)
+                const osg::Vec3& chunkPosition, const osg::BoundingBox& instanceBounds,
+                SceneUtil::OcclusionCuller* occlusionCuller = nullptr)
                 : mInstanceMatrices()
                 , mInstanceBounds(instanceBounds)
+                , mOcclusionCuller(occlusionCuller)
             {
                 mInstanceMatrices.reserve(instances.size());
                 for (const Groundcover::GroundcoverEntry& instance : instances)
@@ -67,6 +69,15 @@ namespace MWRender
                 osg::CullSettings::ComputeNearFarMode cnfMode = cullVisitor.getComputeNearFarMode();
                 const osg::BoundingBox& boundingBox = drawable->getBoundingBox();
                 osg::RefMatrix& matrix = *cullVisitor.getModelViewMatrix();
+
+                if (mOcclusionCuller && mOcclusionCuller->gpuMode() && mOcclusionCuller->smallObjectTestingEnabled()
+                    && mOcclusionCuller->isFrameActiveFor(cullVisitor) && boundingBox.valid())
+                {
+                    const osg::Matrixd modelToWorld = matrix * mOcclusionCuller->getViewInverse();
+                    const osg::BoundingBox worldBB = SceneUtil::occlusionWorldBounds(boundingBox, modelToWorld);
+                    if (worldBB.valid() && !mOcclusionCuller->testVisibleAABB(worldBB))
+                        return true;
+                }
 
                 if (cnfMode != osg::CullSettings::COMPUTE_NEAR_FAR_USING_PRIMITIVES
                     && cnfMode != osg::CullSettings::COMPUTE_NEAR_USING_PRIMITIVES)
@@ -191,16 +202,18 @@ namespace MWRender
         private:
             std::vector<osg::Matrix> mInstanceMatrices;
             osg::BoundingBox mInstanceBounds;
+            osg::ref_ptr<SceneUtil::OcclusionCuller> mOcclusionCuller;
         };
 
         class InstancingVisitor : public osg::NodeVisitor
         {
         public:
-            explicit InstancingVisitor(
-                std::span<const Groundcover::GroundcoverEntry> instances, osg::Vec3f& chunkPosition)
+            explicit InstancingVisitor(std::span<const Groundcover::GroundcoverEntry> instances,
+                osg::Vec3f& chunkPosition, SceneUtil::OcclusionCuller* occlusionCuller)
                 : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
                 , mInstances(instances)
                 , mChunkPosition(chunkPosition)
+                , mOcclusionCuller(occlusionCuller)
             {
             }
 
@@ -254,12 +267,14 @@ namespace MWRender
                 geom.setVertexAttribArray(6, transforms.get(), osg::Array::BIND_PER_VERTEX);
                 geom.setVertexAttribArray(7, rotations.get(), osg::Array::BIND_PER_VERTEX);
 
-                geom.addCullCallback(new InstancedComputeNearFarCullCallback(mInstances, mChunkPosition, originalBox));
+                geom.addCullCallback(new InstancedComputeNearFarCullCallback(
+                    mInstances, mChunkPosition, originalBox, mOcclusionCuller));
             }
 
         private:
             std::span<const Groundcover::GroundcoverEntry> mInstances;
             osg::Vec3f mChunkPosition;
+            osg::ref_ptr<SceneUtil::OcclusionCuller> mOcclusionCuller;
         };
 
         class DensityCalculator
@@ -446,7 +461,7 @@ namespace MWRender
             // Keep link to original mesh to keep it in cache
             SceneUtil::addTemplateRef(*group, temp);
 
-            InstancingVisitor visitor(entries, worldCenter);
+            InstancingVisitor visitor(entries, worldCenter, mOcclusionCuller);
             node->accept(visitor);
             group->addChild(node);
         }

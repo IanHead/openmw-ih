@@ -831,9 +831,8 @@ namespace MWRender
             };
             add(geometry.getVertexArray());
             result ^= geometry.getVertexArray() ? geometry.getVertexArray()->getNumElements() : 0;
-            add(geometry.getTexCoordArray(uvUnit));
-            if (uvUnit != 0)
-                add(geometry.getTexCoordArray(0));
+            for (const auto* uv : RenderAssets::uvChannelArrays(geometry, uvUnit))
+                add(uv);
             add(geometry.getColorArray());
             add(geometry.getNormalArray());
             for (const auto* channel : { geometry.getColorArray(), geometry.getNormalArray() })
@@ -1284,6 +1283,8 @@ namespace MWRender
         {
             bool mWater = false;
             std::optional<unsigned> mDiffuse, mMask;
+            // Legacy secondary stages: dark, detail, decal, emissive.
+            std::array<std::optional<unsigned>, 4> mLegacy;
         };
 
         template <class StateSet>
@@ -1294,6 +1295,13 @@ namespace MWRender
                 uniform->get(result.mWater);
             result.mDiffuse = RenderAssets::textureUnit(resolved, result.mWater ? "normalMap" : "diffuseMap");
             result.mMask = RenderAssets::textureUnit(resolved, result.mWater ? "reflectionMap" : "blendMap");
+            if (!result.mWater)
+            {
+                result.mLegacy[0] = RenderAssets::textureUnit(resolved, "darkMap");
+                result.mLegacy[1] = RenderAssets::textureUnit(resolved, "detailMap");
+                result.mLegacy[2] = RenderAssets::textureUnit(resolved, "decalMap");
+                result.mLegacy[3] = RenderAssets::textureUnit(resolved, "emissiveMap");
+            }
             return result;
         }
 
@@ -1309,6 +1317,9 @@ namespace MWRender
             };
             plan(textures.mDiffuse, allowPreview && !sky && !textures.mWater);
             plan(textures.mMask);
+            if (!textures.mWater)
+                for (const auto& unit : textures.mLegacy)
+                    plan(unit);
             int pass = 0;
             if (sky)
                 if (const auto* uniform = RenderAssets::nativeUniform(resolved, NativeUniform::Pass))
@@ -2377,6 +2388,45 @@ namespace MWRender
                 if (color->get(fog))
                     std::copy_n(fog.ptr(), 4, draw.mFogColor.begin());
             }
+            if (const auto* uniform = state.getUniform("particleSize"))
+            {
+                float value = 0;
+                if (uniform->get(value))
+                {
+                    draw.mParticleSize = value;
+                    draw.mSoftParticles = true;
+                }
+            }
+            if (const auto* uniform = state.getUniform("particleFade"))
+            {
+                bool value = false;
+                if (uniform->get(value))
+                    draw.mParticleFade = value;
+            }
+            if (const auto* uniform = state.getUniform("softFalloffDepth"))
+            {
+                float value = 0;
+                if (uniform->get(value))
+                    draw.mSoftFalloffDepth = value;
+            }
+            if (const auto* uniform = state.getUniform("waterEnabled"))
+            {
+                bool value = false;
+                if (uniform->get(value))
+                    draw.mWaterEnabled = value;
+            }
+            if (const auto* uniform = state.getUniform("waterHeight"))
+            {
+                float value = 0;
+                if (uniform->get(value))
+                    draw.mWaterHeight = value - Settings::fog().mNativeHeightFogBaseHeight;
+            }
+            if (const auto* uniform = state.getUniform("isReflection"))
+            {
+                bool value = false;
+                if (uniform->get(value))
+                    draw.mIsReflection = value;
+            }
         }
 
         struct State
@@ -2407,6 +2457,7 @@ namespace MWRender
             {
                 std::array<const osg::Texture2D*, 4> mMaps{};
                 std::array<std::optional<unsigned>, 4> mUnits{};
+                std::array<std::array<float, 6>, 4> mTransforms{};
                 const RenderAssets::PbrMaterial* mAuthored = nullptr;
                 bool mTerrainSpecularAlpha = false;
                 // Normal map alpha holds height (normalHeightMap / _nh pattern).
@@ -2420,24 +2471,34 @@ namespace MWRender
                 }
             } mPbr;
             std::uint64_t mPbrFrame = 0;
-            // What preparePbr derives for this state, per texture-coordinate
-            // layout of the drawing geometry (see pbrLayout). Most leaves of a
-            // material share one layout, so the maps resolve once per frame.
+            // Legacy secondary texture stages resolved per frame: dark, detail,
+            // decal, emissive.
+            std::array<std::optional<unsigned>, 4> mLegacyUnits;
+            std::array<std::array<float, 6>, 4> mLegacyTransforms{};
+            // What preparePbr derives for this state, per terrain-layer flag.
             struct PbrResolved
             {
                 std::uint64_t mFrame = 0;
-                std::uint16_t mLayout = 0;
                 bool mTerrainLayer = false;
                 bool mTerrainSpecularAlpha = false;
                 bool mNormalXY = false;
                 bool mParallax = false;
-                std::uint8_t mPbrAlternateUV = 0;
                 float mRoughness = -1;
                 float mMetalness = 0;
-                std::array<float, 6> mMaskUVTransform{};
                 std::array<Render::TextureHandle, 4> mPbrMaps{};
             };
             std::array<PbrResolved, 2> mPbrResolved{};
+            // Resolved secondary-map UV channels for a geometry channel layout.
+            struct SecondaryResolved
+            {
+                std::uint64_t mFrame = 0;
+                std::uint16_t mLayout = 0xffff;
+                std::array<std::uint8_t, 4> mLegacyUV{};
+                std::array<std::uint8_t, 4> mPbrUV{};
+                std::array<float, 6> mMaskUVTransform{};
+                std::array<float, 6> mUV2Transform{};
+            };
+            std::array<SecondaryResolved, 4> mSecondaryResolved{};
         };
 
         const MaterialTextures& materialTextures(State& cached)
@@ -2523,11 +2584,13 @@ namespace MWRender
         {
             State::PbrInputs prepared;
             const auto read = [&](std::string_view semantic, std::size_t slot) {
+                prepared.mTransforms[slot] = { 1, 0, 0, 0, 1, 0 };
                 if (const auto unit = RenderAssets::textureUnit(resolved, semantic))
                 {
                     prepared.mUnits[slot] = unit;
                     prepared.mMaps[slot] = dynamic_cast<const osg::Texture2D*>(
                         resolved.getTextureAttribute(*unit, osg::StateAttribute::TEXTURE));
+                    prepared.mTransforms[slot] = RenderAssets::textureTransform(resolved, *unit);
                 }
             };
             read("normalMap", 0);
@@ -2576,24 +2639,6 @@ namespace MWRender
                 const auto* map = inputs.mMaps[i];
                 if (!map || !map->getImage() || !map->getImage()->data())
                     continue;
-                // Close terrain and packed maps use diffuse-layer UVs. An
-                // object without a blend mask can also use its UV0 stream.
-                if (const auto unit = inputs.mUnits[i]; unit && !draw.mTerrainLayer && *unit != uvUnit)
-                {
-                    const auto* secondary = geometry.getTexCoordArray(0);
-                    const auto* coords = geometry.getTexCoordArray(*unit);
-                    if (!coords)
-                        coords = secondary;
-                    const auto transform = RenderAssets::textureTransform(state, *unit);
-                    if (coords != geometry.getTexCoordArray(uvUnit) || transform != draw.mUVTransform)
-                    {
-                        if (!secondary || coords != secondary || draw.mMaskTexture
-                            || (draw.mPbrAlternateUV && transform != draw.mMaskUVTransform))
-                            continue;
-                        draw.mPbrAlternateUV |= 1u << i;
-                        draw.mMaskUVTransform = transform;
-                    }
-                }
                 try
                 {
                     draw.mPbrMaps[i] = texture(map, false, mStreamMaterialTextures && draw.mLighting);
@@ -2614,48 +2659,17 @@ namespace MWRender
             }
         }
 
-        // Everything preparePbr reads from the geometry: for each map on a
-        // unit other than the diffuse one, whether its texture coordinates
-        // are the diffuse set and whether they are set zero.
-        static std::uint16_t pbrLayout(
-            const osg::Geometry& geometry, const State::PbrInputs& inputs, unsigned uvUnit, bool terrainLayer)
-        {
-            if (terrainLayer)
-                return 0;
-            const auto* primary = geometry.getTexCoordArray(uvUnit);
-            const auto* secondary = geometry.getTexCoordArray(0);
-            std::uint16_t layout = secondary ? 1 : 0;
-            for (std::size_t i = 0; i < inputs.mUnits.size(); ++i)
-            {
-                const auto unit = inputs.mUnits[i];
-                if (!unit || *unit == uvUnit)
-                    continue;
-                const auto* coords = geometry.getTexCoordArray(*unit);
-                if (!coords)
-                    coords = secondary;
-                layout |= static_cast<std::uint16_t>(((coords == primary ? 1u : 0u) | (coords == secondary ? 2u : 0u))
-                    << (1 + 2 * i));
-            }
-            return layout;
-        }
-
-        // preparePbr through the state's per-frame memo. The caller's draw is
-        // lit, and still holds the state's prepared values in every field
-        // preparePbr reads (terrain layer aside, which is part of the key).
         void resolvePbr(Render::Draw& draw, State& cached, const State::PbrInputs& inputs, unsigned uvUnit,
             const osg::Geometry& geometry)
         {
-            const auto layout = pbrLayout(geometry, inputs, uvUnit, draw.mTerrainLayer);
             State::PbrResolved* slot = nullptr;
             for (auto& entry : cached.mPbrResolved)
             {
-                if (entry.mFrame == mSerial && entry.mLayout == layout && entry.mTerrainLayer == draw.mTerrainLayer)
+                if (entry.mFrame == mSerial && entry.mTerrainLayer == draw.mTerrainLayer)
                 {
                     draw.mRoughness = entry.mRoughness;
                     draw.mMetalness = entry.mMetalness;
                     draw.mTerrainSpecularAlpha = entry.mTerrainSpecularAlpha;
-                    draw.mPbrAlternateUV = entry.mPbrAlternateUV;
-                    draw.mMaskUVTransform = entry.mMaskUVTransform;
                     draw.mPbrMaps = entry.mPbrMaps;
                     draw.mNormalXY = entry.mNormalXY;
                     draw.mParallax = entry.mParallax;
@@ -2667,16 +2681,140 @@ namespace MWRender
             preparePbr(draw, inputs, cached.mState, uvUnit, geometry);
             auto& entry = slot ? *slot : cached.mPbrResolved.back();
             entry.mFrame = mSerial;
-            entry.mLayout = layout;
             entry.mTerrainLayer = draw.mTerrainLayer;
             entry.mRoughness = draw.mRoughness;
             entry.mMetalness = draw.mMetalness;
             entry.mTerrainSpecularAlpha = draw.mTerrainSpecularAlpha;
-            entry.mPbrAlternateUV = draw.mPbrAlternateUV;
-            entry.mMaskUVTransform = draw.mMaskUVTransform;
             entry.mPbrMaps = draw.mPbrMaps;
             entry.mNormalXY = draw.mNormalXY;
             entry.mParallax = draw.mParallax;
+        }
+
+        // Assign every secondary texture stage to one of the three vertex UV
+        // streams and resolve the per-channel texture transforms. Stages whose
+        // coordinates are not among the imported streams (or that disagree with
+        // an already used transform) are dropped, as the previous two-stream
+        // implementation did for PBR alternate maps.
+        void resolveSecondaryMaps(Render::Draw& draw, State& cached, const osg::Geometry& geometry, unsigned uvUnit)
+        {
+            bool anyLegacy = false, anyPbr = false;
+            for (std::size_t i = 0; i < 4; ++i)
+            {
+                anyLegacy |= static_cast<bool>(draw.mLegacyMaps[i]);
+                anyPbr |= static_cast<bool>(draw.mPbrMaps[i]);
+            }
+            if (!anyLegacy && !anyPbr)
+                return;
+
+            const auto arrays = RenderAssets::uvChannelArrays(geometry, uvUnit);
+            const auto channelForUnit = [&](std::optional<unsigned> unit) -> int {
+                const osg::Array* coords = unit ? geometry.getTexCoordArray(*unit) : nullptr;
+                if (!coords)
+                    coords = geometry.getTexCoordArray(0);
+                if (!coords)
+                    return 0;
+                for (unsigned i = 0; i < arrays.size(); ++i)
+                    if (arrays[i] == coords)
+                        return static_cast<int>(i);
+                return -1;
+            };
+
+            const State::PbrInputs* pbr = anyPbr ? &pbrInputs(cached) : nullptr;
+            std::array<int, 4> legacyChannel{ 3, 3, 3, 3 }, pbrChannel{ 3, 3, 3, 3 };
+            std::uint16_t layout = 0;
+            for (std::size_t i = 0; i < 4; ++i)
+            {
+                if (draw.mLegacyMaps[i])
+                {
+                    const int channel = channelForUnit(cached.mLegacyUnits[i]);
+                    legacyChannel[i] = channel < 0 ? 3 : channel;
+                }
+                layout |= static_cast<std::uint16_t>(legacyChannel[i] & 3) << (2 * i);
+                if (draw.mPbrMaps[i])
+                {
+                    const int channel = pbr && pbr->mUnits[i] ? channelForUnit(pbr->mUnits[i]) : 0;
+                    pbrChannel[i] = channel < 0 ? 3 : channel;
+                }
+                layout |= static_cast<std::uint16_t>(pbrChannel[i] & 3) << (2 * (4 + i));
+            }
+
+            State::SecondaryResolved* slot = nullptr;
+            for (auto& entry : cached.mSecondaryResolved)
+                if (entry.mFrame == mSerial && entry.mLayout == layout)
+                {
+                    draw.mMaskUVTransform = entry.mMaskUVTransform;
+                    draw.mUV2Transform = entry.mUV2Transform;
+                    for (std::size_t i = 0; i < 4; ++i)
+                    {
+                        if (entry.mLegacyUV[i] < 3)
+                            draw.mLegacyUVChannels[i] = entry.mLegacyUV[i];
+                        else
+                        {
+                            draw.mLegacyMaps[i] = {};
+                            draw.mLegacyUVChannels[i] = 0;
+                        }
+                        if (entry.mPbrUV[i] < 3)
+                            draw.mPbrUVChannels[i] = entry.mPbrUV[i];
+                        else
+                        {
+                            draw.mPbrMaps[i] = {};
+                            draw.mPbrUVChannels[i] = 0;
+                        }
+                    }
+                    return;
+                }
+                else if (!slot && entry.mFrame != mSerial)
+                    slot = &entry;
+
+            std::array<std::array<float, 6>, 3> transforms{ draw.mUVTransform,
+                draw.mMaskUVTransform, draw.mUV2Transform };
+            std::array<bool, 3> claimed{ true, static_cast<bool>(draw.mMaskTexture), false };
+            const auto assign = [&](int desired, bool present, const std::array<float, 6>& transform) -> std::uint8_t {
+                if (!present || desired < 0 || desired >= 3)
+                    return 0xff;
+                if (desired == 0)
+                    return transform == transforms[0] ? std::uint8_t{ 0 } : std::uint8_t{ 0xff };
+                if (!claimed[desired])
+                {
+                    claimed[desired] = true;
+                    transforms[desired] = transform;
+                }
+                return transform == transforms[desired] ? static_cast<std::uint8_t>(desired)
+                                                        : std::uint8_t{ 0xff };
+            };
+            auto& entry = slot ? *slot : cached.mSecondaryResolved.back();
+            entry.mFrame = mSerial;
+            entry.mLayout = layout;
+            for (std::size_t i = 0; i < 4; ++i)
+            {
+                entry.mLegacyUV[i]
+                    = assign(legacyChannel[i], static_cast<bool>(draw.mLegacyMaps[i]), cached.mLegacyTransforms[i]);
+                const std::array<float, 6> pbrTransform
+                    = pbr && pbr->mUnits[i] ? pbr->mTransforms[i] : transforms[0];
+                entry.mPbrUV[i] = assign(pbrChannel[i], static_cast<bool>(draw.mPbrMaps[i]), pbrTransform);
+            }
+            entry.mMaskUVTransform = transforms[1];
+            entry.mUV2Transform = transforms[2];
+
+            draw.mMaskUVTransform = entry.mMaskUVTransform;
+            draw.mUV2Transform = entry.mUV2Transform;
+            for (std::size_t i = 0; i < 4; ++i)
+            {
+                if (entry.mLegacyUV[i] < 3)
+                    draw.mLegacyUVChannels[i] = entry.mLegacyUV[i];
+                else
+                {
+                    draw.mLegacyMaps[i] = {};
+                    draw.mLegacyUVChannels[i] = 0;
+                }
+                if (entry.mPbrUV[i] < 3)
+                    draw.mPbrUVChannels[i] = entry.mPbrUV[i];
+                else
+                {
+                    draw.mPbrMaps[i] = {};
+                    draw.mPbrUVChannels[i] = 0;
+                }
+            }
         }
 
         void prepareDraw(State& cached)
@@ -2739,6 +2877,29 @@ namespace MWRender
                     resolved.getTextureAttribute(*blendUnit, osg::StateAttribute::TEXTURE));
                 draw.mMaskTexture = texture(mask, false);
                 draw.mMaskUVTransform = RenderAssets::textureTransform(resolved, *blendUnit);
+            }
+            for (std::size_t i = 0; i < 4; ++i)
+            {
+                cached.mLegacyUnits[i] = water ? std::nullopt : textures.mLegacy[i];
+                cached.mLegacyTransforms[i] = { 1, 0, 0, 0, 1, 0 };
+                if (cached.mLegacyUnits[i])
+                {
+                    cached.mLegacyTransforms[i] = RenderAssets::textureTransform(resolved, *cached.mLegacyUnits[i]);
+                    if (const auto* source = dynamic_cast<const osg::Texture2D*>(resolved.getTextureAttribute(
+                            *cached.mLegacyUnits[i], osg::StateAttribute::TEXTURE));
+                        source && source->getImage())
+                    {
+                        try
+                        {
+                            draw.mLegacyMaps[i] = texture(source, false, mStreamMaterialTextures && draw.mLighting);
+                        }
+                        catch (const std::invalid_argument& error)
+                        {
+                            if (mWarnings.insert(error.what()).second)
+                                Log(Debug::Warning) << "Vulkan legacy material map: " << error.what();
+                        }
+                    }
+                }
             }
             draw.mDoubleSided = !(resolved.getMode(GL_CULL_FACE) & osg::StateAttribute::ON);
             // The cull result already contains the complete transform.
@@ -3145,6 +3306,12 @@ namespace MWRender
             bool mDepthSorted = false;
             // Diagnostics (category timings): a static surface.
             bool mStatic = false;
+            // Point-shadow caster: world transform before the light-relative
+            // view, so its cache signature is independent of flame wander.
+            const osg::Matrixd* mPointWorld = nullptr;
+            // A caster whose transform moved even though its data variance is
+            // static: throttle its shadow refresh on the dynamic cadence.
+            bool mPointDynamic = false;
         };
 
         // Statics (rocks, flora, architecture, paged chunks) blend into terrain;
@@ -3411,6 +3578,8 @@ namespace MWRender
                     draw.mVertexColorMode = 4;
                     draw.mUseVertexColor = true;
                 }
+                if (!mShadowCasting && !sky && !water && !particleSystem && geometry)
+                    resolveSecondaryMaps(draw, cached, *geometry, uvUnit);
                 draw.mSky = sky;
                 draw.mShadows.reset();
                 if (!mShadowCasting && !sky && !water && !particleSystem && draw.mLighting)
@@ -3499,6 +3668,9 @@ namespace MWRender
                     draw.mBlend = Render::BlendMode::Opaque;
                     draw.mFogEnd = 0;
                     draw.mShadowAlphaTest = alphaTest;
+                    draw.mLegacyMaps = {};
+                    draw.mLegacyUVChannels = {};
+                    draw.mPbrUVChannels = {};
                 }
                 if (mDepthReplay && request.mDepthSorted && !mShadowCasting && !request.mDistortion && !sky && !water
                     && !particleSystem && !draw.mInstances && draw.mDiffuse[3] >= 0.5f
@@ -3535,6 +3707,10 @@ namespace MWRender
                     replay.mInstances = {};
                     replay.mGroundcover.reset();
                     replay.mMaskTexture = {};
+                    replay.mLegacyMaps = {};
+                    replay.mLegacyUVChannels = {};
+                    replay.mPbrMaps = {};
+                    replay.mPbrUVChannels = {};
                     replay.mFogEnd = 0;
                     mDepthReplay->push_back(std::move(replay));
                 }
@@ -3572,7 +3748,7 @@ namespace MWRender
         };
 
         void queueLeaf(const osgUtil::RenderLeaf& leaf, DrawPlan& plan, bool sky, State* resolvedState = nullptr,
-            bool depthSorted = false)
+            bool depthSorted = false, const osg::Matrixd* pointWorld = nullptr, bool pointDynamic = false)
         {
             const auto* geometry = leaf.getDrawable()->asGeometry();
             const auto* particle = geometry ? nullptr : dynamic_cast<const osgParticle::ParticleSystem*>(leaf.getDrawable());
@@ -3676,6 +3852,8 @@ namespace MWRender
                 && isStaticSurface(mesh, *geometry);
             plan.mLeaves.back().mStatic = mCategoryTimings && !mShadowCasting && geometry && !terrain && !particle
                 && !sky && isStaticSurface(mesh, *geometry);
+            plan.mLeaves.back().mPointWorld = pointWorld;
+            plan.mLeaves.back().mPointDynamic = pointDynamic;
         }
 
         void bin(osgUtil::RenderBin& bin, DrawPlan& plan, bool parentSky = false, bool parentDepthSorted = false)
@@ -4203,6 +4381,7 @@ namespace MWRender
             double mRadius = 0;
             bool mBound = false;
             bool mDuplicate = false;
+            bool mPointDynamic = false;
         };
 
         // Static exterior point-shadow casters are reused across gathers: the
@@ -4283,7 +4462,15 @@ namespace MWRender
             // recover the model transform used relative to the light.
             const osg::Matrixd world = *leaf._modelview * inverseView;
             const bool rig = exactCast<SceneUtil::RigGeometry::RenderGeometry>(geometry) != nullptr;
-            const bool dynamic = rig || drawable->getDataVariance() == osg::Object::DYNAMIC;
+            // Armour and props attached to animated actor nodes are updated by
+            // the skeleton while keeping STATIC drawable variance.
+            bool actor = false;
+            for (const osg::Node* node = drawable; node && !actor; node = node->getNumParents() ? node->getParent(0) : nullptr)
+            {
+                const unsigned mask = node->getNodeMask();
+                actor = mask != ~0u && (mask & (Mask_Actor | Mask_Player)) != 0;
+            }
+            const bool dynamic = rig || actor || drawable->getDataVariance() == osg::Object::DYNAMIC;
             const auto computeBound = [&](osg::Vec3d& center, double& radius) {
                 center = {};
                 radius = 0;
@@ -4300,6 +4487,7 @@ namespace MWRender
             candidate.mLeaf = &leaf;
             candidate.mDrawable = drawable;
             candidate.mWorld = world;
+            candidate.mPointDynamic = dynamic;
             if (dynamic)
             {
                 auto& entries = mDynamicPointCasters[drawable];
@@ -4337,6 +4525,10 @@ namespace MWRender
                 if (matched->mGather == mPointGatherSerial)
                     return; // Duplicate across views: already queued.
                 matched->mGather = mPointGatherSerial;
+                // Use the stored transform, not the freshly recovered one:
+                // tiny view-matrix rounding changes would otherwise defeat
+                // point-shadow face caching every frame.
+                candidate.mWorld = matched->mWorld;
                 candidate.mCenter = matched->mCenter;
                 candidate.mRadius = matched->mRadius;
                 candidate.mBound = matched->mBound;
@@ -4349,6 +4541,7 @@ namespace MWRender
             entry.mBound = computeBound(entry.mCenter, entry.mRadius);
             entry.mGather = mPointGatherSerial;
             entries.push_back(entry);
+            candidate.mWorld = entry.mWorld;
             candidate.mCenter = entry.mCenter;
             candidate.mRadius = entry.mRadius;
             candidate.mBound = entry.mBound;
@@ -4457,7 +4650,7 @@ namespace MWRender
                     candidate.mLeaf->_traversalOrderNumber);
                 leaf->_parent = candidate.mLeaf->_parent;
                 slot.mSyntheticLeaves.emplace_back(leaf);
-                queueLeaf(*leaf, slot.mPlan, false);
+                queueLeaf(*leaf, slot.mPlan, false, nullptr, false, &candidate.mWorld, candidate.mPointDynamic);
             }
         }
 
@@ -4470,18 +4663,15 @@ namespace MWRender
             anyDynamic = false;
             std::uint64_t base = mixSignature(reinterpret_cast<std::uintptr_t>(slot.mSource), faceSize);
             base = mixSignature(base, mPointAtlasGeneration);
-            for (double value : { slot.mWorld.x(), slot.mWorld.y(), slot.mWorld.z(), slot.mRadius })
             {
-                const float narrowed = static_cast<float>(value);
+                const float narrowed = static_cast<float>(slot.mRadius);
                 std::uint32_t bits;
                 std::memcpy(&bits, &narrowed, sizeof(bits));
                 base = mixSignature(base, bits);
             }
             // Safety refresh roughly every two seconds, staggered per slot.
             base = mixSignature(base, (mSerial + index * 37) / 120);
-            std::array<std::uint64_t, 6> faces;
-            for (unsigned face = 0; face < 6; ++face)
-                faces[face] = mixSignature(base, face);
+            std::array<std::uint64_t, 6> faceCasters{};
             for (const auto& request : slot.mPlan.mLeaves)
             {
                 const osg::Drawable* drawable = request.mLeaf ? request.mLeaf->_drawable.get() : nullptr;
@@ -4496,16 +4686,23 @@ namespace MWRender
                 // are not a signal: occlusion culling attaches them to ordinary
                 // static drawables.
                 const auto* renderGeometry = exactCast<SceneUtil::RigGeometry::RenderGeometry>(request.mGeometry);
-                const bool dynamic = request.mParticles || !request.mGeometry
+                const bool dynamic = request.mParticles || !request.mGeometry || request.mPointDynamic
                     || drawable->getDataVariance() == osg::Object::DYNAMIC || renderGeometry;
                 if (renderGeometry)
                     caster = mixSignature(caster, renderGeometry->getPoseRevision());
                 else if (dynamic)
                     caster = mixSignature(caster, mSerial);
                 anyDynamic = anyDynamic || dynamic;
+                // Hash the world transform, not the light-relative one: a
+                // flickering light's sub-texel wander must not invalidate every
+                // face while its casters are unchanged. Large light movement
+                // invalidates the faces explicitly (cullPointShadows).
+                const osg::Matrixd world = request.mPointWorld
+                    ? *request.mPointWorld
+                    : osg::Matrixd(*modelView) * osg::Matrixd::translate(slot.mWorld);
                 for (unsigned i = 0; i < 16; ++i)
                 {
-                    const float element = static_cast<float>(modelView->ptr()[i]);
+                    const float element = static_cast<float>(world.ptr()[i]);
                     std::uint32_t bits;
                     std::memcpy(&bits, &element, sizeof(bits));
                     caster = mixSignature(caster, bits);
@@ -4519,10 +4716,16 @@ namespace MWRender
                     const double scale = std::sqrt(m(0, 0) * m(0, 0) + m(0, 1) * m(0, 1) + m(0, 2) * m(0, 2));
                     bound.set(osg::Vec3d(source.center()) * m, source.radius() * scale);
                 }
+                // Order-independent per-face accumulation: the candidate order
+                // can vary between the main and sun-shadow views without any
+                // caster having changed.
                 for (unsigned face = 0; face < 6; ++face)
                     if (!bound.valid() || pointFaceVisible(face, bound.center(), bound.radius()))
-                        faces[face] = mixSignature(faces[face], caster);
+                        faceCasters[face] += mixSignature(caster, 0x9e3779b97f4a7c15ull ^ face);
             }
+            std::array<std::uint64_t, 6> faces;
+            for (unsigned face = 0; face < 6; ++face)
+                faces[face] = mixSignature(mixSignature(base, face), faceCasters[face]);
             return faces;
         }
 
@@ -4842,21 +5045,42 @@ namespace MWRender
                 // morphs) refreshes on a shorter staggered cadence; reusing
                 // the cached faces between updates keeps a room with many
                 // static lights cheap even while actors animate.
-                if (mPointShadowCaching && !slot.mIncomplete
-                    && slot.mWorld == slot.mCulledWorld && slot.mRadius == slot.mCulledRadius
-                    && slot.mCulledGeneration == mPointAtlasGeneration)
+                // Flame wander is sub-texel: keep the faces and let shadow
+                // sampling follow the moving light until it drifts by half a
+                // shadow-map texel (or a caster changes on the next cadence).
+                const bool cacheReady = mPointShadowCaching && !slot.mIncomplete
+                    && slot.mCulledGeneration == mPointAtlasGeneration && slot.mCulledRadius == slot.mRadius;
+                bool refresh = !cacheReady;
+                if (cacheReady)
                 {
-                    // Static slots need every face to have matched before they
-                    // may skip; a dynamic slot always refreshes on its cadence
-                    // even when the last cull redrew some faces.
-                    const unsigned interval = slot.mDynamic ? kPointShadowDynamicInterval : 8;
-                    const bool maySkip = slot.mDynamic || slot.mClean;
-                    if (maySkip && (mSerial + i) % interval != 0)
+                    const double texel = 2.0 * std::max(slot.mRadius, 1.0) / static_cast<double>(faceSize);
+                    const double tolerance = 0.5 * texel;
+                    if ((slot.mWorld - slot.mCulledWorld).length2() > tolerance * tolerance)
+                        refresh = true;
+                    else
                     {
-                        slot.mFaceReuse.fill(true);
-                        slot.mReuse = true;
-                        continue;
+                        // Static slots need every face to have matched before
+                        // they may skip; a dynamic slot always refreshes on its
+                        // cadence even when the last cull redrew some faces.
+                        const unsigned interval = slot.mDynamic ? kPointShadowDynamicInterval : 8;
+                        const bool maySkip = slot.mDynamic || slot.mClean;
+                        if (maySkip && (mSerial + i) % interval != 0)
+                        {
+                            slot.mFaceReuse.fill(true);
+                            slot.mReuse = true;
+                            continue;
+                        }
                     }
+                }
+                if (refresh && mPointShadowCaching)
+                {
+                    slot.mRenderedSignature = {};
+                    slot.mFaceReuse.fill(false);
+                    slot.mReuse = false;
+                    slot.mClean = false;
+                    slot.mCulledWorld = slot.mWorld;
+                    slot.mCulledRadius = slot.mRadius;
+                    slot.mCulledGeneration = mPointAtlasGeneration;
                 }
                 if (fromViews)
                 {
@@ -4906,17 +5130,23 @@ namespace MWRender
                 mPointShadowCapture = false;
                 mShadowCasting = false;
                 // Unchanged since its last render: keep the atlas row as is.
-                slot.mSignature = pointShadowSignature(slot, i, faceSize, slot.mDynamic);
-                slot.mCulledWorld = slot.mWorld;
-                slot.mCulledRadius = slot.mRadius;
-                slot.mCulledGeneration = mPointAtlasGeneration;
+                bool dynamic = false;
+                slot.mSignature = pointShadowSignature(slot, i, faceSize, dynamic);
                 slot.mReuse = true;
+                unsigned changedFaces = 0;
                 for (unsigned face = 0; face < 6; ++face)
                 {
-                    slot.mFaceReuse[face] = mPointShadowCaching && slot.mRenderedSignature[face] != 0
-                        && slot.mSignature[face] == slot.mRenderedSignature[face];
+                    const bool hadSignature = slot.mRenderedSignature[face] != 0;
+                    const bool changed = hadSignature && slot.mSignature[face] != slot.mRenderedSignature[face];
+                    if (changed)
+                        ++changedFaces;
+                    slot.mFaceReuse[face] = mPointShadowCaching && hadSignature && !changed;
                     slot.mReuse = slot.mReuse && slot.mFaceReuse[face];
                 }
+                // Casters whose transform changes while their variance is static
+                // (armour on actors, animated props, re-culled shared geometry)
+                // keep the dynamic cadence so they do not redraw every frame.
+                slot.mDynamic = dynamic || changedFaces > 0;
                 slot.mClean = slot.mReuse;
             }
         }

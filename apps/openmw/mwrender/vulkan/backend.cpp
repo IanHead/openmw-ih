@@ -487,6 +487,8 @@ namespace MWRender::Vulkan
             std::shared_ptr<Image> mTerrainColor, mTerrainDepth;
             bool mTerrainColorInitialized = false, mTerrainDepthInitialized = false;
             VkFormat mTerrainColorFormat = VK_FORMAT_UNDEFINED;
+            // Per-pass opaque depth snapshots for soft particles, reused across frames.
+            std::vector<std::shared_ptr<Image>> mSoftDepths;
             // GPU occlusion tiles written by this frame, read after its fence.
             std::unique_ptr<Buffer> mOcclusionBuffer;
             std::uint64_t mOcclusionTag = 0;
@@ -658,7 +660,11 @@ namespace MWRender::Vulkan
             VkDescriptorSet mPbrDescriptor = VK_NULL_HANDLE;
             std::uint32_t mPbrFlags = 0;
             std::array<Image*, 2> mPbrTargets{};
+            // Set 4: legacy material maps (dark, detail, decal, emissive).
+            VkDescriptorSet mLegacyDescriptor = VK_NULL_HANDLE;
+            std::array<std::uint32_t, 4> mLegacySlots{};
             bool mTerrainBlend = false;
+            bool mSoftParticles = false;
             // PBR material (also with bindless maps, where mPbrDescriptor is null).
             bool mPbr = false;
             // Geometry bindings resolved once per frame: page buffers bound at
@@ -781,6 +787,9 @@ namespace MWRender::Vulkan
             bool mWaterColor = false;
             std::shared_ptr<Image> mWaterDepth{};
             bool mTerrainSnapshot = false;
+            // Soft particles in this pass sample its opaque depth snapshot.
+            bool mSoftParticles = false;
+            std::shared_ptr<Image> mSoftDepth{};
             // The upscaler reads this pass's depth after it ends.
             bool mUpscaleDepth = false;
             std::uint64_t mOcclusionTag = 0;
@@ -826,8 +835,17 @@ namespace MWRender::Vulkan
             // Must match sceneinstance.glsl; zero outside bindless mode.
             std::array<std::uint32_t, 4> mTextureSlots;
             std::array<std::uint32_t, 4> mPbrSlots;
+            std::array<float, 4> mUV2Row0;
+            std::array<float, 4> mUV2Row1;
+            std::array<std::uint32_t, 4> mLegacySlots;
+            // x: legacy map nibbles (channel + valid bit), y: PBR map UV
+            // channels (two bits each), z: legacy map gamma flags.
+            std::array<std::uint32_t, 4> mMapData;
+            // x: particle size, y: soft falloff depth, z: water height relative
+            // to the height-fog base, w: bit-cast soft-particle flags.
+            std::array<float, 4> mSoftParams;
         };
-        static_assert(sizeof(InstanceData) == 480);
+        static_assert(sizeof(InstanceData) == 560);
 
         std::vector<std::uint32_t> readShader(const std::filesystem::path& path)
         {
@@ -1076,6 +1094,7 @@ namespace MWRender::Vulkan
             VkDescriptorSet dataDescriptor(Frame& frame, const Render::ShadowSet* shadows);
             void preparePointShadows(Frame& frame, std::span<const Render::Pass> passes);
             void prepareTerrainSnapshot(Frame& frame);
+            void prepareSoftParticleSnapshots(Frame& frame);
             void initializeSnapshots(Frame& frame);
             void copyColor(VkCommandBuffer commands, VkImage source, VkImageLayout layout,
                 VkPipelineStageFlags sourceStages, Image& destination, bool& initialized,
@@ -1203,6 +1222,7 @@ namespace MWRender::Vulkan
                 VkDescriptorSetLayout layout, std::uint32_t bindings,
                 std::vector<std::shared_ptr<DescriptorPage>>& pages);
             const PbrDescriptor& pbrDescriptor(Frame& frame, const Render::Draw& draw);
+            const PbrDescriptor& legacyDescriptor(Frame& frame, const Render::Draw& draw);
             VkSampler sampler(Render::SamplerState state);
 
             Render::BackendOptions mOptions;
@@ -1235,6 +1255,8 @@ namespace MWRender::Vulkan
             // White in both bindings, for every draw before the water snapshot.
             std::shared_ptr<DescriptorPage> mEmptyWaterPage;
             VkDescriptorSet mEmptyWaterSet = VK_NULL_HANDLE;
+            // Set 5 default: white texture until the pass's opaque depth copy.
+            VkDescriptorSet mEmptySoftDepthSet = VK_NULL_HANDLE;
             VkPipelineLayout mPipelineLayout = VK_NULL_HANDLE;
             VkPipelineLayout mPbrPipelineLayout = VK_NULL_HANDLE;
             VkDescriptorSetLayout mPbrLayout = VK_NULL_HANDLE;
@@ -1275,6 +1297,15 @@ namespace MWRender::Vulkan
             std::map<PbrDescriptorKey, std::shared_ptr<PbrDescriptor>> mPbrDescriptors;
             Render::CacheSweep<decltype(mPbrDescriptors)> mPbrDescriptorSweep;
             Render::FrameCache<PbrDescriptorKey, const PbrDescriptor*, PbrDescriptorHash> mFramePbrDescriptors;
+            // Set 4 legacy material maps.
+            VkDescriptorSetLayout mExtraLayout = VK_NULL_HANDLE;
+            std::vector<std::shared_ptr<DescriptorPage>> mLegacyPools;
+            std::shared_ptr<DescriptorPage> mEmptyLegacyPage;
+            VkDescriptorSet mEmptyLegacySet = VK_NULL_HANDLE;
+            PbrDescriptor mEmptyLegacyDescriptor;
+            std::map<PbrDescriptorKey, std::shared_ptr<PbrDescriptor>> mLegacyDescriptors;
+            Render::CacheSweep<decltype(mLegacyDescriptors)> mLegacyDescriptorSweep;
+            Render::FrameCache<PbrDescriptorKey, const PbrDescriptor*, PbrDescriptorHash> mFrameLegacyDescriptors;
             std::array<Frame, FramesInFlight> mFrames;
             std::size_t mFrameIndex = 0;
             std::uint64_t mSubmission = 0;
@@ -1422,6 +1453,8 @@ namespace MWRender::Vulkan
                     page->mShuttingDown = true;
                 for (const auto& page : mWaterPools)
                     page->mShuttingDown = true;
+                for (const auto& page : mLegacyPools)
+                    page->mShuttingDown = true;
                 if (mBindless)
                     mBindless->mShuttingDown = true;
                 for (auto& frame : mFrames)
@@ -1474,6 +1507,11 @@ namespace MWRender::Vulkan
                 mEmptyWaterSet = VK_NULL_HANDLE;
                 mEmptyWaterPage.reset();
                 mWaterPools.clear();
+                mEmptySoftDepthSet = VK_NULL_HANDLE;
+                mLegacyDescriptors.clear();
+                mEmptyLegacySet = VK_NULL_HANDLE;
+                mEmptyLegacyPage.reset();
+                mLegacyPools.clear();
                 mSamplers.clear();
                 for (const auto shader : mShaderModules)
                     vkDestroyShaderModule(mDevice, shader, nullptr);
@@ -1487,6 +1525,7 @@ namespace MWRender::Vulkan
                 vkDestroyDescriptorSetLayout(mDevice, mPbrLayout, nullptr);
                 vkDestroyDescriptorSetLayout(mDevice, mDescriptorLayout, nullptr);
                 vkDestroyDescriptorSetLayout(mDevice, mWaterLayout, nullptr);
+                vkDestroyDescriptorSetLayout(mDevice, mExtraLayout, nullptr);
                 vkDestroyDescriptorPool(mDevice, mDataPool, nullptr);
                 vkDestroyDescriptorSetLayout(mDevice, mDataLayout, nullptr);
                 if (mBindless)
@@ -1570,9 +1609,27 @@ namespace MWRender::Vulkan
                 mBindless->write(0, mBindless->mFallback);
             }
             {
-                const auto& white = *mTextures.get(mWhiteTexture);
+                const auto& whiteImage = *mTextures.get(mWhiteTexture);
                 std::tie(mEmptyWaterPage, mEmptyWaterSet) = allocateMaterialSet(mWaterLayout, 2, mWaterPools);
-                writeWaterSet(mEmptyWaterSet, white, white);
+                writeWaterSet(mEmptyWaterSet, whiteImage, whiteImage);
+                std::tie(mEmptyLegacyPage, mEmptyLegacySet) = allocateMaterialSet(mExtraLayout, 4, mLegacyPools);
+                const VkDescriptorImageInfo legacyInfo{ whiteImage.mSampler, whiteImage.mView,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                std::array<VkWriteDescriptorSet, 4> writes{};
+                for (std::uint32_t i = 0; i < writes.size(); ++i)
+                {
+                    auto& write = writes[i];
+                    write = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+                    write.dstSet = mEmptyLegacySet;
+                    write.dstBinding = i;
+                    write.descriptorCount = 1;
+                    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                    write.pImageInfo = &legacyInfo;
+                }
+                vkUpdateDescriptorSets(mDevice, writes.size(), writes.data(), 0, nullptr);
+                mEmptyLegacyDescriptor.mSlots = { whiteImage.mBindlessSlot, whiteImage.mBindlessSlot,
+                    whiteImage.mBindlessSlot, whiteImage.mBindlessSlot };
+                mEmptySoftDepthSet = whiteImage.mDescriptor;
             }
             std::array<Render::Vertex, 3> vertices{};
             vertices[0].mPosition = { -1, -1, 0 };
@@ -2032,7 +2089,20 @@ namespace MWRender::Vulkan
             pool.poolSizeCount = dataSizes.size();
             pool.pPoolSizes = dataSizes.data();
             check(vkCreateDescriptorPool(mDevice, &pool, nullptr, &mDataPool), "Create frame data descriptor pool");
-            std::array materialLayouts{ mDescriptorLayout, mDescriptorLayout, mDataLayout, mWaterLayout };
+            {
+                std::array<VkDescriptorSetLayoutBinding, 4> extra{};
+                for (std::uint32_t i = 0; i < extra.size(); ++i)
+                {
+                    extra[i] = binding;
+                    extra[i].binding = i;
+                }
+                descriptor.bindingCount = static_cast<std::uint32_t>(extra.size());
+                descriptor.pBindings = extra.data();
+                check(vkCreateDescriptorSetLayout(mDevice, &descriptor, nullptr, &mExtraLayout),
+                    "Create Vulkan legacy material texture layout");
+            }
+            std::array<VkDescriptorSetLayout, 6> materialLayouts6{ mDescriptorLayout, mDescriptorLayout,
+                mDataLayout, mWaterLayout, mExtraLayout, mDescriptorLayout };
             if (mBindless)
             {
                 // Set 0 becomes the global texture array (bound once per pass).
@@ -2071,10 +2141,10 @@ namespace MWRender::Vulkan
                 arraySet.descriptorSetCount = 1;
                 arraySet.pSetLayouts = &mBindless->mLayout;
                 check(vkAllocateDescriptorSets(mDevice, &arraySet, &mBindless->mSet), "Allocate bindless textures");
-                materialLayouts[0] = mBindless->mLayout;
+                materialLayouts6[0] = mBindless->mLayout;
             }
-            layout.setLayoutCount = materialLayouts.size();
-            layout.pSetLayouts = materialLayouts.data();
+            layout.setLayoutCount = materialLayouts6.size();
+            layout.pSetLayouts = materialLayouts6.data();
             const VkPushConstantRange sceneConstants{ VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                 32 + sizeof(Render::SceneEnvironment) };
             static_assert(32 + sizeof(Render::SceneEnvironment) <= 128);
@@ -2093,7 +2163,9 @@ namespace MWRender::Vulkan
                 descriptor.pBindings = maps.data();
                 check(vkCreateDescriptorSetLayout(mDevice, &descriptor, nullptr, &mPbrLayout),
                     "Create Vulkan PBR texture layout");
-                materialLayouts[3] = mPbrLayout;
+                materialLayouts6[3] = mPbrLayout;
+                layout.setLayoutCount = materialLayouts6.size();
+                layout.pSetLayouts = materialLayouts6.data();
                 check(vkCreatePipelineLayout(mDevice, &layout, nullptr, &mPbrPipelineLayout),
                     "Create Vulkan PBR pipeline layout");
             }
@@ -2624,6 +2696,68 @@ namespace MWRender::Vulkan
             entry->mSubmission = mSubmission;
             entry->mMapFlags = flags;
             entry->mTargets = targets;
+            entry->mSlots = slots;
+            prepared = entry.get();
+            return *prepared;
+        }
+
+        const PbrDescriptor& VulkanBackend::legacyDescriptor(Frame& frame, const Render::Draw& draw)
+        {
+            PbrDescriptorKey key{};
+            bool any = false;
+            for (std::size_t i = 0; i < key.size(); ++i)
+                if (const auto handle = draw.mLegacyMaps[i])
+                {
+                    key[i] = (std::uint64_t{ handle.mGeneration } << 32) | handle.mIndex;
+                    any = true;
+                }
+            if (!any)
+                return mEmptyLegacyDescriptor;
+            auto [prepared, inserted] = mFrameLegacyDescriptors.getOrCreate(key);
+            if (!inserted)
+                return *prepared;
+            auto& entry = mLegacyDescriptors[key];
+            std::array<VkDescriptorImageInfo, 4> images{};
+            std::array<std::uint32_t, 4> slots{};
+            for (std::size_t i = 0; i < images.size(); ++i)
+            {
+                const auto image = mTextures.get(
+                    key[i] ? draw.mLegacyMaps[i] : mWhiteTexture, "Invalid or expired Vulkan material texture handle");
+                if (image->mAspect != VK_IMAGE_ASPECT_COLOR_BIT)
+                    throw std::invalid_argument("Legacy material map must be a colour texture");
+                slots[i] = image->mBindlessSlot;
+                if (!entry)
+                    images[i] = { image->mSampler, image->mView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                if (image->mLastSubmission != mSubmission)
+                {
+                    frame.mResources.push_back(image);
+                    image->mLastSubmission = mSubmission;
+                }
+            }
+            if (!entry && mBindless)
+                entry = std::make_shared<PbrDescriptor>();
+            if (!entry)
+            {
+                auto descriptor = std::make_shared<PbrDescriptor>();
+                auto [page, set] = allocateMaterialSet(mExtraLayout, images.size(), mLegacyPools);
+                descriptor->mPage = std::move(page);
+                descriptor->mSet = set;
+                std::array<VkWriteDescriptorSet, 4> writes{};
+                for (std::uint32_t i = 0; i < writes.size(); ++i)
+                {
+                    auto& write = writes[i];
+                    write = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+                    write.dstSet = set;
+                    write.dstBinding = i;
+                    write.descriptorCount = 1;
+                    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                    write.pImageInfo = &images[i];
+                }
+                vkUpdateDescriptorSets(mDevice, writes.size(), writes.data(), 0, nullptr);
+                entry = std::move(descriptor);
+            }
+            frame.mResources.push_back(entry);
+            entry->mSubmission = mSubmission;
             entry->mSlots = slots;
             prepared = entry.get();
             return *prepared;
@@ -3408,6 +3542,30 @@ namespace MWRender::Vulkan
             }
             frame.mResources.push_back(frame.mTerrainColor);
             frame.mResources.push_back(frame.mTerrainDepth);
+        }
+
+        void VulkanBackend::prepareSoftParticleSnapshots(Frame& frame)
+        {
+            if (frame.mSoftDepths.size() < mPreparedPasses.size())
+                frame.mSoftDepths.resize(mPreparedPasses.size());
+            for (std::size_t i = 0; i < mPreparedPasses.size(); ++i)
+            {
+                auto& pass = mPreparedPasses[i];
+                if (!pass.mSoftParticles)
+                    continue;
+                if (pass.mTarget && !pass.mTarget->mDepth)
+                {
+                    pass.mSoftParticles = false;
+                    continue;
+                }
+                const auto width = pass.mTarget ? pass.mTarget->mWidth : mExtent.width;
+                const auto height = pass.mTarget ? pass.mTarget->mHeight : mExtent.height;
+                auto& snapshot = frame.mSoftDepths[i];
+                if (!snapshot || snapshot->mWidth != width || snapshot->mHeight != height)
+                    snapshot = createDepthSnapshot(width, height);
+                pass.mSoftDepth = snapshot;
+                frame.mResources.push_back(snapshot);
+            }
         }
 
         void VulkanBackend::initializeSnapshots(Frame& frame)
@@ -5429,13 +5587,14 @@ namespace MWRender::Vulkan
                 { 2, 0, VK_VERTEX_INPUT_RATE_INSTANCE },
             } };
             constexpr std::uint32_t row = 4 * sizeof(float);
-            const std::array<VkVertexInputAttributeDescription, 16> attributes{ {
+            const std::array<VkVertexInputAttributeDescription, 17> attributes{ {
                 { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Render::Vertex, mPosition) },
                 { 1, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Render::Vertex, mUV) },
                 { 2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(Render::Vertex, mColor) },
                 { 3, 0, VK_FORMAT_R32_SFLOAT, offsetof(Render::Vertex, mAlpha) },
                 { 4, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Render::Vertex, mMaskUV) },
                 { 5, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Render::Vertex, mNormal) },
+                { 16, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Render::Vertex, mUV2) },
                 { 6, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0 },
                 { 7, 1, VK_FORMAT_R32G32B32A32_SFLOAT, row },
                 { 8, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 2 * row },
@@ -5451,7 +5610,7 @@ namespace MWRender::Vulkan
                 VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
             vertex.vertexBindingDescriptionCount = instanced ? 3 : 1;
             vertex.pVertexBindingDescriptions = bindings.data();
-            vertex.vertexAttributeDescriptionCount = instanced ? 16 : 6;
+            vertex.vertexAttributeDescriptionCount = instanced ? 17 : 7;
             vertex.pVertexAttributeDescriptions = attributes.data();
             auto assembly = vkInfo<VkPipelineInputAssemblyStateCreateInfo>(
                 VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO);
@@ -5962,6 +6121,7 @@ namespace MWRender::Vulkan
                 && next.mRasterKey == first.mRasterKey
                 && next.mDepthBias == first.mDepthBias && next.mFog == first.mFog
                 && next.mDataDescriptor == first.mDataDescriptor && next.mPbrDescriptor == first.mPbrDescriptor
+                && next.mLegacyDescriptor == first.mLegacyDescriptor
                 && next.mTerrainBlend == first.mTerrainBlend && next.mWater == first.mWater
                 && !next.mClearDepthBefore && next.mVertexBuffer == first.mVertexBuffer
                 && next.mVertexBinding == first.mVertexBinding && next.mIndexBuffer == first.mIndexBuffer
@@ -6057,6 +6217,7 @@ namespace MWRender::Vulkan
                             std::uint64_t hash = mix(draw.mPipeline, draw.mRasterKey);
                             hash = mix(hash, handleBits(draw.mDataDescriptor));
                             hash = mix(hash, handleBits(draw.mPbrDescriptor));
+                            hash = mix(hash, handleBits(draw.mLegacyDescriptor));
                             hash = mix(hash, handleBits(draw.mVertexBuffer));
                             hash = mix(hash, handleBits(draw.mIndexBuffer));
                             if (!mBindless)
@@ -6424,6 +6585,7 @@ namespace MWRender::Vulkan
             mFrameDraws.clear();
             mShadowDescriptors.beginFrame();
             mFramePbrDescriptors.beginFrame();
+            mFrameLegacyDescriptors.beginFrame();
             mPreparedPasses.clear();
             for (const auto& pass : passes)
             {
@@ -6579,6 +6741,14 @@ namespace MWRender::Vulkan
                     const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(100);
                     mPbrDescriptorSweep.sweep(
                         mPbrDescriptors,
+                        [&](const auto& item) { return !item.second || item.second->mSubmission + 300 < mSubmission; },
+                        [&] { return std::chrono::steady_clock::now() >= deadline; });
+                }
+                if (!mLegacyDescriptors.empty())
+                {
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(100);
+                    mLegacyDescriptorSweep.sweep(
+                        mLegacyDescriptors,
                         [&](const auto& item) { return !item.second || item.second->mSubmission + 300 < mSubmission; },
                         [&] { return std::chrono::steady_clock::now() >= deadline; });
                 }
@@ -6876,6 +7046,16 @@ namespace MWRender::Vulkan
                 }
                 mPrepared.back().mTerrainLayer = draw.mTerrainLayer;
                 mPrepared.back().mEffectDepthReplay = draw.mEffectDepthReplay;
+                {
+                    const bool surfaceMaterial = material == MaterialShader::Surface
+                        || material == MaterialShader::SolidSurface || material == MaterialShader::SurfaceShadowed
+                        || material == MaterialShader::SolidSurfaceShadowed
+                        || (isPbr(material) && material != MaterialShader::PbrBake);
+                    mPrepared.back().mSoftParticles = draw.mSoftParticles && surfaceMaterial
+                        && !draw.mEffectDepthReplay && (!destination || destination->mDepth);
+                    if (mPrepared.back().mSoftParticles)
+                        mPreparedPasses[drawPass].mSoftParticles = true;
+                }
                 // Blending reads PBR instance flags; it never applies to the terrain itself.
                 mPrepared.back().mTerrainBlend = draw.mTerrainBlend && isPbr(material) && !draw.mTerrainLayer
                     && mPreparedPasses[drawPass].mTerrainSnapshot && material != MaterialShader::PbrBake;
@@ -6907,7 +7087,6 @@ namespace MWRender::Vulkan
                         flags |= 16384u;
                     if (draw.mPbrBakedTerrain)
                         flags |= 262144u;
-                    flags |= (std::uint32_t{ draw.mPbrAlternateUV } & 15u) << 19;
                     if (draw.mParallax)
                         flags |= PbrFlagParallax;
                     // Colour and alpha are both weighted by source alpha.
@@ -6916,6 +7095,11 @@ namespace MWRender::Vulkan
                         flags |= PbrFlagSkipTransparent;
                     prepared.mPbrFlags = flags;
                 }
+                const auto& legacyBinding = legacyDescriptor(frame, draw);
+                auto& legacyPrepared = mPrepared.back();
+                legacyPrepared.mLegacyDescriptor
+                    = mBindless ? VK_NULL_HANDLE : (legacyBinding.mSet ? legacyBinding.mSet : mEmptyLegacySet);
+                legacyPrepared.mLegacySlots = legacyBinding.mSlots;
             }
             if (draws.size() > frame.mInstanceCapacity)
             {
@@ -7039,6 +7223,7 @@ namespace MWRender::Vulkan
                     mLightData.size() * sizeof(Render::PointLight));
             preparePointShadows(frame, passes);
             prepareTerrainSnapshot(frame);
+            prepareSoftParticleSnapshots(frame);
             for (std::size_t i = 0; i < draws.size(); ++i)
                 mPrepared[i].mDataDescriptor = dataDescriptor(frame, draws[i]->mShadows.get());
             // Instance records are written straight into the mapped upload
@@ -7082,6 +7267,38 @@ namespace MWRender::Vulkan
                         | (prepared.mClusteredLights ? ClusteredLightsFlag : 0u),
                     draw.mUseVertexColor ? draw.mVertexColorMode : 0u };
                 instance.mTextureSlots = { prepared.mTextureSlots[0], prepared.mTextureSlots[1], 0u, 0u };
+                instance.mUV2Row0 = { draw.mUV2Transform[0], draw.mUV2Transform[1], draw.mUV2Transform[2], 0.f };
+                instance.mUV2Row1 = { draw.mUV2Transform[3], draw.mUV2Transform[4], draw.mUV2Transform[5], 0.f };
+                instance.mLegacySlots
+                    = { prepared.mLegacySlots[0], prepared.mLegacySlots[1], prepared.mLegacySlots[2],
+                          prepared.mLegacySlots[3] };
+                {
+                    std::uint32_t legacyInfo = 0, pbrChannels = 0, legacyGamma = 0;
+                    for (std::size_t map = 0; map < 4; ++map)
+                    {
+                        if (draw.mLegacyMaps[map])
+                        {
+                            legacyInfo |= (4u | (static_cast<std::uint32_t>(draw.mLegacyUVChannels[map]) & 3u))
+                                << (4 * map);
+                            const auto image = mTextures.get(draw.mLegacyMaps[map]);
+                            if (image && !image->mSrgb)
+                                legacyGamma |= 1u << map;
+                        }
+                        pbrChannels
+                            |= (static_cast<std::uint32_t>(draw.mPbrUVChannels[map]) & 3u) << (2 * map);
+                    }
+                    instance.mMapData = { legacyInfo, pbrChannels, legacyGamma, 0u };
+                }
+                {
+                    std::uint32_t flags = 0;
+                    if (prepared.mSoftParticles)
+                        flags = 1u | (draw.mParticleFade ? 2u : 0u) | (draw.mWaterEnabled ? 4u : 0u)
+                            | (draw.mIsReflection ? 8u : 0u);
+                    instance.mSoftParams
+                        = { prepared.mSoftParticles ? draw.mParticleSize : 0.f,
+                              prepared.mSoftParticles ? draw.mSoftFalloffDepth : 0.f,
+                              prepared.mSoftParticles ? draw.mWaterHeight : 0.f, std::bit_cast<float>(flags) };
+                }
                 if (const auto shader
                     = static_cast<MaterialShader>((prepared.mPipeline % PipelinesPerTarget) / RasterKeys);
                     shader == MaterialShader::Shadow || shader == MaterialShader::ShadowSolid)
@@ -7321,7 +7538,7 @@ namespace MWRender::Vulkan
                 const auto targetSlot = view.mTarget ? static_cast<std::size_t>(view.mTarget->mTargetFormat) : 0;
                 // Water and terrain snapshots copy depth mid-pass; keep it stored.
                 const bool storeDepth = view.mWater || view.mTerrainSnapshot || view.mUpscaleDepth
-                    || view.mOcclusionTag != 0 || view.mAmbientOcclusion;
+                    || view.mOcclusionTag != 0 || view.mAmbientOcclusion || view.mSoftParticles;
                 const bool discardDepth = view.mDiscardDepthAfter && view.mTarget && view.mTarget->mDepth
                     && !storeDepth && !view.mPreserveWorldDepth;
                 const bool partialTarget = depthHasContent && !discardDepth && mTargetPasses[targetSlot].mResume
@@ -7383,6 +7600,10 @@ namespace MWRender::Vulkan
                 std::optional<std::array<float, 2>> boundDepthBias;
                 const auto emptyDepth = mEmptyWaterSet;
                 VkDescriptorSet boundExtra = VK_NULL_HANDLE;
+                VkDescriptorSet boundLegacy = VK_NULL_HANDLE;
+                bool boundLegacyPbr = false;
+                VkDescriptorSet boundSoftDepth = VK_NULL_HANDLE;
+                bool boundSoftDepthPbr = false;
                 if (!mPrepared.empty())
                 {
                     vkCmdBindDescriptorSets(frame.mCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, mPipelineLayout, 3, 1,
@@ -7413,6 +7634,8 @@ namespace MWRender::Vulkan
                 bool savedWorldDepth = false;
                 bool savedWaterDepth = false;
                 bool savedTerrain = false;
+                bool savedSoftDepth = false;
+                bool softDepthInitialized = false;
                 // Per-category GPU timings: consecutive bottom-of-pipe
                 // timestamps delimit the regions; one is written whenever the
                 // kind of content being recorded changes.
@@ -7618,6 +7841,10 @@ namespace MWRender::Vulkan
                     boundRaster = std::numeric_limits<std::size_t>::max();
                     boundDepthBias.reset();
                     boundData = VK_NULL_HANDLE;
+                    boundLegacy = VK_NULL_HANDLE;
+                    boundLegacyPbr = false;
+                    boundSoftDepth = VK_NULL_HANDLE;
+                    boundSoftDepthPbr = false;
                     boundVertices = VK_NULL_HANDLE;
                     boundIndices = VK_NULL_HANDLE;
                     boundFog.reset();
@@ -7668,11 +7895,36 @@ namespace MWRender::Vulkan
                     boundPipeline = VK_NULL_HANDLE;
                     boundRaster = std::numeric_limits<std::size_t>::max();
                     boundDepthBias.reset();
+                    boundLegacy = VK_NULL_HANDLE;
+                    boundLegacyPbr = false;
+                    boundSoftDepth = VK_NULL_HANDLE;
+                    boundSoftDepthPbr = false;
                 }
                 for (std::size_t position = 0; position < mDrawOrder.size();)
                 {
                     const std::size_t first = mDrawOrder[position];
                     const auto& draw = mPrepared[first];
+                    if (view.mSoftParticles && view.mSoftDepth && !savedSoftDepth
+                        && (draw.mSoftParticles || draw.mClearDepthBefore))
+                    {
+                        // Opaque scene depth before blended/particle draws, for
+                        // soft particle intersection fades (OpenGL opaqueDepthTex).
+                        markCategory(static_cast<int>(TimingCategory::Transparent));
+                        vkCmdEndRenderPass(frame.mCommands);
+                        const auto& depthSource = view.mTarget ? view.mTarget->mDepth : mDepthImages[mFrameIndex];
+                        copyDepth(frame.mCommands, *depthSource, *view.mSoftDepth, softDepthInitialized, &scissor);
+                        resume(view.mTarget ? mTargetPasses[targetSlot].mResume : mMainResumePass);
+                        savedSoftDepth = true;
+                        vkCmdSetViewport(frame.mCommands, 0, 1, &viewport);
+                        vkCmdSetScissor(frame.mCommands, 0, 1, &scissor);
+                        boundPipeline = VK_NULL_HANDLE;
+                        boundRaster = std::numeric_limits<std::size_t>::max();
+                        boundDepthBias.reset();
+                        boundLegacy = VK_NULL_HANDLE;
+                        boundLegacyPbr = false;
+                        boundSoftDepth = VK_NULL_HANDLE;
+                        boundSoftDepthPbr = false;
+                    }
                     if (draw.mClearDepthBefore && view.mPreserveWorldDepth && view.mTarget && view.mTarget->mWorldDepth
                         && !savedWorldDepth)
                     {
@@ -7804,7 +8056,8 @@ namespace MWRender::Vulkan
                                 || next.mRasterKey != draw.mRasterKey || next.mIndexCount != draw.mIndexCount
                                 || next.mFog != draw.mFog || next.mDepthBias != draw.mDepthBias
                                 || next.mDataDescriptor != draw.mDataDescriptor
-                                || next.mPbrDescriptor != draw.mPbrDescriptor || next.mClearDepthBefore
+                                || next.mPbrDescriptor != draw.mPbrDescriptor
+                                || next.mLegacyDescriptor != draw.mLegacyDescriptor || next.mClearDepthBefore
                                 || next.mTerrainBlend != draw.mTerrainBlend
                                 || (!mBindless && (next.mTexture != draw.mTexture || next.mMask != draw.mMask)))
                                 break;
@@ -7872,6 +8125,31 @@ namespace MWRender::Vulkan
                         vkCmdBindDescriptorSets(frame.mCommands, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             draw.mPbrDescriptor ? mPbrPipelineLayout : mPipelineLayout, 3, 1, &boundExtra, 0, nullptr);
                         ++mDrawStats.mStateBinds;
+                    }
+                    if (!mBindless)
+                    {
+                        const bool pbrLayout = draw.mPbrDescriptor != VK_NULL_HANDLE;
+                        if (boundLegacy != draw.mLegacyDescriptor || boundLegacyPbr != pbrLayout)
+                        {
+                            boundLegacy = draw.mLegacyDescriptor;
+                            boundLegacyPbr = pbrLayout;
+                            vkCmdBindDescriptorSets(frame.mCommands, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                pbrLayout ? mPbrPipelineLayout : mPipelineLayout, 4, 1, &boundLegacy, 0, nullptr);
+                            ++mDrawStats.mStateBinds;
+                        }
+                    }
+                    {
+                        const VkDescriptorSet softDepthSet
+                            = savedSoftDepth && view.mSoftDepth ? view.mSoftDepth->mDescriptor : mEmptySoftDepthSet;
+                        const bool pbrLayout = draw.mPbrDescriptor != VK_NULL_HANDLE;
+                        if (boundSoftDepth != softDepthSet || boundSoftDepthPbr != pbrLayout)
+                        {
+                            boundSoftDepth = softDepthSet;
+                            boundSoftDepthPbr = pbrLayout;
+                            vkCmdBindDescriptorSets(frame.mCommands, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                pbrLayout ? mPbrPipelineLayout : mPipelineLayout, 5, 1, &boundSoftDepth, 0, nullptr);
+                            ++mDrawStats.mStateBinds;
+                        }
                     }
                     if (boundVertices != draw.mVertexBuffer || boundVertexOffset != draw.mVertexBinding)
                     {

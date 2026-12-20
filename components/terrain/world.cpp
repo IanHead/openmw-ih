@@ -161,4 +161,10 @@ namespace Terrain
         return mHeightCullCallback;
     }
 
+    void World::setOcclusionCuller(SceneUtil::OcclusionCuller* culler)
+    {
+        if (mChunkManager)
+            mChunkManager->setOcclusionCuller(culler);
+    }
+
 }

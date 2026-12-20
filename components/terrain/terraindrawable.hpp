@@ -18,6 +18,7 @@ namespace osgUtil
 namespace SceneUtil
 {
     class LightListCallback;
+    class OcclusionCuller;
 }
 
 namespace Terrain
@@ -54,6 +55,9 @@ namespace Terrain
 
         void setLightListCallback(SceneUtil::LightListCallback* lightListCallback);
 
+        /// Vulkan GPU occlusion: test this chunk against the scene's depth tiles.
+        void setOcclusionCuller(SceneUtil::OcclusionCuller* culler);
+
         void createClusterCullingCallback();
 
         void compileGLObjects(osg::RenderInfo& renderInfo) const override;
@@ -69,6 +73,7 @@ namespace Terrain
         osg::ref_ptr<osg::ClusterCullingCallback> mClusterCullingCallback;
 
         osg::ref_ptr<SceneUtil::LightListCallback> mLightListCallback;
+        osg::ref_ptr<SceneUtil::OcclusionCuller> mOcclusionCuller;
         std::shared_ptr<CompositeMap> mCompositeMap;
         osg::ref_ptr<CompositeMapRenderer> mCompositeMapRenderer;
     };

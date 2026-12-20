@@ -378,6 +378,9 @@ namespace MWRender
             for (auto& [worldspace, chunks] : mWorldspaceChunks)
                 if (chunks.mGroundcover)
                     chunks.mGroundcover->setOcclusionCuller(mOcclusionCuller);
+            for (auto& [worldspace, chunks] : mWorldspaceChunks)
+                if (chunks.mTerrain)
+                    chunks.mTerrain->setOcclusionCuller(mOcclusionCuller);
             mOcclusionWorldRoot->addCullCallback(mSceneOcclusionCallback);
             if (!mOcclusionWorldRoot->getNumParents())
                 sceneRoot->insertChild(0, mOcclusionWorldRoot);
@@ -1465,6 +1468,8 @@ namespace MWRender
         float distanceMult = std::cos(osg::DegreesToRadians(std::min(mFieldOfView, 140.f)) / 2.f);
         newChunkMgr.mTerrain->setViewDistance(mViewDistance * (distanceMult ? 1.f / distanceMult : 1.f));
         newChunkMgr.mTerrain->enableHeightCullCallback(Settings::terrain().mWaterCulling, distantTerrain || groundcover);
+        if (mOcclusionCuller)
+            newChunkMgr.mTerrain->setOcclusionCuller(mOcclusionCuller);
 
         return mWorldspaceChunks.emplace(worldspace, std::move(newChunkMgr)).first->second;
     }

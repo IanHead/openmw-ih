@@ -29,8 +29,8 @@ namespace MWRender::Vulkan
             array(geometry.getVertexArray());
             array(geometry.getNormalArray());
             array(geometry.getColorArray());
-            array(geometry.getTexCoordArray(uvUnit));
-            array(geometry.getTexCoordArray(0));
+            for (const auto* uv : RenderAssets::uvChannelArrays(geometry, uvUnit))
+                array(uv);
             for (const auto& primitive : geometry.getPrimitiveSetList())
             {
                 add(reinterpret_cast<std::uintptr_t>(primitive.get()));

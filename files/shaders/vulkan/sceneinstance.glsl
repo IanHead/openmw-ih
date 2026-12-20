@@ -20,9 +20,19 @@ struct InstanceData
     uvec4 lighting;
     vec4 clipPlane;
     // Bindless texture-array slots (zero selects the white fallback): x diffuse,
-    // y mask/reflection; pbrSlots: normal, specular, properties, emissive.
+    // y mask/reflection; pbrSlots: normal, specular, properties, emissive;
+    // legacySlots: dark, detail, decal, emissive.
     uvec4 textureSlots;
     uvec4 pbrSlots;
+    vec4 uv2Row0;
+    vec4 uv2Row1;
+    uvec4 legacySlots;
+    // x: legacy map nibbles (channel | 4 = present), y: PBR map UV channels
+    // (two bits per map), z: legacy map gamma flags.
+    uvec4 mapData;
+    // x: particle size, y: soft falloff depth, z: water height relative to the
+    // height fog base, w: bit-cast soft particle flags.
+    vec4 softParams;
 };
 struct PointLight
 {

@@ -277,9 +277,11 @@ namespace Render
         // A negative value selects the packed alpha for ordinary callers.
         float mAlpha = -1;
         std::array<float, 2> mMaskUV{};
+        // Third distinct texture-coordinate set (legacy detail/decal maps).
+        std::array<float, 2> mUV2{};
         std::array<float, 3> mNormal{ 0, 0, 1 };
     };
-    static_assert(sizeof(Vertex) == 48);
+    static_assert(sizeof(Vertex) == 56);
 
     // GPU skinning. A skin is the immutable bind pose, topology and bone
     // influences shared by every instance of one skinned mesh.
@@ -484,6 +486,11 @@ namespace Render
         bool mClearDepthBefore = false;
         TextureHandle mMaskTexture;
         std::array<float, 6> mMaskUVTransform{ 1, 0, 0, 0, 1, 0 };
+        // Legacy NiTexturingProperty secondary stages: dark, detail, decal,
+        // emissive. Each selects one of the three vertex UV channels (0-2).
+        std::array<TextureHandle, 4> mLegacyMaps{};
+        std::array<std::uint8_t, 4> mLegacyUVChannels{};
+        std::array<float, 6> mUV2Transform{ 1, 0, 0, 0, 1, 0 };
         AlphaCompare mDepthCompare = AlphaCompare::LessEqual;
         bool mDistortion = false;
         float mDistortionStrength = 1;
@@ -539,7 +546,9 @@ namespace Render
         std::array<TextureHandle, 4> mPbrMaps{};
         float mRoughness = -1;
         float mMetalness = 0;
-        std::uint8_t mPbrAlternateUV = 0;
+        // Selected vertex UV channel (0-2) for each PBR map (normal, specular,
+        // properties, emissive).
+        std::array<std::uint8_t, 4> mPbrUVChannels{};
         bool mPbr = false;
         bool mNormalXY = false;
         bool mTerrainSpecularAlpha = false;
@@ -548,6 +557,16 @@ namespace Render
         bool mParallax = false;
         // Static surface that fades into the terrain snapshot near the ground.
         bool mTerrainBlend = false;
+        // Soft particle intersection fade (SceneUtil::setupSoftEffect): uses the
+        // opaque depth snapshot taken before transparent draws in the same view.
+        bool mSoftParticles = false;
+        float mParticleSize = 45;
+        bool mParticleFade = false;
+        float mSoftFalloffDepth = 300;
+        bool mWaterEnabled = false;
+        // World height of the water plane relative to the height-fog base.
+        float mWaterHeight = 0;
+        bool mIsReflection = false;
         enum class PbrBake : std::uint8_t
         {
             None,
@@ -989,7 +1008,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 38;
+    inline constexpr std::uint32_t BackendAbi = 39;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

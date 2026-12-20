@@ -253,7 +253,7 @@ namespace RenderAssets
 
         class VertexReader
         {
-            ArrayView mPositions, mUV, mMaskUV, mColors, mNormals;
+            ArrayView mPositions, mUV, mMaskUV, mUV2, mColors, mNormals;
             const osg::Matrixf& mUVMatrix;
             bool mIdentityUV;
             unsigned mNormalIndex = std::numeric_limits<unsigned>::max();
@@ -264,8 +264,9 @@ namespace RenderAssets
         public:
             VertexReader(const osg::Geometry& geometry, unsigned uvUnit, const osg::Matrixf& matrix)
                 : mPositions(geometry.getVertexArray())
-                , mUV(geometry.getTexCoordArray(uvUnit))
-                , mMaskUV(geometry.getTexCoordArray(0))
+                , mUV(uvChannelArrays(geometry, uvUnit)[0])
+                , mMaskUV(uvChannelArrays(geometry, uvUnit)[1])
+                , mUV2(uvChannelArrays(geometry, uvUnit)[2])
                 , mColors(geometry.getColorArray())
                 , mNormals(geometry.getNormalArray())
                 , mUVMatrix(matrix)
@@ -288,10 +289,18 @@ namespace RenderAssets
                         throw std::invalid_argument("Unsupported projective model texture transform");
                     vertex.mUV = { transformed.x(), transformed.y() };
                 }
+                std::array<float, 4> mask{};
                 if (mMaskUV.mArray)
                 {
-                    const auto mask = mUV.mArray == mMaskUV.mArray ? coord : mMaskUV.read(source);
+                    mask = mUV.mArray == mMaskUV.mArray ? coord : mMaskUV.read(source);
                     vertex.mMaskUV = { mask[0], mask[1] };
+                }
+                if (mUV2.mArray)
+                {
+                    const auto uv2 = mUV2.mArray == mUV.mArray          ? coord
+                        : mMaskUV.mArray == mUV2.mArray                 ? mask
+                                                                        : mUV2.read(source);
+                    vertex.mUV2 = { uv2[0], uv2[1] };
                 }
                 if (mColors.mArray && mColors.mBinding != osg::Array::BIND_OFF)
                 {
@@ -843,6 +852,32 @@ namespace RenderAssets
         }
     }
 
+    std::array<const osg::Array*, 3> uvChannelArrays(const osg::Geometry& geometry, unsigned uvUnit)
+    {
+        std::array<const osg::Array*, 3> result{};
+        unsigned count = 0;
+        const auto add = [&](const osg::Array* array) {
+            if (!array)
+                return;
+            for (unsigned i = 0; i < count; ++i)
+                if (result[i] == array)
+                    return;
+            if (count < result.size())
+                result[count++] = array;
+        };
+        const auto& list = geometry.getTexCoordArrayList();
+        if (uvUnit < list.size())
+            add(geometry.getTexCoordArray(uvUnit));
+        for (unsigned i = 0; i < list.size(); ++i)
+            add(geometry.getTexCoordArray(i));
+        if (!count)
+            return result;
+        // Missing sets alias the first available coordinates.
+        for (unsigned i = count; i < result.size(); ++i)
+            result[i] = result[0];
+        return result;
+    }
+
     class OsgImporter::Impl
     {
     public:
@@ -1226,8 +1261,9 @@ namespace RenderAssets
 
     bool OsgImporter::canImportInParallel(const osg::Geometry& geometry, unsigned uvUnit)
     {
+        const auto uvArrays = uvChannelArrays(geometry, uvUnit);
         for (const auto* array : { geometry.getVertexArray(), geometry.getNormalArray(), geometry.getColorArray(),
-                 geometry.getTexCoordArray(uvUnit), geometry.getTexCoordArray(0) })
+                 uvArrays[0], uvArrays[1], uvArrays[2], geometry.getTexCoordArray(0) })
         {
             if (!array)
                 continue;
@@ -1321,8 +1357,8 @@ namespace RenderAssets
         result.mIndices = std::move(imported->mIndices);
         result.mSourceVertexCount = geometry.getVertexArray()->getNumElements();
         result.mUVUnit = uvUnit;
-        const std::array channels{ geometry.getTexCoordArray(uvUnit), geometry.getColorArray(),
-            geometry.getTexCoordArray(0) };
+        const auto uvArrays = uvChannelArrays(geometry, uvUnit);
+        const std::array channels{ uvArrays[0], uvArrays[1], uvArrays[2], geometry.getColorArray() };
         for (unsigned i = 0; i < channels.size(); ++i)
         {
             result.mStaticChannels[i] = channels[i];
@@ -1334,12 +1370,15 @@ namespace RenderAssets
     void OsgImporter::updateMeshStream(const osg::Geometry& geometry, MeshStream& stream)
     {
         const auto* positions = geometry.getVertexArray();
-        const auto* uv = geometry.getTexCoordArray(stream.mUVUnit);
-        if (!positions || positions->getDataSize() != 3 || positions->getNumElements() != stream.mSourceVertexCount
-            || stream.mVertices.size() != stream.mVertexSources.size() || (uv && uv->getDataSize() != 2))
+        const auto uvArrays = uvChannelArrays(geometry, stream.mUVUnit);
+        bool validUV = !positions || positions->getDataSize() != 3;
+        for (const auto* uv : uvArrays)
+            validUV |= uv && uv->getDataSize() != 2;
+        if (validUV || !positions || positions->getNumElements() != stream.mSourceVertexCount
+            || stream.mVertices.size() != stream.mVertexSources.size())
             throw std::invalid_argument("Animated mesh stream requires its original topology and channel dimensions");
         const osg::Matrixf identity;
-        const std::array channels{ uv, geometry.getColorArray(), geometry.getTexCoordArray(0) };
+        const std::array channels{ uvArrays[0], uvArrays[1], uvArrays[2], geometry.getColorArray() };
         bool staticChannelsUnchanged = true;
         for (unsigned i = 0; i < channels.size(); ++i)
             staticChannelsUnchanged &= stream.mStaticChannels[i].get() == channels[i]

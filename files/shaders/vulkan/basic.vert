@@ -33,6 +33,7 @@ layout(location = 1) in vec2 inUV;
 layout(location = 2) in vec4 inColor;
 layout(location = 3) in float inAlpha;
 layout(location = 4) in vec2 inMaskUV;
+layout(location = 16) in vec2 inUV2;
 layout(location = 5) in vec3 inNormal;
 #ifdef INSTANCED
 // Hardware-instanced surfaces (groundcover). Instance rate: the rows of this
@@ -91,9 +92,13 @@ layout(location = 15) out vec3 sunSpecularColor;
 #ifdef NATIVE_PBR
 layout(location = 16) flat out uint pbrInstance;
 #endif
+layout(location = 19) out vec2 uv2;
+layout(location = 20) flat out uvec4 mapData;
+layout(location = 22) flat out vec4 softParams;
 #ifdef BINDLESS
 // Indices into the global texture array, constant per draw.
 layout(location = 17) flat out uvec2 textureSlots;
+layout(location = 21) flat out uvec4 legacySlots;
 #ifdef NATIVE_PBR
 layout(location = 18) flat out uvec4 pbrSlots;
 #endif
@@ -176,6 +181,7 @@ void main()
     InstanceData data = instances[DRAW_INDEX];
 #ifdef BINDLESS
     textureSlots = data.textureSlots.xy;
+    legacySlots = data.legacySlots;
 #ifdef NATIVE_PBR
     pbrSlots = data.pbrSlots;
 #endif
@@ -251,6 +257,10 @@ void main()
         gl_Position.z = reversedDepth ? max(gl_Position.z, 0.0) : min(gl_Position.z, gl_Position.w);
     uv = vec2(dot(data.uvRow0.xyz, vec3(inUV, 1.0)), dot(data.uvRow1.xyz, vec3(inUV, 1.0)));
     maskUV = vec2(dot(data.maskRow0.xyz, vec3(inMaskUV, 1.0)), dot(data.maskRow1.xyz, vec3(inMaskUV, 1.0)));
+    uv2 = vec2(dot(data.uv2Row0.xyz, vec3(inUV2, 1.0)), dot(data.uv2Row1.xyz, vec3(inUV2, 1.0)));
+    mapData = data.mapData;
+    softParams = data.softParams;
+    bool softSurface = (floatBitsToUint(softParams.w) & 1u) != 0u;
     // The clustered-lights bit would round away the low flags read from this float.
     alphaPolicy = vec3(data.parameters.xy, float(data.lighting.z & ~ClusteredLightsFlag));
     materialKind = data.parameters.w;
@@ -308,9 +318,9 @@ void main()
     // Window and reflection passes do not write normal attachments. Unlit
     // surfaces in those passes need neither a view transform nor normalized
     // normals; fog already uses reciprocal clip W in the fragment shader.
-    viewPosition = litSurface || clipping || surfaceShader == 1u || fog.heightFog.x > 0.0
+    viewPosition = litSurface || clipping || softSurface || surfaceShader == 1u || fog.heightFog.x > 0.0
         ? (data.viewFromModel * vec4(modelPosition, 1.0)).xyz : vec3(0.0);
-    viewNormal = litSurface || surfaceShader == 1u || (writeNormals && surfaceShader != 2u)
+    viewNormal = litSurface || softSurface || surfaceShader == 1u || (writeNormals && surfaceShader != 2u)
         ? safeNormal(mat3(data.normalFromModel) * modelNormal) : vec3(0.0, 0.0, 1.0);
     if (receivesShadows)
     {
