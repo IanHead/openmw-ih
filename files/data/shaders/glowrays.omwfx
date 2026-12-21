@@ -78,8 +78,57 @@ uniform_float uRayLength {
     description = "How far the rays reach from the sun, as a fraction of the way across the screen";
 }
 
+uniform_bool uFlare {
+    default = true;
+    header = "Lens flare";
+    display_name = "Enable";
+    description = "Reflections of the sun inside the lens: ghosts along the line through the centre of the view and a glare around the sun. Hidden by clouds, terrain and anything else in front of the sun";
+}
+
+uniform_float uFlareStrength {
+    default = 0.6;
+    min = 0.0;
+    max = 2.0;
+    step = 0.05;
+    display_name = "Strength";
+    description = "Brightness of the lens flare";
+}
+
 shared {
     const int RaySteps = 24;
+
+    // Lens flare for the sun at screen position sun (texture coordinates):
+    // a glare around it and ghosts (reflections between the lens elements)
+    // along the line from the sun through the centre of the view.
+    vec3 lensFlare(vec2 uv, vec2 sun, float aspect)
+    {
+        vec2 scale = vec2(aspect, 1.0);
+        vec2 axis = vec2(0.5) - sun;
+        vec3 sum = vec3(0.0);
+        // Glare: a soft falloff around the sun.
+        float d = length((uv - sun) * scale);
+        sum += vec3(1.0, 0.92, 0.8) * (exp(-d * 9.0) * 0.35 + exp(-d * 2.5) * 0.06);
+        // Ghosts: position along the axis (2 mirrors the sun through the
+        // centre), radius, tint (coated lens elements tint their ghosts).
+        const int Ghosts = 5;
+        const float along[5] = float[5](0.45, 0.8, 1.25, 1.7, 2.15);
+        const float radius[5] = float[5](0.035, 0.07, 0.025, 0.11, 0.05);
+        const vec3 tint[5] = vec3[5](vec3(0.9, 0.75, 0.5), vec3(0.45, 0.7, 0.9), vec3(0.95, 0.6, 0.85),
+            vec3(0.5, 0.85, 0.6), vec3(0.85, 0.8, 0.95));
+        for (int i = 0; i < Ghosts; ++i)
+        {
+            float g = length((uv - (sun + axis * along[i])) * scale);
+            // Soft-edged discs, a little brighter at the rim.
+            float disc = smoothstep(radius[i], radius[i] * 0.55, g);
+            float rim = smoothstep(radius[i] * 0.6, radius[i], g) * disc;
+            sum += tint[i] * (disc * 0.22 + rim * 0.18);
+        }
+        // A wide, faint ring mirrored across the centre.
+        float ringDistance = length((uv - (sun + axis * 1.0)) * scale);
+        float ring = smoothstep(0.012, 0.0, abs(ringDistance - 0.28));
+        sum += vec3(0.6, 0.75, 1.0) * ring * 0.1;
+        return sum;
+    }
 
     // Light scattered towards the eye by the air around every point light:
     // along the view ray, up to the surface it ends on, the glow follows the
@@ -159,11 +208,17 @@ fragment lights(target=RT_Lights) {
         vec3 glow = vec3(0.0);
         if (uGlow && (uGlowExterior || omw.isInterior))
             glow = pointGlow(direction, reach);
-        // Open sky lets the sunlight in.
+        // Open sky lets the sunlight in; clouds, drawn in the sky too, block
+        // it. Open sky is clearly blue, or glare-bright near the sun; cloud
+        // is grey or white (the same test as the cloud deck's coverage).
+        // Gaps in the clouds then send the rays.
         float sky = 0.0;
-        if (uRays && !omw.isInterior && omw_GetLinearDepth(omw_TexCoord) >= omw.far * 0.98)
+        if ((uRays || uFlare) && !omw.isInterior && omw_GetLinearDepth(omw_TexCoord) >= omw.far * 0.98)
         {
-            sky = 1.0;
+            vec3 color = omw_GetLastShader(omw_TexCoord).rgb;
+            float blue = color.b - 0.5 * (color.r + color.g);
+            float glare = dot(color, vec3(0.2126, 0.7152, 0.0722));
+            sky = max(smoothstep(0.03, 0.12, blue), smoothstep(0.85, 1.0, glare));
         }
         omw_FragColor = vec4(glow, sky);
     }
@@ -192,9 +247,11 @@ fragment shafts(target=RT_Shafts, rt1=RT_Lights) {
                 weight *= 0.94;
                 at += stride;
             }
-            // The lit air thins out away from the sun.
+            // The lit air thins out away from the sun; reaching 1.5 screen
+            // heights, the rays still fan in from a sun above or beside the
+            // view.
             float away = length((sun - omw_TexCoord) * vec2(omw.resolution.x / omw.resolution.y, 1.0));
-            float near = clamp(1.0 - away / 0.9, 0.0, 1.0);
+            float near = clamp(1.0 - away / 1.5, 0.0, 1.0);
             rays *= through * 0.6 * near * near / total;
         }
         omw_FragColor = vec4(rays);
@@ -209,11 +266,49 @@ fragment combine(rt1=RT_Lights, rt2=RT_Shafts) {
         vec4 scene = omw_GetLastShader(omw_TexCoord);
         vec3 glow = omw_Texture2D(RT_Lights, omw_TexCoord).rgb;
         float rays = omw_Texture2D(RT_Shafts, omw_TexCoord).r;
+        // Light scattered towards the eye builds up along the air in front
+        // of the surface: none in front of nearby geometry, growing over
+        // distant land, full in the sky. (Foreground glare is the sun glare's
+        // job, not the rays'.)
+        float air = smoothstep(2000.0, 40000.0, omw_GetLinearDepth(omw_TexCoord));
         // Lit air both veils the scene and adds the sun's warm colour.
-        float lit = clamp(rays * uRayStrength, 0.0, 1.0);
+        float lit = clamp(rays * uRayStrength * air, 0.0, 1.0);
         vec3 sun = omw.sunColor.rgb * vec3(1.0, 0.8, 0.5);
         vec3 color = scene.rgb * (1.0 - uRayOcclude * lit) + sun * (lit * (1.0 + lit * lit * lit));
-        omw_FragColor = vec4(color + glow, scene.a);
+
+        // Lens flare: only with the sun in view, as much as is visible of
+        // it (the open-sky mask around it: clouds, terrain and buildings
+        // hide it).
+        vec3 flare = vec3(0.0);
+        vec3 sunDirection = normalize(omw.sunPos.xyz);
+        if (uFlare && !omw.isInterior && sunDirection.z > 0.0)
+        {
+            vec4 clip = omw.projectionMatrix * (omw.viewMatrix * vec4(sunDirection, 0.0));
+            if (clip.w > 0.0)
+            {
+                vec2 sunUV = clip.xy / clip.w * 0.5 + 0.5;
+                vec2 inside = min(sunUV, 1.0 - sunUV);
+                float onScreen = smoothstep(-0.02, 0.04, min(inside.x, inside.y));
+                if (onScreen > 0.0)
+                {
+                    vec2 spread = vec2(0.012) * vec2(omw.resolution.y / omw.resolution.x, 1.0);
+                    float visible = 0.0;
+                    for (int i = 0; i < 5; ++i)
+                    {
+                        vec2 offset = i == 0 ? vec2(0.0) : spread * vec2(i == 1 ? 1.0 : i == 2 ? -1.0 : 0.0,
+                            i == 3 ? 1.0 : i == 4 ? -1.0 : 0.0);
+                        visible += omw_Texture2D(RT_Lights, clamp(sunUV + offset, vec2(0.0), vec2(1.0))).a;
+                    }
+                    visible *= 0.2;
+                    float strength = uFlareStrength * visible * onScreen * sunThroughWeather()
+                        * smoothstep(0.0, 0.15, sunDirection.z);
+                    if (strength > 0.0)
+                        flare = lensFlare(omw_TexCoord, sunUV, omw.resolution.x / omw.resolution.y)
+                            * omw.sunColor.rgb * strength;
+                }
+            }
+        }
+        omw_FragColor = vec4(color + glow + flare, scene.a);
     }
 }
 

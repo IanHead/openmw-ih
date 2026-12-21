@@ -539,7 +539,7 @@ namespace MWRender::Vulkan
 
         // 15-16: clustered lighting grid and index list (clusteredlighting.hpp).
         // 18-21: physical sky view table, star map, Masser and Secunda.
-        constexpr unsigned DataBindingCount = 22;
+        constexpr unsigned DataBindingCount = 24;
         constexpr bool isDataStorageBinding(unsigned binding)
         {
             return binding < 2 || binding == 15 || binding == 16;
@@ -2088,7 +2088,7 @@ namespace MWRender::Vulkan
             auto layout = vkInfo<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
             // 0-1 instance/light buffers, 2 cascade UBO, 3-10 cascade maps,
             // 11 point-shadow atlas, 12 point-shadow UBO, 13-14 terrain snapshot,
-            // 15-16 light clusters, 17 ambient occlusion, 18-21 physical sky.
+            // 15-16 light clusters, 17 ambient occlusion, 18-23 physical sky.
             std::array<VkDescriptorSetLayoutBinding, DataBindingCount> dataBindings{};
             for (unsigned i = 0; i < dataBindings.size(); ++i)
             {
@@ -2107,7 +2107,7 @@ namespace MWRender::Vulkan
             check(vkCreateDescriptorSetLayout(mDevice, &descriptor, nullptr, &mDataLayout), "Create frame data layout");
             const std::array dataSizes{ VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * FramesInFlight },
                 VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 * FramesInFlight },
-                VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16 * FramesInFlight } };
+                VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 18 * FramesInFlight } };
             auto pool = vkInfo<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
             pool.maxSets = FramesInFlight;
             pool.poolSizeCount = dataSizes.size();
@@ -3465,11 +3465,13 @@ namespace MWRender::Vulkan
                 std::array<float, 4> mSkyMoons{};
                 std::array<float, 4> mSkyFloor{};
                 std::array<float, 4> mSkyExtra{};
+                std::array<float, 4> mSkyClouds{};
+                std::array<float, 4> mSkyClouds2{};
             } data;
             static_assert(Render::PointShadowSet::MaxLights % 4 == 0);
             static_assert(sizeof(PointShadowData)
                 == 16 * Render::PointShadowSet::MaxLights + 64 + 16 + 16 + 4 * Render::PointShadowSet::MaxLights + 16
-                    + 5 * 16);
+                    + 7 * 16);
             mSky.mFrame.reset();
             for (const auto& pass : passes)
                 if (pass.mPhysicalSky)
@@ -3484,6 +3486,8 @@ namespace MWRender::Vulkan
                         data.mSkyMoons = sky.mMoons;
                         data.mSkyFloor = sky.mFloor;
                         data.mSkyExtra = sky.mExtra;
+                        data.mSkyClouds = sky.mClouds;
+                        data.mSkyClouds2 = sky.mClouds2;
                     }
                     break;
                 }
@@ -5141,7 +5145,9 @@ namespace MWRender::Vulkan
                     if (mSky.mFrame)
                         texture = i == 19 ? mSky.mFrame->mStarMap
                             : i == 20     ? mSky.mFrame->mMasser
-                                          : mSky.mFrame->mSecunda;
+                            : i == 21     ? mSky.mFrame->mSecunda
+                            : i == 22     ? mSky.mFrame->mBandA
+                                          : mSky.mFrame->mBandB;
                     write.pImageInfo = bindImage(i, texture ? mTextures.get(texture) : nullptr);
                 }
                 else

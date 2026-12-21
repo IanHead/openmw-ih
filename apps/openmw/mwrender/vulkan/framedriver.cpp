@@ -4073,6 +4073,9 @@ namespace MWRender
                 mSkyStarMap = loadSkyTexture("textures/omw/sky/starmap.png", true);
                 mSkyMasser = loadSkyTexture("textures/omw/sky/masser.jpg", false);
                 mSkySecunda = loadSkyTexture("textures/omw/sky/secunda.jpg", false);
+                // Horizon cloud band light atlases (enhanced/tools/cloudbake).
+                mSkyBandA = loadSkyTexture("textures/omw/sky/horizon_band_a.png", false);
+                mSkyBandB = loadSkyTexture("textures/omw/sky/horizon_band_b.png", false);
             }
             const auto updater = post->getStateUpdater();
             const osg::Vec4f sun = updater->getSunPos();
@@ -4167,7 +4170,27 @@ namespace MWRender
             // The horizon dips with the eye height on a planet of Tamriel's size.
             const float planetRadius = (332.f + 332.f) * 8192.f / (2 * osg::PIf);
             frame->mFloor = { floor[0], floor[1], floor[2], std::sqrt(2 * std::max(0.f, eye.z()) / planetRadius) };
-            frame->mExtra = { 0.7f * (1 + fogginess + 1.5f * smoothstep(0.f, -0.1f, sun.z())) / 255.f, 0, 0, 0 };
+            // VAIO's fog (vaiofog.glsl): its dynamic fog adjustment (the weather
+            // and low-sun factor above, at most 5), the atmospheric fog density
+            // of the weather, and the eye height.
+            static constexpr std::array<float, 10> atmosphericFog{ 1.0f, 1.1f, 1.3f, 1.3f, 1.0f, 1.0f, 1.5f, 1.5f,
+                1.2f, 1.2f };
+            frame->mExtra = { 0.7f * (1 + fogginess + 1.5f * smoothstep(0.f, -0.1f, sun.z())) / 255.f,
+                std::min(5.f, fog), blend(atmosphericFog), eye.z() };
+
+            // Cloud layers per weather (skyclouds.glsl): the horizon band's
+            // formation (atlas row: 0 cumulus, 1 stratocumulus, 2 cumulonimbus,
+            // 3 overcast) and strength, and the cirrus strength.
+            static constexpr std::array<float, 10> bandFormation{ 0, 0, 3, 3, 3, 2, 2, 3, 1, 3 };
+            static constexpr std::array<float, 10> bandStrength{ 0.8f, 1.f, 0.6f, 1.f, 1.f, 1.f, 0.7f, 0.8f, 1.f,
+                1.f };
+            static constexpr std::array<float, 10> cirrusStrength{ 0.9f, 0.55f, 0.f, 0.f, 0.f, 0.2f, 0.f, 0.f, 0.f,
+                0.f };
+            frame->mClouds = { bandFormation[from], bandFormation[to], mix, blend(bandStrength) };
+            // The band drifts once round the sky per game day.
+            frame->mClouds2 = { hour / 24.f, blend(cirrusStrength), 0, 0 };
+            frame->mBandA = mSkyBandA ? texture(mSkyBandA.get(), false) : Render::TextureHandle{};
+            frame->mBandB = mSkyBandB ? texture(mSkyBandB.get(), false) : Render::TextureHandle{};
 
             frame->mStarMap = texture(mSkyStarMap.get(), false);
             frame->mMasser = texture(mSkyMasser.get(), false);
@@ -6894,7 +6917,7 @@ namespace MWRender
         // This frame's physical sky (preparePhysicalSky), null when off, and
         // its textures (files/data/textures/omw/sky).
         std::shared_ptr<const Render::PhysicalSkyFrame> mPhysicalSky;
-        osg::ref_ptr<osg::Texture2D> mSkyStarMap, mSkyMasser, mSkySecunda;
+        osg::ref_ptr<osg::Texture2D> mSkyStarMap, mSkyMasser, mSkySecunda, mSkyBandA, mSkyBandB;
 
         // Point-light shadows.
         struct PointCandidate

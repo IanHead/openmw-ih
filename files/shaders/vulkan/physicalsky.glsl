@@ -9,6 +9,9 @@ layout(set = 2, binding = 18) uniform sampler2D skyViewLut;
 layout(set = 2, binding = 19) uniform sampler2D skyStarMap;
 layout(set = 2, binding = 20) uniform sampler2D skyMasser;
 layout(set = 2, binding = 21) uniform sampler2D skySecunda;
+// Horizon cloud band light atlases (skyclouds.glsl, bake_horizon.py).
+layout(set = 2, binding = 22) uniform sampler2D skyBandA;
+layout(set = 2, binding = 23) uniform sampler2D skyBandB;
 
 const float SKY_PI = 3.14159265358979323846;
 const float SKY_PI_2 = 6.28318530717958647692;

@@ -683,11 +683,21 @@ namespace Render
         std::array<float, 4> mMoons{};
         // rgb: night sky floor colour; w: horizon dip from the eye height.
         std::array<float, 4> mFloor{};
-        // x: dither amplitude.
+        // x: dither amplitude; y: VAIO fog adjustment factor; z: atmospheric
+        // fog density; w: eye height in world units.
         std::array<float, 4> mExtra{};
+        // Cloud layers (skyclouds.glsl). mClouds: x/y the horizon band's
+        // formation rows for the current and the next weather, z the blend
+        // between them, w the band's strength. mClouds2: x band drift (turns),
+        // y cirrus strength.
+        std::array<float, 4> mClouds{};
+        std::array<float, 4> mClouds2{};
         TextureHandle mStarMap{};
         TextureHandle mMasser{};
         TextureHandle mSecunda{};
+        // The horizon band's baked light atlases (one strip per formation).
+        TextureHandle mBandA{};
+        TextureHandle mBandB{};
     };
 
     struct SceneEnvironment

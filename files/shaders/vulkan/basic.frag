@@ -283,6 +283,8 @@ float sunVisibility()
 #include "ambientocclusion.glsl"
 #endif
 #include "physicalsky.glsl"
+#include "skyclouds.glsl"
+#include "vaiofog.glsl"
 
 #ifdef BINDLESS
 #define legacyDarkMap bindlessTexture(legacySlots.x)
@@ -678,11 +680,41 @@ void main()
         // sky, not a tint over the clear colour); the frame driver drops the
         // vanilla stars, sun, glare and moons it draws itself.
         if (pass == 0 && physicalSkyView())
-            result = vec4(physicalSkyColor(physicalSkyWorldDirection(viewPosition), gl_FragCoord.xy), 1.0);
+        {
+            // Below the horizon the sky shows only past the end of the drawn
+            // world (land and water stop at the view distance, a little below
+            // the horizon). Shade it as the sky just above the horizon: full
+            // fog there is the bright horizon of the sky table, which drew a
+            // light band between the fogged world and the sky above it.
+            vec3 skyDirection = physicalSkyAboveHorizon(normalize(physicalSkyWorldDirection(viewPosition)));
+            result = vec4(physicalSkyColor(skyDirection, gl_FragCoord.xy), 1.0);
+            // VAIO's atmospheric fog: haze towards the horizon.
+            result.rgb = mix(result.rgb, physicalSkyHaze(skyDirection), vaioFogAmount(skyDirection, 0.0, 0.0, true));
+        }
         else if (pass == 0)
             result = vec4(skyDiffuse.rgb, skyDiffuse.a * color.a);
         else if (pass == 1)
             result = vec4(sampled.rgb, sampled.a * color.a * opacity);
+        else if (pass == 2 && physicalSkyView())
+        {
+            // skyclouds.glsl: the cloud texture as coverage, lit from the sun.
+            // The deck reaches the horizon (and, lifted, the sky below it),
+            // fading into VAIO's haze there instead of turning transparent
+            // with the mesh's vertex alpha: that showed the bright horizon of
+            // the atmosphere as a band under a dark rain deck.
+            vec3 skyDirection = physicalSkyAboveHorizon(normalize(physicalSkyWorldDirection(viewPosition)));
+            vec4 clouds = physicalSkyClouds(skyDirection, skyDiffuse.rgb, gl_FragCoord.xy);
+            // Crepuscular rays under the deck: the air in cloud shadow dims
+            // the sky behind (output alpha), lit air adds sunlight. Both scale
+            // with this cloud mesh's share of the weather blend.
+            vec3 local = vec3(dot(skyDirection, sunDiffuseColor), dot(skyDirection, sunSpecularColor), skyDirection.z);
+            vec2 shafts = physicalSkyShafts(skyDirection, local, uv2, gl_FragCoord.xy);
+            float coverage = clouds.a * opacity;
+            float keep = mix(1.0, shafts.x, opacity);
+            vec3 premultiplied = clouds.rgb * coverage + (1.0 - coverage) * skyDiffuse.rgb * shafts.y * opacity;
+            float alpha = 1.0 - (1.0 - coverage) * keep;
+            result = vec4(alpha > 0.0 ? premultiplied / alpha : vec3(0.0), alpha);
+        }
         else if (pass == 2)
         {
             result = vec4(clamp(sampled.rgb * skyDiffuse.rgb, 0.0, 1.0), sampled.a * color.a * opacity);
@@ -780,7 +812,16 @@ void main()
     {
         float depth = 1.0 / gl_FragCoord.w;
         float factor = clamp((depth - fog.range.x) / (fog.range.y - fog.range.x), 0.0, 1.0);
-        if (fog.heightFog.x > 0.0)
+        if (physicalSky && surfaceShader != 2u)
+        {
+            // VAIO's fog (vaiofog.glsl), then all fog just before the fog end
+            // so the edge of the drawn world disappears (OpenMW's sky blending).
+            float surfaceDistance = length(viewPosition);
+            factor = vaioFogAmount(
+                normalize(physicalSkyWorldDirection(viewPosition)), surfaceDistance, fog.range.y, false);
+            factor = max(factor, smoothstep(0.8 * fog.range.y, fog.range.y, surfaceDistance));
+        }
+        else if (fog.heightFog.x > 0.0)
         {
             float startHeight = fog.worldUp.w * fog.heightFog.y;
             float endHeight = startHeight + dot(viewPosition, fog.worldUp.xyz) * fog.heightFog.y;
@@ -792,7 +833,10 @@ void main()
         float coverage = fog.range.w > 0.0 ? result.a : 1.0;
         // With the physical sky, distance fog turns into the sky behind the
         // surface, so the horizon has no seam.
-        vec3 fogColor = physicalSky && factor > 0.0 ? physicalSkyFogColor(viewPosition) : fog.color.rgb;
+        // Below the horizon, the sky just above it (as the sky pass draws it).
+        vec3 fogColor = physicalSky && factor > 0.0
+            ? physicalSkyHaze(physicalSkyAboveHorizon(normalize(physicalSkyWorldDirection(viewPosition))))
+            : fog.color.rgb;
         result.rgb = result.rgb * (1.0 - factor) + fogColor * (factor * fog.range.z * coverage);
         // Seen from below, the water surface turns into fog with distance
         // (OpenGL water.frag is opaque and fogged) instead of showing the sky.

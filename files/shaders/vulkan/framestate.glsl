@@ -19,12 +19,18 @@ layout(std140, set = 2, binding = 12) uniform PointShadowState
     // skyMoons: Secunda and Masser orbit angles, moon distance, sun disc
     // scale (1 / (2 tan(half the window's horizontal field of view))).
     // skyFloor: night sky floor colour, horizon dip.
-    // skyExtra: x dither amplitude.
+    // skyExtra: x dither amplitude; y VAIO fog adjustment factor, z atmospheric
+    // fog density, w eye height in world units (vaiofog.glsl).
     vec4 skySun;
     vec4 skyStars;
     vec4 skyMoons;
     vec4 skyFloor;
     vec4 skyExtra;
+    // Cloud layers (skyclouds.glsl). skyClouds: horizon band formation rows of
+    // the current and next weather, their blend, band strength. skyClouds2:
+    // x band drift (turns), y cirrus strength.
+    vec4 skyClouds;
+    vec4 skyClouds2;
 }
 pointShadows;
 #endif

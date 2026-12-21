@@ -44,6 +44,8 @@ set(BUILTIN_DATA_FILES
     textures/omw/sky/starmap.png
     textures/omw/sky/masser.jpg
     textures/omw/sky/secunda.jpg
+    textures/omw/sky/horizon_band_a.png
+    textures/omw/sky/horizon_band_b.png
 
     fonts/DejaVuFontLicense.txt
     fonts/DejaVuLGCSansMono.ttf
