@@ -909,6 +909,15 @@ namespace MWWorld
             const osg::Vec3f sunDir(-400.f * orbit, 75.f, -100.f);
             mRendering.setSunDirection(sunDir);
             mRendering.setNight(isNight);
+
+            // Masser and Secunda are broad, dim light: no sharp night shadows.
+            // Sun shadows fade out over the last hour before the sun reaches
+            // the horizon and back in over the first hour after sunrise.
+            constexpr float fadeHours = 1.f;
+            const float sinceSunrise = adjustedHour - mSunriseTime;
+            const float untilHorizon = adjustedNightStart - adjustedHour;
+            const float fade = isNight ? 0.f : std::clamp(std::min(sinceSunrise, untilHorizon) / fadeHours, 0.f, 1.f);
+            mRendering.setSunShadowFade(fade * fade * (3.f - 2.f * fade));
         }
 
         float underwaterFog = mUnderwaterFog.getValue(time.getHour(), mTimeSettings, "Fog");

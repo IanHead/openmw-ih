@@ -236,6 +236,18 @@ Shadows Settings
    0 draws every caster.
 
 .. omw-setting::
+   :title: fade sun shadows at night
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Sun shadows fade out over the last game hour before the sun reaches the
+   horizon, stay off through the night (Masser and Secunda are broad, dim
+   light and cast no sharp shadows) and fade back in over the hour after
+   sunrise. At night no sun shadow maps are rendered at all. The gradual fade
+   is Vulkan only; OpenGL switches shadows off when the fade reaches zero.
+
+.. omw-setting::
    :title: far shadow cascade interval
    :type: int
    :range: 1 to 4

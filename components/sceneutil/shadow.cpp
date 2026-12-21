@@ -1,5 +1,7 @@
 #include "shadow.hpp"
 
+#include <algorithm>
+
 #include <limits>
 
 #include <osgShadow/ShadowSettings>
@@ -232,6 +234,7 @@ namespace SceneUtil
 
     void ShadowManager::enableIndoorMode(const Settings::ShadowsCategory& settings)
     {
+        mOutdoor = false;
         // Indoor "sun" shadows come from a fixed fake direction and ignore
         // ceilings (upper floors shadow the rooms below). With Vulkan point-light
         // shadows, the room's real lights cast instead.
@@ -248,10 +251,29 @@ namespace SceneUtil
         mShadowTechnique->setCasterOcclusion(culler);
     }
 
+    void ShadowManager::setSunShadowFade(float fade)
+    {
+        fade = std::clamp(fade, 0.f, 1.f);
+        if (fade == mSunShadowFade)
+            return;
+        const bool wasOff = mSunShadowFade <= 0.f;
+        mSunShadowFade = fade;
+        if (mOutdoor && mEnableShadows && wasOff != (fade <= 0.f))
+        {
+            if (fade <= 0.f)
+                mShadowTechnique->disableShadows(true);
+            else
+                mShadowTechnique->enableShadows();
+        }
+    }
+
     void ShadowManager::enableOutdoorMode()
     {
-        if (mEnableShadows)
+        mOutdoor = true;
+        if (mEnableShadows && mSunShadowFade > 0.f)
             mShadowTechnique->enableShadows();
+        else if (mEnableShadows)
+            mShadowTechnique->disableShadows(true);
         mShadowSettings->setCastsShadowTraversalMask(mOutdoorShadowCastingMask);
     }
 

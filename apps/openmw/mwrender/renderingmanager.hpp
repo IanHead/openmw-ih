@@ -159,6 +159,8 @@ namespace MWRender
 
         const osg::Vec4f& getSunLightPosition() const;
         void setSunDirection(const osg::Vec3f& direction);
+        /// Exterior sun-shadow fade: 1 by day, 0 at night (see WeatherManager).
+        void setSunShadowFade(float fade);
         void setSunColour(const osg::Vec4f& diffuse, const osg::Vec4f& specular, float sunVis);
         void setNight(bool isNight) { mNight = isNight; }
 

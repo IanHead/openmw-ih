@@ -1286,12 +1286,27 @@ double MWShadowTechnique::receiverFloor(const GpuOcclusionDepth& depth, double s
     }
     const osg::Matrixd& vp = depth.mViewProjection;
     const osg::Vec3d gradient(vp(0, 3), vp(1, 3), vp(2, 3));
-    // Per corner ray: height = a + b * depth.
-    std::vector<std::pair<double, double>> rays((width + 1) * std::size_t(height + 1));
-    for (unsigned y = 0; y <= height; ++y)
-        for (unsigned x = 0; x <= width; ++x)
+    // Work on blocks of Block x Block tiles, each with its farthest finite
+    // depth: a block's visible points lie within its corner rays up to that
+    // depth, so the floor stays conservative at a fraction of the cost.
+    constexpr unsigned Block = 4;
+    const unsigned blocksX = (width + Block - 1) / Block, blocksY = (height + Block - 1) / Block;
+    std::vector<float> blockFar(std::size_t(blocksX) * blocksY, -1.f);
+    for (unsigned y = 0; y < height; ++y)
+    {
+        const float* row = depth.mFarthest.data() + std::size_t(y) * width;
+        float* blocks = blockFar.data() + std::size_t(y / Block) * blocksX;
+        for (unsigned x = 0; x < width; ++x)
+            if (std::isfinite(row[x])) // Sky: nothing to receive a shadow.
+                blocks[x / Block] = std::max(blocks[x / Block], row[x]);
+    }
+    // Per block corner ray: height = a + b * depth.
+    std::vector<std::pair<double, double>> rays((blocksX + 1) * std::size_t(blocksY + 1));
+    for (unsigned y = 0; y <= blocksY; ++y)
+        for (unsigned x = 0; x <= blocksX; ++x)
         {
-            const double nx = -1.0 + 2.0 * x / width, ny = -1.0 + 2.0 * y / height;
+            const double nx = -1.0 + 2.0 * std::min(x * Block, width) / width;
+            const double ny = -1.0 + 2.0 * std::min(y * Block, height) / height;
             const osg::Vec3d a = osg::Vec3d(nx, ny, 0.25) * inverse;
             const osg::Vec3d b = osg::Vec3d(nx, ny, 0.75) * inverse;
             const osg::Vec3d direction = b - a;
@@ -1302,22 +1317,22 @@ double MWShadowTechnique::receiverFloor(const GpuOcclusionDepth& depth, double s
                 return _receiverFloor;
             }
             const double wA = a * gradient + vp(3, 3);
-            rays[std::size_t(y) * (width + 1) + x]
+            rays[std::size_t(y) * (blocksX + 1) + x]
                 = { a.z() - direction.z() * wA / slope, direction.z() / slope };
         }
-    for (unsigned y = 0; y < height; ++y)
-        for (unsigned x = 0; x < width; ++x)
+    for (unsigned y = 0; y < blocksY; ++y)
+        for (unsigned x = 0; x < blocksX; ++x)
         {
-            const float farthest = depth.mFarthest[std::size_t(y) * width + x];
-            if (!std::isfinite(farthest))
-                continue; // Sky: nothing to receive a shadow.
+            const float farthest = blockFar[std::size_t(y) * blocksX + x];
+            if (farthest < 0)
+                continue;
             // Beyond the shadow distance nothing is shadowed: those points
             // are not receivers. (Depth is along the view axis, as is the
             // shadow distance, so the clamp is exact.)
             const double receiverDepth = std::min<double>(farthest, shadowDistance);
             for (unsigned c = 0; c < 4; ++c)
             {
-                const auto& [base, perDepth] = rays[std::size_t(y + c / 2) * (width + 1) + x + c % 2];
+                const auto& [base, perDepth] = rays[std::size_t(y + c / 2) * (blocksX + 1) + x + c % 2];
                 floor = std::min(floor, base + perDepth * receiverDepth);
             }
         }
@@ -2052,6 +2067,9 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
             else
                 rendered.valid = false;
 
+            // The crop the shader's valid region is built from.
+            const osg::Matrixd cropProjection = camera->getProjectionMatrix();
+
             osg::ref_ptr<VDSMCameraCullCallback> vdsmCallback = new VDSMCameraCullCallback(this, local_polytope);
             camera->setCullCallback(vdsmCallback.get());
 
@@ -2090,6 +2108,11 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
  
             if (farCascade)
                 rendered.projection = camera->getProjectionMatrix();
+
+            // Later cascades skip casters whose receivers this one covers.
+            if (cullCasters)
+                casterCull.mInner.push_back({ camera->getViewMatrix() * camera->getProjectionMatrix(),
+                    camera->getViewMatrix() * cropProjection });
 
             // 4.4 compute main scene graph TexGen + uniform settings + setup state
             //

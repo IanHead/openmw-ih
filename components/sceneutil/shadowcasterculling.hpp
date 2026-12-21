@@ -48,9 +48,28 @@ namespace SceneUtil
         std::vector<osg::Plane> mView;
         /// GPU scene depth test; null when no depth is available.
         const OcclusionCuller* mCuller = nullptr;
+        /// Earlier cascades of this frame, for skipping casters in a cascade the
+        /// shader never samples for their receivers (see ShadowCasterCulling).
+        struct InnerCascade
+        {
+            /// World to the cascade's clip space (the sampled map).
+            osg::Matrixd mMap;
+            /// World to the cascade's valid region (its crop).
+            osg::Matrixd mRegion;
+        };
+        std::vector<InnerCascade> mInner;
+
+        struct Verdict
+        {
+            bool mReject = false;
+            /// The caster's shadow volume was bounded (to the lowest receiver);
+            /// these pieces of it reach visible surfaces.
+            bool mSwept = false;
+            std::vector<osg::BoundingBox> mVisiblePieces;
+        };
         /// Verdicts already reached this frame: cascades share the same light,
         /// so one test per caster serves them all.
-        mutable std::unordered_map<const void*, bool> mVerdicts;
+        mutable std::unordered_map<const void*, Verdict> mVerdicts;
     };
 
     struct ShadowCasterCullStats
@@ -61,6 +80,7 @@ namespace SceneUtil
         std::atomic<unsigned> mNoDepth{ 0 };
         std::atomic<unsigned> mUnbounded{ 0 };
         std::atomic<unsigned> mOutsideView{ 0 };
+        std::atomic<unsigned> mInnerCovered{ 0 };
     };
 
     class ShadowCasterCulling
@@ -73,13 +93,24 @@ namespace SceneUtil
         }
 
         /// True when a caster with these world bounds cannot affect the visible image.
-        static bool reject(const ShadowCasterCullContext& context, const osg::BoundingSphere& worldBound);
+        static ShadowCasterCullContext::Verdict judge(
+            const ShadowCasterCullContext& context, const osg::BoundingSphere& worldBound);
+
+        /// True when every receiver in sweep lies where an earlier cascade
+        /// covers it: the shader stops there and never samples this cascade.
+        static bool coveredByInnerCascade(const ShadowCasterCullContext& context, const osg::BoundingBox& sweep);
 
         /// Traverse a group's children (cell objects), skipping rejected casters.
         static void traverseChildren(
             osg::Group& group, osgUtil::CullVisitor& visitor, const ShadowCasterCullContext& context);
 
         static ShadowCasterCullStats& stats() { return sStats; }
+
+    private:
+        static bool reject(const ShadowCasterCullContext& context, const osg::BoundingSphere& worldBound,
+            ShadowCasterCullContext::Verdict& verdict);
+
+    public:
 
         /// Developer A/B switch (feature cycle set "caster-cull-off").
         static void setEnabled(bool enabled) { sEnabled.store(enabled, std::memory_order_relaxed); }

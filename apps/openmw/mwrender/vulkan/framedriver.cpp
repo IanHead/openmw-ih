@@ -95,6 +95,7 @@
 #include <span>
 #include <sstream>
 
+#include <components/sceneutil/shadow.hpp>
 #include <components/sceneutil/shadowcasterculling.hpp>
 #include <thread>
 #include <tuple>
@@ -2229,6 +2230,8 @@ namespace MWRender
                 result.mFilter = static_cast<std::uint32_t>(mFeatures.mShadowFilter);
             result.mPenumbra = 1 + 4 * mWeatherShadowDiffusion;
             result.mStrength = 1 - 0.65f * mWeatherShadowDiffusion;
+            if (mFrameExterior)
+                result.mStrength *= SceneUtil::ShadowManager::instance().getSunShadowFade();
             static constexpr std::array<std::array<std::string_view, 3>, 8> bindings{ {
                 { "shadowSpaceMatrix0", "shadowTexture0", "validRegionMatrix0" },
                 { "shadowSpaceMatrix1", "shadowTexture1", "validRegionMatrix1" },
@@ -5870,7 +5873,8 @@ namespace MWRender
                                      << casters.mTested.exchange(0) << " small " << casters.mSmall.exchange(0)
                                      << " hidden " << casters.mHidden.exchange(0) << " no-depth "
                                      << casters.mNoDepth.exchange(0) << " unbounded "
-                                     << casters.mUnbounded.exchange(0) << " (5 s)";
+                                     << casters.mUnbounded.exchange(0) << " inner-covered "
+                                     << casters.mInnerCovered.exchange(0) << " (5 s)";
                 }
             }
             if (mEffectCanvas.valid())

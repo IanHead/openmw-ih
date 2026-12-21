@@ -681,6 +681,12 @@ namespace MWRender
         return mSunLight->getPosition();
     }
 
+    void RenderingManager::setSunShadowFade(float fade)
+    {
+        if (mShadowManager)
+            mShadowManager->setSunShadowFade(Settings::shadows().mFadeSunShadowsAtNight ? fade : 1.f);
+    }
+
     void RenderingManager::setSunDirection(const osg::Vec3f& direction)
     {
         osg::Vec3f position = -direction;

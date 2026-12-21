@@ -52,6 +52,11 @@ namespace SceneUtil
 
         void enableOutdoorMode();
 
+        /// Exterior sun-shadow fade (1 day, 0 night). At 0 sun shadows are not
+        /// rendered at all; the Vulkan renderer also scales their strength.
+        void setSunShadowFade(float fade);
+        float getSunShadowFade() const { return mSunShadowFade; }
+
         /// GPU scene depth for culling sun-shadow casters whose shadow is hidden.
         void setCasterOcclusion(const OcclusionCuller* culler);
 
@@ -66,6 +71,8 @@ namespace SceneUtil
         osg::ref_ptr<MWShadowTechnique> mShadowTechnique;
 
         unsigned int mOutdoorShadowCastingMask;
+        bool mOutdoor = true;
+        float mSunShadowFade = 1.f;
         unsigned int mIndoorShadowCastingMask;
     };
 }
