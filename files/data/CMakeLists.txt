@@ -46,6 +46,7 @@ set(BUILTIN_DATA_FILES
     textures/omw/sky/secunda.jpg
     textures/omw/sky/horizon_band_a.png
     textures/omw/sky/horizon_band_b.png
+    textures/omw/sky/storm_map.png
 
     fonts/DejaVuFontLicense.txt
     fonts/DejaVuLGCSansMono.ttf

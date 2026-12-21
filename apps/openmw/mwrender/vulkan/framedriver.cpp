@@ -3662,6 +3662,12 @@ namespace MWRender
                     if (mPhysicalSky
                         && (draw.mSkyPass == 1 || draw.mSkyPass == 3 || draw.mSkyPass == 4 || draw.mSkyPass == 6))
                         return LeafResult::Dropped;
+                    // The physical sky's atmosphere is opaque, and writes
+                    // alpha 0 (open sky): the cloud passes blended over it
+                    // leave their opacity in the scene's alpha, which
+                    // glowrays.omwfx reads as the sky's openness.
+                    if (mPhysicalSky && draw.mSkyPass == 0)
+                        draw.mBlend = Render::BlendMode::Opaque;
                     if (const auto* opacity = RenderAssets::nativeUniform(resolved, NativeUniform::Opacity))
                         opacity->get(draw.mOpacity);
                     const auto skyVector = [&](NativeUniform name, std::array<float, 4>& output) {
@@ -4066,6 +4072,10 @@ namespace MWRender
         void preparePhysicalSky(PostProcessor* post)
         {
             mPhysicalSky.reset();
+            // Effects read the sky's openness from the scene's alpha only
+            // under the physical sky (glowrays.omwfx).
+            if (post)
+                post->getStateUpdater()->setPhysicalSky(false);
             if (!post || !mFrameExterior || mFrameUnderwater || !Settings::shaders().mVulkanPhysicalSky)
                 return;
             if (!mSkyStarMap)
@@ -4076,6 +4086,9 @@ namespace MWRender
                 // Horizon cloud band light atlases (enhanced/tools/cloudbake).
                 mSkyBandA = loadSkyTexture("textures/omw/sky/horizon_band_a.png", false);
                 mSkyBandB = loadSkyTexture("textures/omw/sky/horizon_band_b.png", false);
+                // Storm layer cell map (enhanced/tools/cloudbake/bake_storm_map.py).
+                mSkyStormMap = loadSkyTexture("textures/omw/sky/storm_map.png", false);
+                mSkyStormMap->setWrap(osg::Texture::WRAP_T, osg::Texture::REPEAT);
             }
             const auto updater = post->getStateUpdater();
             const osg::Vec4f sun = updater->getSunPos();
@@ -4187,16 +4200,27 @@ namespace MWRender
             static constexpr std::array<float, 10> cirrusStrength{ 0.9f, 0.55f, 0.f, 0.f, 0.f, 0.2f, 0.f, 0.f, 0.f,
                 0.f };
             frame->mClouds = { bandFormation[from], bandFormation[to], mix, blend(bandStrength) };
+            // Storm layer: towers and anvils over and around the viewer in
+            // thunderstorms (and, thinner, in ash and blight storms).
+            static constexpr std::array<float, 10> stormStrength{ 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.6f, 0.6f, 0.f,
+                0.f };
             // The band drifts once round the sky per game day.
-            frame->mClouds2 = { hour / 24.f, blend(cirrusStrength), 0, 0 };
+            // Overcast dimming of the sky and its haze: under a full cloud
+            // cover the sky behind the clouds is grey, not the clear-sky
+            // table (VAIO darkens its atmosphere by cloudiness too).
+            static constexpr std::array<float, 10> overcastDim{ 0.f, 0.f, 0.3f, 0.45f, 0.55f, 0.6f, 0.45f, 0.45f, 0.4f,
+                0.65f };
+            frame->mClouds2 = { hour / 24.f, blend(cirrusStrength), blend(stormStrength), blend(overcastDim) };
             frame->mBandA = mSkyBandA ? texture(mSkyBandA.get(), false) : Render::TextureHandle{};
             frame->mBandB = mSkyBandB ? texture(mSkyBandB.get(), false) : Render::TextureHandle{};
+            frame->mStormMap = mSkyStormMap ? texture(mSkyStormMap.get(), false) : Render::TextureHandle{};
 
             frame->mStarMap = texture(mSkyStarMap.get(), false);
             frame->mMasser = texture(mSkyMasser.get(), false);
             frame->mSecunda = texture(mSkySecunda.get(), false);
             if (!frame->mStarMap || !frame->mMasser || !frame->mSecunda)
                 return;
+            post->getStateUpdater()->setPhysicalSky(true);
             mPhysicalSky = std::move(frame);
         }
 
@@ -6917,7 +6941,7 @@ namespace MWRender
         // This frame's physical sky (preparePhysicalSky), null when off, and
         // its textures (files/data/textures/omw/sky).
         std::shared_ptr<const Render::PhysicalSkyFrame> mPhysicalSky;
-        osg::ref_ptr<osg::Texture2D> mSkyStarMap, mSkyMasser, mSkySecunda, mSkyBandA, mSkyBandB;
+        osg::ref_ptr<osg::Texture2D> mSkyStarMap, mSkyMasser, mSkySecunda, mSkyBandA, mSkyBandB, mSkyStormMap;
 
         // Point-light shadows.
         struct PointCandidate

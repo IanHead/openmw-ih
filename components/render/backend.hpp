@@ -689,7 +689,8 @@ namespace Render
         // Cloud layers (skyclouds.glsl). mClouds: x/y the horizon band's
         // formation rows for the current and the next weather, z the blend
         // between them, w the band's strength. mClouds2: x band drift (turns),
-        // y cirrus strength.
+        // y cirrus strength, z storm layer strength, w overcast dimming of the
+        // sky and haze.
         std::array<float, 4> mClouds{};
         std::array<float, 4> mClouds2{};
         TextureHandle mStarMap{};
@@ -698,6 +699,8 @@ namespace Render
         // The horizon band's baked light atlases (one strip per formation).
         TextureHandle mBandA{};
         TextureHandle mBandB{};
+        // The storm layer's cell map (tower top, core density, anvil).
+        TextureHandle mStormMap{};
     };
 
     struct SceneEnvironment

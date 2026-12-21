@@ -113,7 +113,9 @@ namespace Std140
         {
             std::size_t size = 0;
             ((size += (sizeof(typename CArgs::Value) + roundUpRemainder(size, CArgs::sAlign))), ...);
-            return size;
+            // std140 rounds a block's size up to a multiple of a vec4 (shader
+            // reflection reports the rounded size).
+            return size + roundUpRemainder(size, 16);
         }
 
         static std::string getDefinition(const std::string& name)

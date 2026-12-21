@@ -25,11 +25,25 @@ vec3 physicalSkyAboveHorizon(vec3 direction)
     return normalize(vec3(direction.xy, z));
 }
 
+// Under a full cloud cover the sky behind the clouds is grey and darker
+// than the clear-sky table: greyed and dimmed by the weather's overcast
+// dimming (pointShadows.skyClouds2.w). Less so towards the sun: the bright
+// day sky still glows behind and around the clouds there.
+vec3 skyOvercast(vec3 color, vec3 direction)
+{
+    vec3 sun = normalize(pointShadows.skySun.xyz);
+    float glow = smoothstep(0.55, 0.97, dot(direction, sun)) * smoothstep(-0.05, 0.1, sun.z);
+    float dim = pointShadows.skyClouds2.w * (1.0 - 0.65 * glow);
+    float luminance = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    return mix(color, vec3(luminance) * 0.6, dim);
+}
+
 // The sky's haze colour in a unit world direction (physicalSkyFogColor for a
 // direction rather than a view position).
 vec3 physicalSkyHaze(vec3 direction)
 {
-    return max(pointShadows.skyFloor.rgb, physicalSkyBackground(direction, skyHorizonDirection(direction).z));
+    return skyOvercast(max(pointShadows.skyFloor.rgb, physicalSkyBackground(direction, skyHorizonDirection(direction).z)),
+        direction);
 }
 
 const float VAIO_FOG_INTENSITY = 0.5; // VAIO FogIntensity

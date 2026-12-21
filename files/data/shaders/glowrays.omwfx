@@ -70,7 +70,7 @@ uniform_float uRayOcclude {
 }
 
 uniform_float uRayLength {
-    default = 0.7;
+    default = 1.0;
     min = 0.1;
     max = 1.0;
     step = 0.05;
@@ -95,7 +95,20 @@ uniform_float uFlareStrength {
 }
 
 shared {
-    const int RaySteps = 24;
+    const int RaySteps = 32;
+    // Sunburst (shafts pass): the gaps within this distance of the sun, in
+    // screen heights, fan out as beams.
+    const int BurstSteps = 16;
+    const float BurstRadius = 0.3;
+    // The open-sky mask is weighted towards the sun (sunWeight): gaps near
+    // the sun set the pattern of the shafts. Its peak, at the sun itself.
+    const float SunWeightPeak = 1.6;
+
+    float sunWeight(vec3 direction)
+    {
+        float cosAngle = dot(direction, normalize(omw.sunPos.xyz));
+        return 0.4 + (SunWeightPeak - 0.4) * exp(6.0 * (cosAngle - 1.0));
+    }
 
     // Lens flare for the sun at screen position sun (texture coordinates):
     // a glare around it and ghosts (reflections between the lens elements)
@@ -209,16 +222,26 @@ fragment lights(target=RT_Lights) {
         if (uGlow && (uGlowExterior || omw.isInterior))
             glow = pointGlow(direction, reach);
         // Open sky lets the sunlight in; clouds, drawn in the sky too, block
-        // it. Open sky is clearly blue, or glare-bright near the sun; cloud
-        // is grey or white (the same test as the cloud deck's coverage).
-        // Gaps in the clouds then send the rays.
+        // it. Gaps in the clouds then send the rays.
         float sky = 0.0;
         if ((uRays || uFlare) && !omw.isInterior && omw_GetLinearDepth(omw_TexCoord) >= omw.far * 0.98)
         {
-            vec3 color = omw_GetLastShader(omw_TexCoord).rgb;
-            float blue = color.b - 0.5 * (color.r + color.g);
-            float glare = dot(color, vec3(0.2126, 0.7152, 0.0722));
-            sky = max(smoothstep(0.03, 0.12, blue), smoothstep(0.85, 1.0, glare));
+            vec4 scene = omw_GetLastShader(omw_TexCoord);
+            if (omw.physicalSky)
+            {
+                // The Vulkan physical sky leaves the clouds' opacity in the
+                // scene's alpha.
+                sky = 1.0 - clamp(scene.a, 0.0, 1.0);
+            }
+            else
+            {
+                // Otherwise by colour: open sky is clearly blue, or
+                // glare-bright near the sun; cloud is grey or white.
+                float blue = scene.b - 0.5 * (scene.r + scene.g);
+                float glare = dot(scene.rgb, vec3(0.2126, 0.7152, 0.0722));
+                sky = max(smoothstep(0.03, 0.12, blue), smoothstep(0.85, 1.0, glare));
+            }
+            sky *= sunWeight(direction);
         }
         omw_FragColor = vec4(glow, sky);
     }
@@ -237,22 +260,48 @@ fragment shafts(target=RT_Shafts, rt1=RT_Lights) {
         if (uRays && !omw.isInterior && clip.w > 0.0 && through > 0.0)
         {
             vec2 sun = clip.xy / clip.w * 0.5 + 0.5;
+            vec2 aspect = vec2(omw.resolution.x / omw.resolution.y, 1.0);
+            float jitter = interleavedNoise(omw_TexCoord * omw.resolution.xy * 0.5);
+            // Samples off the screen are unknown, not the edge's colour
+            // repeated (with the sun just past the edge, that drew streaks).
+            // Along the way to the sun: the open sky in between.
             vec2 stride = (sun - omw_TexCoord) * (uRayLength / float(RaySteps));
-            vec2 at = omw_TexCoord + stride * interleavedNoise(omw_TexCoord * omw.resolution.xy * 0.5);
-            float weight = 1.0, total = 0.0;
+            vec2 at = omw_TexCoord + stride * jitter;
+            float weight = 1.0, along = 0.0, total = 0.0;
             for (int i = 0; i < RaySteps; ++i)
             {
-                rays += omw_Texture2D(RT_Lights, clamp(at, vec2(0.0), vec2(1.0))).a * weight;
-                total += weight;
-                weight *= 0.94;
+                if (all(greaterThanEqual(at, vec2(0.0))) && all(lessThanEqual(at, vec2(1.0))))
+                {
+                    along += omw_Texture2D(RT_Lights, at).a * weight;
+                    total += weight;
+                }
+                weight *= 0.97;
                 at += stride;
             }
+            along = total > 0.0 ? along / total : 0.0;
+            // Sunburst: the gaps right around the sun, carried outwards along
+            // the line through it, so light breaking past a cloud's edge
+            // fans out as distinct beams rather than averaging away.
+            vec2 offset = (omw_TexCoord - sun) * aspect;
+            float away = length(offset);
+            vec2 outwards = offset / max(away, 1e-5) / aspect;
+            float reach = min(away, BurstRadius);
+            float burst = 0.0, count = 0.0;
+            for (int i = 0; i < BurstSteps; ++i)
+            {
+                vec2 point = sun + outwards * (reach * (float(i) + jitter) / float(BurstSteps));
+                if (all(greaterThanEqual(point, vec2(0.0))) && all(lessThanEqual(point, vec2(1.0))))
+                {
+                    burst += omw_Texture2D(RT_Lights, point).a;
+                    count += 1.0;
+                }
+            }
+            burst = count > 0.0 ? burst / count : along;
             // The lit air thins out away from the sun; reaching 1.5 screen
             // heights, the rays still fan in from a sun above or beside the
             // view.
-            float away = length((sun - omw_TexCoord) * vec2(omw.resolution.x / omw.resolution.y, 1.0));
             float near = clamp(1.0 - away / 1.5, 0.0, 1.0);
-            rays *= through * 0.6 * near * near / total;
+            rays = mix(along, burst, 0.65) * through * 0.6 * near * near;
         }
         omw_FragColor = vec4(rays);
     }
@@ -299,7 +348,7 @@ fragment combine(rt1=RT_Lights, rt2=RT_Shafts) {
                             i == 3 ? 1.0 : i == 4 ? -1.0 : 0.0);
                         visible += omw_Texture2D(RT_Lights, clamp(sunUV + offset, vec2(0.0), vec2(1.0))).a;
                     }
-                    visible *= 0.2;
+                    visible *= 0.2 / SunWeightPeak;
                     float strength = uFlareStrength * visible * onScreen * sunThroughWeather()
                         * smoothstep(0.0, 0.15, sunDirection.z);
                     if (strength > 0.0)
@@ -308,7 +357,8 @@ fragment combine(rt1=RT_Lights, rt2=RT_Shafts) {
                 }
             }
         }
-        omw_FragColor = vec4(color + glow + flare, scene.a);
+        // The scene's alpha (the sky's openness) has served its purpose.
+        omw_FragColor = vec4(color + glow + flare, 1.0);
     }
 }
 

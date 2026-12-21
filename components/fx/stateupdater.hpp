@@ -86,6 +86,10 @@ namespace Fx
         void setIsInterior(bool interior) { mData.get<IsInterior>() = interior; }
         bool getIsInterior() const { return mData.get<IsInterior>(); }
 
+        // Vulkan physical sky: the scene's alpha over the sky is its openness
+        // (1 - cloud opacity), for effects that cast light through gaps.
+        void setPhysicalSky(bool physical) { mData.get<PhysicalSky>() = physical; }
+
         void setFov(float fov) { mData.get<Fov>() = fov; }
 
         void setGameHour(float hour) { mData.get<GameHour>() = hour; }
@@ -310,11 +314,16 @@ namespace Fx
             static constexpr std::string_view sName = "isInterior";
         };
 
+        struct PhysicalSky : Std140::Bool
+        {
+            static constexpr std::string_view sName = "physicalSky";
+        };
+
         using UniformData = Std140::UBO<ProjectionMatrix, InvProjectionMatrix, ViewMatrix, PrevViewMatrix,
             InvViewMatrix, EyePos, EyeVec, FogColor, AmbientColor, SkyColor, SunColor, SunPos, SunVec, Resolution,
             RcpResolution, FogNear, FogFar, Near, Far, Fov, GameHour, SunVis, WaterHeight, IsWaterEnabled,
             SimulationTime, DeltaSimulationTime, FrameNumber, EnhancedCameraMode, EnhancedIsFirstPerson, WindSpeed,
-            WeatherTransition, WeatherID, NextWeatherID, IsUnderwater, IsInterior>;
+            WeatherTransition, WeatherID, NextWeatherID, IsUnderwater, IsInterior, PhysicalSky>;
 
         UniformData mData;
         bool mUseUBO;

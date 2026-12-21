@@ -539,7 +539,7 @@ namespace MWRender::Vulkan
 
         // 15-16: clustered lighting grid and index list (clusteredlighting.hpp).
         // 18-21: physical sky view table, star map, Masser and Secunda.
-        constexpr unsigned DataBindingCount = 24;
+        constexpr unsigned DataBindingCount = 25;
         constexpr bool isDataStorageBinding(unsigned binding)
         {
             return binding < 2 || binding == 15 || binding == 16;
@@ -2088,7 +2088,7 @@ namespace MWRender::Vulkan
             auto layout = vkInfo<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
             // 0-1 instance/light buffers, 2 cascade UBO, 3-10 cascade maps,
             // 11 point-shadow atlas, 12 point-shadow UBO, 13-14 terrain snapshot,
-            // 15-16 light clusters, 17 ambient occlusion, 18-23 physical sky.
+            // 15-16 light clusters, 17 ambient occlusion, 18-24 physical sky.
             std::array<VkDescriptorSetLayoutBinding, DataBindingCount> dataBindings{};
             for (unsigned i = 0; i < dataBindings.size(); ++i)
             {
@@ -2107,7 +2107,7 @@ namespace MWRender::Vulkan
             check(vkCreateDescriptorSetLayout(mDevice, &descriptor, nullptr, &mDataLayout), "Create frame data layout");
             const std::array dataSizes{ VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * FramesInFlight },
                 VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 * FramesInFlight },
-                VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 18 * FramesInFlight } };
+                VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 19 * FramesInFlight } };
             auto pool = vkInfo<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
             pool.maxSets = FramesInFlight;
             pool.poolSizeCount = dataSizes.size();
@@ -5147,7 +5147,8 @@ namespace MWRender::Vulkan
                             : i == 20     ? mSky.mFrame->mMasser
                             : i == 21     ? mSky.mFrame->mSecunda
                             : i == 22     ? mSky.mFrame->mBandA
-                                          : mSky.mFrame->mBandB;
+                            : i == 23     ? mSky.mFrame->mBandB
+                                          : mSky.mFrame->mStormMap;
                     write.pImageInfo = bindImage(i, texture ? mTextures.get(texture) : nullptr);
                 }
                 else
@@ -6771,6 +6772,10 @@ namespace MWRender::Vulkan
             if (mCaptureFormat == VK_FORMAT_B8G8R8A8_UNORM || mCaptureFormat == VK_FORMAT_B8G8R8A8_SRGB)
                 for (std::size_t i = 0; i < image.mRgba.size(); i += 4)
                     std::swap(image.mRgba[i], image.mRgba[i + 2]);
+            // The window is opaque; its alpha carries no picture (over the
+            // physical sky it is the sky's openness), so screenshots are too.
+            for (std::size_t i = 3; i < image.mRgba.size(); i += 4)
+                image.mRgba[i] = std::byte{ 255 };
             mCaptureFrame.reset();
             mReadback.reset();
             return image;

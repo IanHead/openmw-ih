@@ -28,7 +28,8 @@ layout(std140, set = 2, binding = 12) uniform PointShadowState
     vec4 skyExtra;
     // Cloud layers (skyclouds.glsl). skyClouds: horizon band formation rows of
     // the current and next weather, their blend, band strength. skyClouds2:
-    // x band drift (turns), y cirrus strength.
+    // x band drift (turns), y cirrus strength, z storm layer strength, w
+    // overcast dimming of the sky and haze (vaiofog.glsl skyOvercast).
     vec4 skyClouds;
     vec4 skyClouds2;
 }
