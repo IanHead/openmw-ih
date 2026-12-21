@@ -137,7 +137,8 @@ float cirrusFibres(vec2 f, float footprint)
     return sum / norm;
 }
 
-vec4 physicalSkyCirrus(vec3 direction, vec3 local, vec3 skyLight, vec2 scroll)
+// hidden: opacity of the cloud in front of it.
+vec4 physicalSkyCirrus(vec3 direction, vec3 local, vec3 skyLight, vec2 scroll, float hidden)
 {
     // No cirrus in this weather (uniform, so the derivatives below stay
     // in uniform control flow).
@@ -146,6 +147,9 @@ vec4 physicalSkyCirrus(vec3 direction, vec3 local, vec3 skyLight, vec2 scroll)
     float mu = max(local.z, 1e-3);
     vec2 p = local.xy * (cloudShellDistance(mu, CIRRUS_HEIGHT) * CIRRUS_UV_PER_KM);
     float footprint = max(length(dFdx(p)), length(dFdy(p)));
+    // (After the derivatives.) Nothing shows through thick cloud.
+    if (hidden > 0.98)
+        return vec4(0.0);
     // The wind runs along the mesh's y axis (the texture scrolls along it).
     p += scroll * 0.6;
     // A broad, slow bend across the wind sweeps the strands into long
@@ -200,7 +204,7 @@ float cloudPhase(float cosTheta, float viewDepth)
     // Towards the sun the viewer sees the cloud's unlit side: thick cloud
     // there is backlit and dark.
     float towards = max(cosTheta, 0.0);
-    return phase * mix(1.0, exp(-0.4 * viewDepth), towards * towards);
+    return phase * mix(1.0, exp(-0.7 * viewDepth), towards);
 }
 
 // Horizon band: distant clouds seen side-on, baked offline into a panorama
@@ -361,11 +365,11 @@ vec4 physicalSkyClouds(vec3 direction, vec3 skyLight, vec2 fragCoord)
     vec3 local = vec3(dot(direction, axisX), dot(direction, axisY), direction.z);
     cloudZenith = physicalSkyBackground(vec3(0.0, 0.0, 1.0), 1.0);
     // Both layers take derivatives: evaluate them in uniform control flow.
-    vec4 cirrus = physicalSkyCirrus(direction, local, skyLight, scroll);
     // Storm weather marches the tall storm slab instead (a uniform branch).
     float storm = pointShadows.skyClouds2.z;
     vec4 deck = storm > 0.0 ? physicalSkyStormDeck(direction, local, skyLight, scroll, storm)
                             : physicalSkyDeck(direction, local, skyLight, scroll);
+    vec4 cirrus = physicalSkyCirrus(direction, local, skyLight, scroll, deck.a);
     if (local.z <= 0.0)
         return vec4(0.0);
     vec4 band = physicalSkyBand(direction, skyLight);
@@ -395,128 +399,75 @@ vec4 physicalSkyClouds(vec3 direction, vec3 skyLight, vec2 fragCoord)
     return vec4(premultiplied / alpha, alpha);
 }
 
-// Storm layer: thunderstorm towers and anvils over and around the viewer,
-// from a tileable cell map (bake_storm_map.py: R tower top, G core density,
-// B anvil). In storm weather the deck becomes a tall slab marched with these
-// cells and the ordinary deck clouds together; anchored to the world like
-// the deck, so the towers keep their place as the viewer moves.
+// Storm layer: the base of a thunderstorm seen from below. One continuous,
+// undulating ceiling (no march: steps through kilometres of dense cloud are
+// each opaque, and showed as hard-edged slices), dark under the cells of a
+// tileable storm map (bake_storm_map.py: R tower top, G core density, B
+// anvil), lit by its relief. Towers in the distance are the horizon band's.
 const float STORM_TILE_KM = 40.0; // must match bake_storm_map.py
-const float STORM_BASE = 0.8; // km above the eye
-const float STORM_TOP = 9.5;
-const float STORM_MAX_DISTANCE = 80.0; // km of view ray marched
-const float STORM_EXTINCTION = 6.0; // per km
-const int STORM_STEPS = 10;
-const int STORM_LIGHT_STEPS = 2;
+const float STORM_BASE = 1.1; // km above the eye
+const float STORM_RELIEF = 0.55; // km, depth of the undulation
 
-float cloudRemap(float v, float lo, float hi)
+// Height of the cloud base's relief at a deck position (km), 0 hanging lowest
+// to 1. Broad swells, then pouches (rounded downwards) that shrink with scale.
+float stormRelief(vec2 km, float footprint)
 {
-    return clamp((v - lo) / max(hi - lo, 1e-4), 0.0, 1.0);
-}
-
-// Storm density at a deck position (km, mesh frame) and height above the eye
-// (km). lod: storm map mip level for this ray.
-float stormDensity(vec2 km, float h, vec2 stormScroll, float lod)
-{
-    float above = h - STORM_BASE;
-    if (above <= 0.0 || h >= STORM_TOP)
-        return 0.0;
-    vec4 cell = textureLod(skyStormMap, km / STORM_TILE_KM + stormScroll, lod);
-    float top = cell.r * (STORM_TOP - STORM_BASE);
-    // Flat base, the core reaching up to the top (domes, not walls).
-    float profile = smoothstep(0.0, 0.25, above) * (1.0 - smoothstep(top * 0.75, top, above));
-    float tower = cloudRemap(cell.g, (1.0 - profile) * 0.85, 1.0) * profile;
-    float anvil = cell.b * smoothstep(6.6, 7.2, h) * (1.0 - smoothstep(8.4, 9.2, h));
-    if (tower <= 0.0)
-        return anvil * 0.55;
-    // Billows: the weather texture's painted brightness, shifting with
-    // height so the breakup is not the same at every level.
-    vec3 painted = textureLod(diffuseMap, km * 0.35 + vec2(above * 0.21, -above * 0.13), lod + 1.0).rgb;
-    float billow = dot(painted, vec3(0.2126, 0.7152, 0.0722));
-    tower = cloudRemap(tower, (1.0 - billow) * 0.6, 1.0);
-    // (Anvil, above: a flat sheet near the top of the troposphere.)
-    return max(tower, anvil * 0.55);
+    vec2 warp = vec2(cirrusNoise(km * 0.22 + 3.7), cirrusNoise(km * 0.22 + 19.1)) - 0.5;
+    vec2 q = km + warp * 2.4;
+    float swell = cirrusFbm(q * 0.28, footprint * 0.28, 3);
+    float sum = 0.0, amplitude = 0.5, scale = 0.75;
+    for (int i = 0; i < 4; ++i)
+    {
+        float fade = 1.0 - smoothstep(0.15, 0.5, footprint * scale);
+        float n = 2.0 * cirrusNoise(q * scale + float(i) * 13.7) - 1.0;
+        sum += amplitude * mix(0.35, n * n, fade);
+        q += warp * 0.35;
+        scale *= 2.2;
+        amplitude *= 0.5;
+    }
+    return clamp(0.55 * swell + 0.6 * sum, 0.0, 1.0);
 }
 
 vec4 physicalSkyStormDeck(vec3 direction, vec3 local, vec3 skyLight, vec2 scroll, float strength)
 {
-    vec3 axisX = sunDiffuseColor;
-    vec3 axisY = sunSpecularColor;
     float mu = max(local.z, 1e-3);
-    vec2 horizontal = local.xy * CLOUD_UV_PER_KM;
-    // The deck texture scrolls in its UV; the storm map moves with it.
-    vec2 stormScroll = scroll / (CLOUD_UV_PER_KM * STORM_TILE_KM);
-    float tStart = cloudShellDistance(mu, STORM_BASE);
-    float tEnd = min(cloudShellDistance(mu, STORM_TOP), STORM_MAX_DISTANCE);
-    tEnd = max(tEnd, tStart + 0.1);
-    float dt = (tEnd - tStart) / float(STORM_STEPS);
-    // Mip levels from this ray's footprint (derivatives in uniform flow).
-    vec2 deckBase = horizontal * cloudShellDistance(mu, CLOUD_BASE);
-    vec2 gradX = dFdx(deckBase) * 2.0;
-    vec2 gradY = dFdy(deckBase) * 2.0;
-    vec2 stormAt = local.xy * tStart / STORM_TILE_KM;
-    float footprint = max(length(dFdx(stormAt)), length(dFdy(stormAt))) * float(textureSize(skyStormMap, 0).x);
-    float lod = clamp(log2(max(footprint, 1.0)) + log2(max(dt, 0.5)), 0.0, 8.0);
+    float t = cloudShellDistance(mu, STORM_BASE);
+    vec2 km = local.xy * t;
+    float footprint = max(length(dFdx(km)), length(dFdy(km)));
     if (local.z <= 0.0)
         return vec4(0.0);
+    vec2 drift = scroll / CLOUD_UV_PER_KM;
+    // One relief step: look up the base where the ray meets the undulation
+    // (less at grazing angles, where the shift would run away).
+    float relief = stormRelief(km + drift, footprint);
+    float shift = (relief - 0.5) * STORM_RELIEF / max(mu, 0.25);
+    km += local.xy * shift;
+    relief = stormRelief(km + drift, footprint);
+    stormVisibleDistance = t;
 
-    float opticalDepth = 0.0;
-    float weight = 0.0;
-    vec3 visibleAt = vec3(0.0); // km position and height
-    float visibleDistance = 0.0;
-    // (No per-pixel jitter: it showed as a stipple over the whole sky.)
-    const float jitter = 0.5;
-    for (int i = 0; i < STORM_STEPS; ++i)
-    {
-        float t = tStart + (float(i) + jitter) * dt;
-        float h = sqrt(CLOUD_EARTH_RADIUS * CLOUD_EARTH_RADIUS + t * t + 2.0 * CLOUD_EARTH_RADIUS * t * mu)
-            - CLOUD_EARTH_RADIUS;
-        vec2 km = local.xy * t;
-        float storm = stormDensity(km, h, stormScroll, lod) * strength;
-        float deckHeight = (h - CLOUD_BASE) / CLOUD_THICKNESS;
-        float deck = deckHeight >= 0.0 && deckHeight <= 1.0
-            ? cloudDensity(km * CLOUD_UV_PER_KM + scroll, deckHeight, gradX, gradY) : 0.0;
-        float extinction = storm * STORM_EXTINCTION + deck * CLOUD_EXTINCTION;
-        float w = extinction * exp(-opticalDepth);
-        weight += w;
-        visibleAt += vec3(km, h) * w;
-        visibleDistance += t * w;
-        opticalDepth += extinction * dt;
-        if (opticalDepth > 5.0)
-            break;
-    }
-    float alpha = 1.0 - exp(-opticalDepth);
-    if (alpha <= 0.002)
-        return vec4(0.0);
-    visibleAt /= max(weight, 1e-6);
-    stormVisibleDistance = visibleDistance / max(weight, 1e-6);
+    // How much cloud stands above: the storm's cells, spread over a few km.
+    float lod = clamp(log2(max(footprint / STORM_TILE_KM * float(textureSize(skyStormMap, 0).x), 1.0)) + 3.0, 0.0, 8.0);
+    vec3 cell = textureLod(skyStormMap, (km + drift) / STORM_TILE_KM, lod).rgb;
+    float thickness = clamp(0.3 + 0.75 * max(cell.r * 0.6 + cell.g * 0.4, cell.b * 0.5), 0.0, 1.0);
+    // Pouches hang lower and hold more water; hollows are thinner.
+    thickness = clamp(thickness + (0.5 - relief) * 0.5, 0.0, 1.0);
 
-    // Sunlight down through the towers above the visible part.
     vec3 sun = normalize(pointShadows.skySun.xyz);
-    vec3 sunLocal = vec3(dot(sun, axisX), dot(sun, axisY), sun.z);
-    float lightDepth = 0.0;
-    // A short first step, then a long one: the faces of the towers towards
-    // the sun catch direct light, their cores stay dark (two equal 1.5 km
-    // steps let almost no light in anywhere and lit the towers flat).
-    const float lightAt[2] = float[2](0.35, 1.6);
-    const float lightStep[2] = float[2](0.6, 1.8);
-    for (int j = 0; j < STORM_LIGHT_STEPS; ++j)
-    {
-        vec3 p = visibleAt + sunLocal * lightAt[j];
-        float storm = stormDensity(p.xy, p.z, stormScroll, lod) * strength;
-        float lightDeckHeight = (p.z - CLOUD_BASE) / CLOUD_THICKNESS;
-        float deck = lightDeckHeight >= 0.0 && lightDeckHeight <= 1.0
-            ? cloudDensity(p.xy * CLOUD_UV_PER_KM + scroll, lightDeckHeight, gradX, gradY) : 0.0;
-        lightDepth += (storm * STORM_EXTINCTION + deck * CLOUD_EXTINCTION) * lightStep[j];
-    }
-    float transmittance = max(exp(-lightDepth), 0.25 * exp(-0.15 * lightDepth));
+    vec3 sunLocal = vec3(dot(sun, sunDiffuseColor), dot(sun, sunSpecularColor), sun.z);
     float sunVisible = smoothstep(-0.12, 0.02, sun.z);
+    // Relief light: the slope of the base towards the light, which under a
+    // storm comes from the brighter sky low around the sun.
+    vec2 toSun = sunLocal.xy / max(length(sunLocal.xy), 0.2);
+    float ahead = stormRelief(km + drift + toSun * 0.35, footprint);
+    float slope = clamp((ahead - relief) * 2.6, -0.45, 0.45);
+
+    // Light through the cloud: little under the cores, some through thin parts.
+    float through = exp(-2.2 * thickness);
     float cosTheta = dot(direction, sun);
-    float phase = cloudPhase(cosTheta, opticalDepth);
-    float powder = 1.0 - exp(-2.0 * opticalDepth);
-    // Storm bases are dark: little light reaches under kilometres of cloud.
-    float baseLight = mix(0.3, 1.0, smoothstep(STORM_BASE, STORM_BASE + 4.0, visibleAt.z));
-    vec3 ambient = mix(cloudZenith, skyLight, 0.6) * baseLight;
-    vec3 color = ambient * 0.7 + skyLight * transmittance * phase * powder * sunVisible * 0.55;
+    vec3 ambient = mix(cloudZenith, skyLight, 0.6);
+    vec3 color = ambient * (0.2 + 1.05 * through) * (1.0 + slope);
+    color += skyLight * through * min(cloudPhase(cosTheta, 1.5 + 3.0 * thickness), 2.0) * sunVisible * 0.35;
+    float alpha = mix(0.8, 0.98, smoothstep(0.1, 0.45, thickness)) * smoothstep(0.0, 0.5, strength);
     return vec4(clamp(color, 0.0, 1.0), alpha);
 }
 

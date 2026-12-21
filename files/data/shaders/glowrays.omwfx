@@ -230,8 +230,9 @@ fragment lights(target=RT_Lights) {
             if (omw.physicalSky)
             {
                 // The Vulkan physical sky leaves the clouds' opacity in the
-                // scene's alpha.
-                sky = 1.0 - clamp(scene.a, 0.0, 1.0);
+                // scene's alpha. Thin cirrus (at most about 0.45) lets the
+                // sunlight through; thicker cloud blocks it.
+                sky = 1.0 - smoothstep(0.4, 0.95, scene.a);
             }
             else
             {

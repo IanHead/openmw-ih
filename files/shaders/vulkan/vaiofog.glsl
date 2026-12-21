@@ -32,10 +32,26 @@ vec3 physicalSkyAboveHorizon(vec3 direction)
 vec3 skyOvercast(vec3 color, vec3 direction)
 {
     vec3 sun = normalize(pointShadows.skySun.xyz);
-    float glow = smoothstep(0.55, 0.97, dot(direction, sun)) * smoothstep(-0.05, 0.1, sun.z);
-    float dim = pointShadows.skyClouds2.w * (1.0 - 0.65 * glow);
+    // (A wide, strong glow read as a white disc filling fog and storms.)
+    float glow = smoothstep(0.8, 0.995, dot(direction, sun)) * smoothstep(-0.05, 0.1, sun.z);
+    float dim = pointShadows.skyClouds2.w * (1.0 - 0.4 * glow);
     float luminance = dot(color, vec3(0.2126, 0.7152, 0.0722));
-    return mix(color, vec3(luminance) * 0.6, dim);
+    vec3 result = mix(color, vec3(luminance) * 0.6, dim);
+    // Greying keeps the clear sky's brightness, and a low sun's glow is many
+    // times the rest of the sky: under cloud it read as a white disc. Above
+    // 1.4 times the greyed zenith, brightness is compressed softly, so the glow
+    // stays but cannot blow out.
+    float overcast = pointShadows.skyClouds2.w;
+    if (overcast > 0.0)
+    {
+        float zenith = dot(physicalSkyBackground(vec3(0.0, 0.0, 1.0), 1.0), vec3(0.2126, 0.7152, 0.0722));
+        float knee = max(1.4 * zenith * mix(1.0, 0.6, overcast), 0.05);
+        float level = dot(result, vec3(0.2126, 0.7152, 0.0722));
+        float excess = max(level - knee, 0.0);
+        float capped = level - excess + excess / (1.0 + 4.0 * excess);
+        result *= mix(1.0, capped / max(level, 1e-4), smoothstep(0.0, 0.3, overcast));
+    }
+    return result;
 }
 
 // The sky's haze colour in a unit world direction (physicalSkyFogColor for a

@@ -982,12 +982,14 @@ namespace MWRender
             mSkinning = std::make_unique<Vulkan::GpuSkinning>(backend());
             // Developer aid: per-pass GPU timestamps without the stats overlay
             // (reported with "Vulkan slow frame" warnings).
-            // 2 also times the window scene's draws by kind of content.
+            // 2 also times the window scene's draws by kind of content; 3 does
+            // so too and reports every two seconds, slow frame or not.
             if (const char* timings = std::getenv("OPENMW_VULKAN_GPU_TIMINGS");
-                timings && (*timings == '1' || *timings == '2'))
+                timings && *timings >= '1' && *timings <= '3')
             {
                 backend().setEffectDiagnostics(true);
-                mCategoryTimings = *timings == '2';
+                mCategoryTimings = *timings != '1';
+                mPeriodicTimings = *timings == '3';
             }
             if (mFeatureCycle.mEnabled)
             {
@@ -4208,7 +4210,7 @@ namespace MWRender
             // Overcast dimming of the sky and its haze: under a full cloud
             // cover the sky behind the clouds is grey, not the clear-sky
             // table (VAIO darkens its atmosphere by cloudiness too).
-            static constexpr std::array<float, 10> overcastDim{ 0.f, 0.f, 0.3f, 0.45f, 0.55f, 0.6f, 0.45f, 0.45f, 0.4f,
+            static constexpr std::array<float, 10> overcastDim{ 0.f, 0.f, 0.55f, 0.45f, 0.55f, 0.75f, 0.45f, 0.45f, 0.4f,
                 0.65f };
             frame->mClouds2 = { hour / 24.f, blend(cirrusStrength), blend(stormStrength), blend(overcastDim) };
             frame->mBandA = mSkyBandA ? texture(mSkyBandA.get(), false) : Render::TextureHandle{};
@@ -5638,10 +5640,10 @@ namespace MWRender
                 : std::chrono::duration<double, std::milli>(now - mLastSubmit).count();
             const bool waiting
                 = !mFrameSubmitted && sinceSubmit >= 250 && !(SDL_GetWindowFlags(mWindow) & SDL_WINDOW_MINIMIZED);
-            if ((total >= 20 || timing.mMilliseconds[2] >= 16 || outside >= 250 || waiting)
+            if ((total >= 20 || timing.mMilliseconds[2] >= 16 || outside >= 250 || waiting || mPeriodicTimings)
                 && now >= mNextSlowFrameReport)
             {
-                mNextSlowFrameReport = now + std::chrono::seconds(5);
+                mNextSlowFrameReport = now + std::chrono::seconds(mPeriodicTimings ? 2 : 5);
                 const auto& phases = timing.mMilliseconds;
                 std::size_t pbrDraws = 0, reflectionDraws = 0;
                 if (mFrameSubmitted)
@@ -6462,6 +6464,7 @@ namespace MWRender
         FeatureCycle mFeatureCycle;
         FeatureSet mFeatures;
         bool mCategoryTimings = false;
+        bool mPeriodicTimings = false;
         std::array<double, 5> mLastPhases{};
         // Of the last frame joined: how long the owner waited for it, and the
         // time it spent outside the renderer before it (simulation).
