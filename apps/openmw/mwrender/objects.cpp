@@ -78,7 +78,12 @@ namespace MWRender
 
         SceneUtil::addUserData(*insert, ptr);
 
-        if (ptr.getType() == ESM::REC_DOOR || ptr.getType() == ESM::REC_DOOR4)
+        // The CPU rasteriser's coarse building occluders hide doors that sit
+        // flush in their walls. The GPU depth test compares against the real
+        // surface depth (farthest per tile, plus margin), so a door in a
+        // visible wall stays visible there and hidden doors can be culled.
+        if ((ptr.getType() == ESM::REC_DOOR || ptr.getType() == ESM::REC_DOOR4)
+            && !(mOcclusionCuller && mOcclusionCuller->gpuMode()))
             insert->setUserValue("skipOcclusion", true);
 
         const float* f = ptr.getRefData().getPosition().pos;
