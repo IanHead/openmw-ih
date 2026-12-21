@@ -2400,7 +2400,7 @@ namespace MWRender
                 if (color->get(fog))
                     std::copy_n(fog.ptr(), 4, draw.mFogColor.begin());
             }
-            if (const auto* uniform = state.getUniform("particleSize"))
+            if (const auto* uniform = RenderAssets::nativeUniform(state, NativeUniform::ParticleSize))
             {
                 float value = 0;
                 if (uniform->get(value))
@@ -2409,31 +2409,31 @@ namespace MWRender
                     draw.mSoftParticles = true;
                 }
             }
-            if (const auto* uniform = state.getUniform("particleFade"))
+            if (const auto* uniform = RenderAssets::nativeUniform(state, NativeUniform::ParticleFade))
             {
                 bool value = false;
                 if (uniform->get(value))
                     draw.mParticleFade = value;
             }
-            if (const auto* uniform = state.getUniform("softFalloffDepth"))
+            if (const auto* uniform = RenderAssets::nativeUniform(state, NativeUniform::SoftFalloffDepth))
             {
                 float value = 0;
                 if (uniform->get(value))
                     draw.mSoftFalloffDepth = value;
             }
-            if (const auto* uniform = state.getUniform("waterEnabled"))
+            if (const auto* uniform = RenderAssets::nativeUniform(state, NativeUniform::WaterEnabled))
             {
                 bool value = false;
                 if (uniform->get(value))
                     draw.mWaterEnabled = value;
             }
-            if (const auto* uniform = state.getUniform("waterHeight"))
+            if (const auto* uniform = RenderAssets::nativeUniform(state, NativeUniform::WaterHeight))
             {
                 float value = 0;
                 if (uniform->get(value))
                     draw.mWaterHeight = value - Settings::fog().mNativeHeightFogBaseHeight;
             }
-            if (const auto* uniform = state.getUniform("isReflection"))
+            if (const auto* uniform = RenderAssets::nativeUniform(state, NativeUniform::IsReflection))
             {
                 bool value = false;
                 if (uniform->get(value))
