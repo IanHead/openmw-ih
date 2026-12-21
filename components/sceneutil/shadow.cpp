@@ -76,6 +76,8 @@ namespace SceneUtil
 
         mShadowTechnique->setCasterExtrusionLimit(settings.mShadowCasterExtrusionLimit);
         mShadowTechnique->setDistributionFitting(settings.mShadowDistributionFitting);
+        mShadowTechnique->setCasterMinScreenRadius(settings.mShadowSmallCasterScreenPixels);
+        mShadowTechnique->setFarCascadeInterval(static_cast<unsigned>(settings.mFarShadowCascadeInterval.get()));
 
         mShadowTechnique->setPolygonOffset(settings.mPolygonOffsetFactor, settings.mPolygonOffsetUnits);
 
@@ -239,6 +241,11 @@ namespace SceneUtil
             mShadowSettings->setCastsShadowTraversalMask(mIndoorShadowCastingMask);
         else
             mShadowTechnique->disableShadows(true);
+    }
+
+    void ShadowManager::setCasterOcclusion(const OcclusionCuller* culler)
+    {
+        mShadowTechnique->setCasterOcclusion(culler);
     }
 
     void ShadowManager::enableOutdoorMode()

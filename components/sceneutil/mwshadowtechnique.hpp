@@ -39,6 +39,7 @@ namespace SceneUtil {
 
     class Light;
     struct GpuOcclusionDepth;
+    class OcclusionCuller;
 
     /** ViewDependentShadowMap provides an base implementation of view dependent shadow mapping techniques.*/
     class MWShadowTechnique : public osgShadow::ShadowTechnique
@@ -204,6 +205,15 @@ namespace SceneUtil {
             unsigned int                        _sm_i;
             osg::ref_ptr<osg::Texture2D>        _texture;
             osg::ref_ptr<osg::Camera>           _camera;
+
+            /// Far cascade reuse: the matrices the map was last rendered with.
+            struct Rendered
+            {
+                bool valid = false;
+                unsigned reused = 0;
+                osg::Matrixd view, cropProjection, projection;
+                osg::Vec3d lightDir;
+            } _rendered;
         };
 
         typedef std::list< osg::ref_ptr<ShadowData> > ShadowDataList;
@@ -309,6 +319,16 @@ namespace SceneUtil {
         /// Limit how far beyond the view frustum casters are gathered toward the sun. 0 = unlimited.
         void setCasterExtrusionLimit(double limit) { _casterExtrusionLimit = limit; }
 
+        /// Reject sun-shadow casters whose shadow volume is hidden in the GPU scene
+        /// depth (lossless), and casters spanning fewer than minScreenRadius pixels
+        /// of the main view (0 = keep all).
+        /// Render the farthest cascade only every Nth time (1 = every frame), reusing
+        /// its map in between while it still covers the view. Moving casters lag.
+        void setFarCascadeInterval(unsigned interval) { _farCascadeInterval = std::max(1u, interval); }
+
+        void setCasterOcclusion(const OcclusionCuller* culler) { _casterOcclusion = culler; }
+        void setCasterMinScreenRadius(double pixels) { _casterMinScreenRadius = pixels; }
+
         /// Fit the cascade depth range to the visible scene using the GPU depth
         /// feed (GpuOcclusionFeed). Without a feed the behaviour is unchanged.
         void setDistributionFitting(bool enabled) { _distributionFitting = enabled; }
@@ -357,6 +377,15 @@ namespace SceneUtil {
         unsigned int                            _worldMask = ~0u;
 
         double                                  _casterExtrusionLimit = 0.0;
+        const OcclusionCuller*                  _casterOcclusion = nullptr;
+        double                                  _casterMinScreenRadius = 0.0;
+        unsigned                                _farCascadeInterval = 1;
+        // Lowest visible receiver height, measured once per published GPU depth.
+        const GpuOcclusionDepth*                _receiverFloorSource = nullptr;
+        osg::Matrixd                            _receiverFloorView;
+        double                                  _receiverFloor = 0.0;
+        double                                  _receiverFloorDistance = 0.0;
+        double receiverFloor(const GpuOcclusionDepth& depth, double shadowDistance);
 
         bool                                    _distributionFitting = true;
 

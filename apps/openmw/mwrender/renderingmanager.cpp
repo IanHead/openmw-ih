@@ -361,6 +361,9 @@ namespace MWRender
             const int bufH = gpuOcclusion ? 4 : SceneUtil::Enhanced::occlusionBufferHeight();
             mOcclusionCuller = new SceneUtil::OcclusionCuller(bufW, bufH);
             mOcclusionCuller->setGpuMode(gpuOcclusion);
+            // Shadow casters whose shadow lands only on hidden surfaces are skipped.
+            if (gpuOcclusion && mShadowManager)
+                mShadowManager->setCasterOcclusion(mOcclusionCuller);
 
             const float cellWorldSize = Constants::CellSizeInUnits;
             mTerrainOccluder = std::make_unique<Terrain::TerrainOccluder>(mTerrainStorage.get(), cellWorldSize);

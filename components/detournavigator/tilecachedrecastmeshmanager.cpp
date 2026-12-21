@@ -206,7 +206,12 @@ namespace DetourNavigator
                 ? it->second->mLastNavMeshReportedChange->mRevision
                 : mRevision;
             const btCollisionShape& shape = it->second->mObject.getShape();
-            if (!it->second->mAabb.update(lastChangeRevision, BulletHelpers::getAabb(shape, transform)))
+            // Swaying (animated) collision, such as wind-animated trees, kept
+            // rebuilding its tiles every update interval: a navmesh thread was
+            // busy indefinitely. Growth within a few voxels is not reported; a
+            // real move past it still is.
+            const btScalar tolerance = 4 * mSettings.mCellSize / mSettings.mRecastScaleFactor;
+            if (!it->second->mAabb.update(lastChangeRevision, BulletHelpers::getAabb(shape, transform), tolerance))
                 return false;
             newRange = makeTilesPositionsRange(shape, transform, mSettings);
             oldRange = it->second->mRange;

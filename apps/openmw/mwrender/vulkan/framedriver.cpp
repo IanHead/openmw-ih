@@ -93,6 +93,9 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <sstream>
+
+#include <components/sceneutil/shadowcasterculling.hpp>
 #include <thread>
 #include <tuple>
 #include <type_traits>
@@ -233,6 +236,10 @@ namespace MWRender
             int mScreenReflections = -1;
             int mTerrainBlend = -1;
             int mPointShadows = -1;
+            // 0: draw every sun-shadow caster (no screen-size or hidden-shadow culling).
+            int mCasterCull = -1;
+            // 0: render the far sun cascade every frame.
+            int mFarCascadeReuse = -1;
             // Render::SceneFeature debug bits.
             std::uint32_t mDebug = 0;
         };
@@ -249,7 +256,7 @@ namespace MWRender
             {
                 constexpr std::uint32_t NoSun = Render::SceneFeature::DebugNoSunShadows;
                 constexpr std::uint32_t Unlit = Render::SceneFeature::DebugUnlit;
-                static const std::array<FeatureSet, 15> all{ {
+                static const std::array<FeatureSet, 17> all{ {
                     { "baseline" },
                     { .mName = "shadows-pcf", .mShadowFilter = 1 },
                     { .mName = "shadows-hard", .mShadowFilter = 0 },
@@ -260,6 +267,8 @@ namespace MWRender
                     { .mName = "ssr-off", .mScreenReflections = 0 },
                     { .mName = "terrain-blend-off", .mTerrainBlend = 0 },
                     { .mName = "point-shadows-off", .mPointShadows = 0 },
+                    { .mName = "caster-cull-off", .mCasterCull = 0 },
+                    { .mName = "far-cascade-every-frame", .mFarCascadeReuse = 0 },
                     { .mName = "unlit", .mParallax = 0, .mDebug = Unlit | NoSun },
                     { .mName = "gl-equivalent-classic", .mShadowFilter = 1, .mParallax = 0, .mPbr = 0,
                         .mTerrainBlend = 0, .mPointShadows = 0 },
@@ -3390,6 +3399,12 @@ namespace MWRender
             Dropped
         };
 
+        static bool viewStatsEnabled()
+        {
+            static const bool enabled = std::getenv("OPENMW_VULKAN_VIEW_STATS") != nullptr;
+            return enabled;
+        }
+
         LeafResult leaf(const LeafRequest& request, std::vector<Render::Draw>& draws)
         {
             const auto& leaf = *request.mLeaf;
@@ -3439,7 +3454,7 @@ namespace MWRender
                 auto& draw = draws.back();
                 Emit emit{ draws };
                 draw.mTerrainLayer = terrain != nullptr;
-                if (mCategoryTimings)
+                if (mCategoryTimings || viewStatsEnabled())
                     draw.mCategory = terrain ? Render::DrawCategory::Terrain
                         : particleSystem     ? Render::DrawCategory::Particles
                         : request.mRig       ? Render::DrawCategory::Actor
@@ -3875,8 +3890,8 @@ namespace MWRender
             plan.mLeaves.back().mDepthSorted = depthSorted;
             plan.mLeaves.back().mTerrainBlend = mTerrainBlendCapture && geometry && !terrain && !particle && !sky
                 && isStaticSurface(mesh, *geometry);
-            plan.mLeaves.back().mStatic = mCategoryTimings && !mShadowCasting && geometry && !terrain && !particle
-                && !sky && isStaticSurface(mesh, *geometry);
+            plan.mLeaves.back().mStatic = (mCategoryTimings && !mShadowCasting || viewStatsEnabled()) && geometry
+                && !terrain && !particle && !sky && isStaticSurface(mesh, *geometry);
             plan.mLeaves.back().mPointWorld = pointWorld;
             plan.mLeaves.back().mPointDynamic = pointDynamic;
         }
@@ -3980,6 +3995,8 @@ namespace MWRender
             // The water reflection camera's view (diagnostics; the stage and
             // its camera are not dereferenced after the frame's cull).
             bool mReflection = false;
+            // GPU timing label for views that are not the window scene.
+            const char* mLabel = "";
             Render::SceneEnvironment mEnvironment;
         };
 
@@ -4269,6 +4286,15 @@ namespace MWRender
                 view.mStage = &stage;
                 view.mReflection = camera && camera->getName() == Constants::WaterReflectionCamera;
                 view.mStreamTextures = window || view.mReflection;
+                static constexpr const char* sunShadowLabels[] = { "Sun shadows 0", "Sun shadows 1",
+                    "Sun shadows 2", "Sun shadows 3", "Sun shadows 4+" };
+                std::size_t shadowIndex = 0;
+                for (std::size_t i = 0; i + 1 < mViewCount; ++i)
+                    shadowIndex += !mViews[i].mReversedDepth && !mViews[i].mWindow ? 1 : 0;
+                view.mLabel = window ? ""
+                    : shadow         ? sunShadowLabels[std::min<std::size_t>(shadowIndex, 4)]
+                    : view.mReflection ? "Water reflection"
+                                       : "Render target view";
                 mClipPlane.reset();
                 for (const auto& [attribute, transform] : stage.getPositionalStateContainer()->getAttrMatrixList())
                     if (const auto* clip = dynamic_cast<const osg::ClipPlane*>(attribute.get());
@@ -5629,6 +5655,8 @@ namespace MWRender
                     mFeatureCycle.frame(mLastSubmittedDraws, backend().effectDiagnostics(),
                         backend().drawDiagnostics(), mLastPhases, mLastOwner);
                     mFeatures = mFeatureCycle.current();
+                    SceneUtil::ShadowCasterCulling::setEnabled(mFeatures.mCasterCull != 0);
+                    SceneUtil::ShadowCasterCulling::setFarCascadeReuseEnabled(mFeatures.mFarCascadeReuse != 0);
                 }
                 mPbrActive = mPbrEnabled && mFeatures.mPbr != 0;
                 // wareya's model is the only PBR lighting model. Old
@@ -5756,6 +5784,14 @@ namespace MWRender
                 }
                 if (pointShadows)
                     appendPointShadowPasses();
+                // Developer aid: OPENMW_VULKAN_VIEW_STATS=1 logs each view's draw count every 5 s.
+                static const bool viewStatsEnabled = [] {
+                    const char* value = std::getenv("OPENMW_VULKAN_VIEW_STATS");
+                    return value && *value == '1';
+                }();
+                const auto statsNow = std::chrono::steady_clock::now();
+                const bool viewStatsDue = viewStatsEnabled && statsNow >= mNextViewStats;
+                std::ostringstream viewStats;
                 for (std::size_t i = 0; i < mViewCount; ++i)
                 {
                     const auto& view = mViews[i];
@@ -5767,6 +5803,20 @@ namespace MWRender
                     mPasses.push_back({ view.mDraws, view.mTarget, view.mColor, view.mClear, view.mViewport });
                     mPasses.back().mReversedDepth = view.mReversedDepth;
                     mPasses.back().mEnvironment = view.mEnvironment;
+                    if (*view.mLabel)
+                        mPasses.back().mLabel = view.mLabel;
+                    if (viewStatsDue)
+                    {
+                        viewStats << " " << (*view.mLabel ? view.mLabel : "Scene") << "=" << view.mDraws.size();
+                        std::array<unsigned, std::size_t(Render::DrawCategory::Count)> kinds{};
+                        for (const auto& draw : view.mDraws)
+                            ++kinds[std::size_t(draw.mCategory)];
+                        viewStats << "(t" << kinds[std::size_t(Render::DrawCategory::Terrain)] << " s"
+                                  << kinds[std::size_t(Render::DrawCategory::Static)] << " o"
+                                  << kinds[std::size_t(Render::DrawCategory::Object)] << " a"
+                                  << kinds[std::size_t(Render::DrawCategory::Actor)] << " p"
+                                  << kinds[std::size_t(Render::DrawCategory::Particles)] << ")";
+                    }
                     if (view.mProjection)
                         mPasses.back().mEnvironment.mDepthProjection
                             = RenderAssets::depthCoefficients(*view.mProjection, true);
@@ -5811,6 +5861,16 @@ namespace MWRender
                             mPasses.back().mEnvironment.mFeatures[1] = mPointShadowCount;
                         }
                     }
+                }
+                if (viewStatsDue)
+                {
+                    mNextViewStats = statsNow + std::chrono::seconds(5);
+                    auto& casters = SceneUtil::ShadowCasterCulling::stats();
+                    Log(Debug::Info) << "Vulkan view draws:" << viewStats.str() << " | sun casters tested "
+                                     << casters.mTested.exchange(0) << " small " << casters.mSmall.exchange(0)
+                                     << " hidden " << casters.mHidden.exchange(0) << " no-depth "
+                                     << casters.mNoDepth.exchange(0) << " unbounded "
+                                     << casters.mUnbounded.exchange(0) << " (5 s)";
                 }
             }
             if (mEffectCanvas.valid())
@@ -6660,6 +6720,7 @@ namespace MWRender
         bool mFrameExterior = false;
         // The camera is below the water surface this frame (fog.glsl's rule).
         bool mFrameUnderwater = false;
+        std::chrono::steady_clock::time_point mNextViewStats{};
         bool mLightingModelLogged = false;
         bool mTerrainBlendActive = false;
         bool mTerrainBlendCapture = false;

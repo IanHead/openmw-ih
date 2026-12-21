@@ -225,6 +225,29 @@ Shadows Settings
    drawn into the shadow map. 0 draws every caster.
 
 .. omw-setting::
+   :title: shadow small caster screen pixels
+   :type: float
+   :range: 0 to 16
+   :default: 3
+
+   Objects smaller than this many pixels (bounding radius) in the player's view
+   cast no sun shadow. Their shadows would be a few pixels wide; skipping them
+   saves cull, preparation and shadow-map drawing for distant clutter.
+   0 draws every caster.
+
+.. omw-setting::
+   :title: far shadow cascade interval
+   :type: int
+   :range: 1 to 4
+   :default: 2
+
+   The farthest sun-shadow cascade is drawn only every this many frames. In
+   between, the last map is reused as long as it still covers the view (it is
+   drawn with a small margin for that) and the sun has not moved, so a moving
+   camera simply draws it more often. Shadows of distant moving objects may lag
+   by a frame. 1 draws it every frame.
+
+.. omw-setting::
    :title: weather shadow diffusion
    :type: boolean
    :range: true, false

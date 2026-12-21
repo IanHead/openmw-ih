@@ -37,6 +37,7 @@
 
 #include "glextensions.hpp"
 #include "occlusionculling.hpp"
+#include "shadowcasterculling.hpp"
 #include "shadowsbin.hpp"
 #include "lightmanager.hpp"
 
@@ -1256,6 +1257,74 @@ namespace
     }
 }
 
+namespace
+{
+    // The far cascade covers this much more than its crop when it may be reused.
+    constexpr double FarCascadeMargin = 1.1;
+}
+
+double MWShadowTechnique::receiverFloor(const GpuOcclusionDepth& depth, double shadowDistance)
+{
+    // A new depth can reuse a freed one's address: also match its view.
+    if (_receiverFloorSource == &depth && _receiverFloorView == depth.mViewProjection
+        && _receiverFloorDistance == shadowDistance)
+        return _receiverFloor;
+    _receiverFloorDistance = shadowDistance;
+    _receiverFloorSource = &depth;
+    _receiverFloorView = depth.mViewProjection;
+    // Each tile's visible points lie on its rays between the eye and the
+    // tile's farthest depth. Height is linear along a ray, so the lowest
+    // visible point is at the eye or at a tile corner ray's far end.
+    double floor = depth.mEye.z();
+    osg::Matrixd inverse;
+    const unsigned width = depth.mWidth, height = depth.mHeight;
+    if (!width || !height || depth.mFarthest.size() < std::size_t(width) * height
+        || !inverse.invert(depth.mViewProjection))
+    {
+        _receiverFloor = -dbl_max;
+        return _receiverFloor;
+    }
+    const osg::Matrixd& vp = depth.mViewProjection;
+    const osg::Vec3d gradient(vp(0, 3), vp(1, 3), vp(2, 3));
+    // Per corner ray: height = a + b * depth.
+    std::vector<std::pair<double, double>> rays((width + 1) * std::size_t(height + 1));
+    for (unsigned y = 0; y <= height; ++y)
+        for (unsigned x = 0; x <= width; ++x)
+        {
+            const double nx = -1.0 + 2.0 * x / width, ny = -1.0 + 2.0 * y / height;
+            const osg::Vec3d a = osg::Vec3d(nx, ny, 0.25) * inverse;
+            const osg::Vec3d b = osg::Vec3d(nx, ny, 0.75) * inverse;
+            const osg::Vec3d direction = b - a;
+            const double slope = direction * gradient;
+            if (!std::isfinite(slope) || std::abs(slope) < 1e-12)
+            {
+                _receiverFloor = -dbl_max;
+                return _receiverFloor;
+            }
+            const double wA = a * gradient + vp(3, 3);
+            rays[std::size_t(y) * (width + 1) + x]
+                = { a.z() - direction.z() * wA / slope, direction.z() / slope };
+        }
+    for (unsigned y = 0; y < height; ++y)
+        for (unsigned x = 0; x < width; ++x)
+        {
+            const float farthest = depth.mFarthest[std::size_t(y) * width + x];
+            if (!std::isfinite(farthest))
+                continue; // Sky: nothing to receive a shadow.
+            // Beyond the shadow distance nothing is shadowed: those points
+            // are not receivers. (Depth is along the view axis, as is the
+            // shadow distance, so the clamp is exact.)
+            const double receiverDepth = std::min<double>(farthest, shadowDistance);
+            for (unsigned c = 0; c < 4; ++c)
+            {
+                const auto& [base, perDepth] = rays[std::size_t(y + c / 2) * (width + 1) + x + c % 2];
+                floor = std::min(floor, base + perDepth * receiverDepth);
+            }
+        }
+    _receiverFloor = std::isfinite(floor) ? floor : -dbl_max;
+    return _receiverFloor;
+}
+
 void MWShadowTechnique::fitShadowDistribution(osgUtil::CullVisitor& cv, ViewDependentData& vdd,
     const Frustum& frustum, double reducedNear, double& reducedFar)
 {
@@ -1560,6 +1629,39 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
     previous_sdl.swap(sdl);
 
     unsigned int numShadowMapsPerLight = settings->getNumShadowMapsPerLight();
+
+    // Sun-shadow caster culling against the player's view.
+    ShadowCasterCullContext casterCull;
+    const bool casterCullAllowed = ShadowCasterCulling::enabled();
+    // The culler's depth must have been prepared for this view this frame.
+    const bool depthCasterCull = casterCullAllowed && _casterOcclusion && _casterOcclusion->hasGpuDepth()
+        && !orthographicViewFrustum && (_casterOcclusion->getViewInverse().getTrans() - frustum.eye).length() < 1.0;
+    const bool smallCasterCull = casterCullAllowed && _casterMinScreenRadius > 0 && !orthographicViewFrustum && cv.getViewport();
+    if (depthCasterCull || smallCasterCull)
+    {
+        casterCull.mVisitor = &cv;
+        casterCull.mEye = frustum.eye;
+        if (smallCasterCull)
+        {
+            casterCull.mPixelScale = frustum.projectionMatrix(1, 1) * cv.getViewport()->height() * 0.5;
+            casterCull.mMinScreenRadius = _casterMinScreenRadius;
+        }
+        if (depthCasterCull)
+        {
+            casterCull.mCuller = _casterOcclusion;
+            casterCull.mReceiverFloor
+                = receiverFloor(*_casterOcclusion->gpuDepth(), maxZFar) - _casterOcclusion->gpuMargin() - 64.0;
+            // Side planes of the view, and the shadow distance: receivers
+            // outside both are never shadowed.
+            osg::Polytope view;
+            view.setToUnitFrustum(false, false);
+            view.transformProvidingInverse(frustum.projectionMatrix);
+            view.transformProvidingInverse(frustum.modelViewMatrix);
+            casterCull.mView = view.getPlaneList();
+            const osg::Vec3d forward = frustum.frustumCenterLine;
+            casterCull.mView.emplace_back(-forward, forward * frustum.eye + maxZFar);
+        }
+    }
 
     LightDataList& pll = vdd->getLightDataList();
     for(LightDataList::iterator itr = pll.begin();
@@ -1869,16 +1971,86 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
                 }
             }
 
+            // Far cascade reuse (see below) needs casters for its whole, enlarged map.
+            const bool farCascade = _farCascadeInterval > 1 && numShadowMapsPerLight > 1
+                && sm_i + 1 == numShadowMapsPerLight && pl.directionalLight && !debug
+                && settings->getMultipleShadowMapHint() == ShadowSettings::CASCADED;
+
             std::vector<osg::Plane> extraPlanes;
             if (settings->getMultipleShadowMapHint() == ShadowSettings::CASCADED)
             {
                 cropShadowCameraToMainFrustum(frustum, camera, cascaseNear, cascadeFar, extraPlanes);
-                for (const auto& plane : extraPlanes)
-                    local_polytope.getPlaneList().push_back(plane);
-                local_polytope.setupMask();
+                if (!farCascade)
+                {
+                    for (const auto& plane : extraPlanes)
+                        local_polytope.getPlaneList().push_back(plane);
+                    local_polytope.setupMask();
+                }
             }
             else
                 cropShadowCameraToMainFrustum(frustum, camera, reducedNear, reducedFar, extraPlanes);
+
+            // Far cascade reuse. Its map is rendered with a margin, and reused
+            // while the crop this frame needs still lies inside that map and
+            // the sun has not moved. A reused cascade is not culled or drawn.
+            auto& rendered = sd->_rendered;
+            bool reuse = false;
+            if (farCascade && rendered.valid && rendered.reused + 1 < _farCascadeInterval
+                && ShadowCasterCulling::farCascadeReuseEnabled())
+            {
+                osg::Vec3d lightDir = pl.lightDir;
+                lightDir.normalize();
+                osg::Matrixd needed;
+                needed.invert(camera->getViewMatrix() * camera->getProjectionMatrix());
+                const osg::Matrixd toStored = needed * rendered.view * rendered.cropProjection;
+                reuse = lightDir * rendered.lightDir > 0.999999;
+                for (unsigned c = 0; reuse && c < 8; ++c)
+                {
+                    const osg::Vec3d corner(c & 1 ? 1.0 : -1.0, c & 2 ? 1.0 : -1.0, c & 4 ? 1.0 : -1.0);
+                    const osg::Vec3d stored = corner * toStored;
+                    reuse = std::abs(stored.x()) <= 1.0 && std::abs(stored.y()) <= 1.0;
+                }
+            }
+            if (reuse)
+            {
+                ++rendered.reused;
+                camera->setViewMatrix(rendered.view);
+                if (!orthographicViewFrustum && settings->getShadowMapProjectionHint() == ShadowSettings::PERSPECTIVE_SHADOW_MAP)
+                {
+                    camera->setProjectionMatrix(rendered.cropProjection);
+                    assignValidRegionSettings(cv, camera, sm_i, vddUniforms);
+                }
+                camera->setProjectionMatrix(rendered.projection);
+                assignShadowStateSettings(cv, camera, sm_i, vddUniforms);
+                pl.textureUnits.push_back(textureUnit);
+                sd->_textureUnit = textureUnit;
+                sd->_sm_i = sm_i;
+                sdl.push_back(sd);
+                ++textureUnit;
+                ++numValidShadows;
+                continue;
+            }
+            if (farCascade)
+            {
+                // Render with a margin so the next frames' crops still fit.
+                camera->setProjectionMatrix(camera->getProjectionMatrix()
+                    * osg::Matrixd::scale(1.0 / FarCascadeMargin, 1.0 / FarCascadeMargin, 1.0));
+                // Casters: the enlarged map's sides, in light eye space.
+                osg::Polytope sides;
+                sides.setToUnitFrustum(false, false);
+                sides.transformProvidingInverse(camera->getProjectionMatrix());
+                for (const auto& plane : sides.getPlaneList())
+                    local_polytope.getPlaneList().push_back(plane);
+                local_polytope.setupMask();
+                rendered.valid = true;
+                rendered.reused = 0;
+                rendered.view = camera->getViewMatrix();
+                rendered.cropProjection = camera->getProjectionMatrix();
+                rendered.lightDir = pl.lightDir;
+                rendered.lightDir.normalize();
+            }
+            else
+                rendered.valid = false;
 
             osg::ref_ptr<VDSMCameraCullCallback> vdsmCallback = new VDSMCameraCullCallback(this, local_polytope);
             camera->setCullCallback(vdsmCallback.get());
@@ -1888,7 +2060,17 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
 
             cv.pushStateSet(_shadowCastingStateSet.get());
 
-            cullShadowCastingScene(&cv, camera.get());
+            const bool cullCasters = casterCull.mVisitor && pl.directionalLight;
+            if (cullCasters)
+            {
+                casterCull.mLightDir = pl.lightDir;
+                casterCull.mLightDir.normalize();
+                casterCull.mViewInverse.invert(camera->getViewMatrix());
+            }
+            {
+                ShadowCasterCulling::Scope casterScope(cullCasters ? &casterCull : nullptr);
+                cullShadowCastingScene(&cv, camera.get());
+            }
 
             cv.popStateSet();
 
@@ -1906,6 +2088,9 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
                 }
             }
  
+            if (farCascade)
+                rendered.projection = camera->getProjectionMatrix();
+
             // 4.4 compute main scene graph TexGen + uniform settings + setup state
             //
             {

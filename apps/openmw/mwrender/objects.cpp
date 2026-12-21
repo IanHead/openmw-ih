@@ -1,5 +1,7 @@
 #include "objects.hpp"
 
+#include <components/sceneutil/shadowcasterculling.hpp>
+
 #include <osg/Group>
 
 #include <components/esm3/loaddoor.hpp>
@@ -63,6 +65,8 @@ namespace MWRender
             cellnode->setName("Cell Root");
             if (mOcclusionCuller)
                 cellnode->addCullCallback(makeCellOcclusionCallback());
+            else
+                cellnode->addCullCallback(new SceneUtil::ShadowCasterCellCallback);
             mRootNode->addChild(cellnode);
             mCellSceneNodes[ptr.getCell()] = cellnode;
         }
@@ -268,6 +272,8 @@ namespace MWRender
             cellnode = new osg::Group;
             if (mOcclusionCuller)
                 cellnode->addCullCallback(makeCellOcclusionCallback());
+            else
+                cellnode->addCullCallback(new SceneUtil::ShadowCasterCellCallback);
             mRootNode->addChild(cellnode);
             mCellSceneNodes[newCell] = cellnode;
         }

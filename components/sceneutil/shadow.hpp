@@ -23,6 +23,8 @@ namespace Settings
 namespace SceneUtil
 {
     class MWShadowTechnique;
+    class OcclusionCuller;
+
     class ShadowManager
     {
     public:
@@ -49,6 +51,9 @@ namespace SceneUtil
         void enableIndoorMode(const Settings::ShadowsCategory& settings);
 
         void enableOutdoorMode();
+
+        /// GPU scene depth for culling sun-shadow casters whose shadow is hidden.
+        void setCasterOcclusion(const OcclusionCuller* culler);
 
     protected:
         static ShadowManager* sInstance;

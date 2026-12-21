@@ -49,6 +49,12 @@ namespace Settings
         SettingValue<bool> mShadowDistributionFitting{ mIndex, "Shadows", "shadow distribution fitting" };
         SettingValue<float> mShadowSmallCasterPixels{ mIndex, "Shadows", "shadow small caster pixels",
             makeClampSanitizerFloat(0, 8) };
+        // Render the farthest sun cascade only every Nth frame while its map still covers the view.
+        SettingValue<int> mFarShadowCascadeInterval{ mIndex, "Shadows", "far shadow cascade interval",
+            makeClampSanitizerInt(1, 4) };
+        // Skip sun-shadow casters whose bounds span fewer screen pixels (radius) than this.
+        SettingValue<float> mShadowSmallCasterScreenPixels{ mIndex, "Shadows", "shadow small caster screen pixels",
+            makeClampSanitizerFloat(0, 16) };
         // Vulkan: soften and fade sun shadows with cloud cover.
         SettingValue<bool> mWeatherShadowDiffusion{ mIndex, "Shadows", "weather shadow diffusion" };
         // Vulkan omnidirectional shadows for the nearest/strongest point lights.

@@ -54,6 +54,7 @@ namespace SceneUtil
     {
         mVisitor.store(nullptr, std::memory_order_release);
         mFrameActive = false;
+        mGpuDepthPrepared = false;
         if (!mMOC || !std::isfinite(nearClip))
             return;
 
@@ -112,6 +113,7 @@ namespace SceneUtil
             mGpuMargin = mGpuDepth ? (mViewInverse.getTrans() - mGpuDepth->mEye).length() + 16.0 : 0.0;
             if (mGpuDepth.get() != mGpuLevelsSource)
                 buildGpuLevels();
+            mGpuDepthPrepared = mGpuDepth != nullptr;
         }
         mFrameActive = true;
     }
@@ -148,10 +150,10 @@ namespace SceneUtil
         }
     }
 
-    bool OcclusionCuller::testVisibleGpu(const osg::BoundingBox& worldBB) const
+    bool OcclusionCuller::testVisibleGpu(const osg::BoundingBox& worldBB, bool outsideVisible, bool afterFrame) const
     {
         const auto* depth = mGpuDepth.get();
-        if (!mFrameActive || !depth || !worldBB.valid() || !depth->mWidth || !depth->mHeight)
+        if (!(mFrameActive || afterFrame) || !depth || !worldBB.valid() || !depth->mWidth || !depth->mHeight)
             return true;
         // Timing every test costs about as much as a coarse test itself:
         // sample one in 32 and scale, which keeps the reported total.
@@ -178,6 +180,8 @@ namespace SceneUtil
         }
         ++mTestCalls;
         // A box completely outside the view is hidden by the viewport itself.
+        if (outsideVisible && (minX < -1.f || maxX > 1.f || minY < -1.f || maxY > 1.f))
+            return true;
         if (maxX < -1.f || minX > 1.f || maxY < -1.f || minY > 1.f)
             return false;
         // Clip the projected screen rectangle to the depth grid. The box

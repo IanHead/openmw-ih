@@ -1,5 +1,7 @@
 #include "occlusionculling.hpp"
 
+#include <components/sceneutil/shadowcasterculling.hpp>
+
 #include "vismask.hpp"
 
 #include <algorithm>
@@ -694,6 +696,11 @@ namespace MWRender
 
     void CellOcclusionCallback::operator()(osg::Group* node, osgUtil::CullVisitor* cv)
     {
+        if (const auto* casterCull = SceneUtil::ShadowCasterCulling::active(*cv))
+        {
+            SceneUtil::ShadowCasterCulling::traverseChildren(*node, *cv, *casterCull);
+            return;
+        }
         // If occlusion is not active this frame (interior, shadow camera, etc.), traverse normally
         if (!mCuller->isFrameActiveFor(*cv))
         {
