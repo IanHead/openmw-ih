@@ -6,6 +6,7 @@
 #include "templateref.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <osg/Drawable>
 #include <osg/Geode>
@@ -23,6 +24,23 @@ namespace SceneUtil
         // Respect a smaller user cap; zero otherwise means unlimited.
         return configured > 0 ? std::min(configured, std::max(0.125, configured * 0.25)) : 0.25;
     }
+
+    // Set once any node has been marked with setSkipOcclusion. Nearly every NIF node carries a user
+    // value ("recordIndex"), so a by-name lookup per culled node is a measurable cost; skip it while no
+    // node can be marked (the GPU-depth path marks none).
+    inline std::atomic<bool>& skipOcclusionInUse()
+    {
+        static std::atomic<bool> inUse{ false };
+        return inUse;
+    }
+
+    inline void setSkipOcclusion(osg::Node& node, bool skip)
+    {
+        if (skip)
+            skipOcclusionInUse().store(true, std::memory_order_relaxed);
+        node.setUserValue("skipOcclusion", skip);
+    }
+
     inline bool mayTestOcclusionBounds(const osg::Node& node)
     {
         if (!node.isCullingActive() || node.asCamera())
@@ -30,6 +48,8 @@ namespace SceneUtil
         if (const auto* transform = node.asTransform();
             transform && transform->getReferenceFrame() != osg::Transform::RELATIVE_RF)
             return false;
+        if (!skipOcclusionInUse().load(std::memory_order_relaxed))
+            return true;
         bool skip = false;
         node.getUserValue("skipOcclusion", skip);
         return !skip;

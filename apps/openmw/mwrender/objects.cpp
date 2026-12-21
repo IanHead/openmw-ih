@@ -84,7 +84,7 @@ namespace MWRender
         // visible wall stays visible there and hidden doors can be culled.
         if ((ptr.getType() == ESM::REC_DOOR || ptr.getType() == ESM::REC_DOOR4)
             && !(mOcclusionCuller && mOcclusionCuller->gpuMode()))
-            insert->setUserValue("skipOcclusion", true);
+            SceneUtil::setSkipOcclusion(*insert, true);
 
         const float* f = ptr.getRefData().getPosition().pos;
 

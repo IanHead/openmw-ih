@@ -1112,7 +1112,7 @@ namespace MWRender
     public:
         bool skipTransform(osg::Transform& transform)
         {
-            if (mContainsPagedRefs)
+            if (mContainsPagedRefs || mIgnoreList.empty())
                 return false;
 
             if (const MWWorld::Ptr* p = SceneUtil::findUserData<MWWorld::Ptr>(transform))

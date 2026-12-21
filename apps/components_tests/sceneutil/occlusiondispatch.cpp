@@ -347,10 +347,10 @@ namespace
     {
         auto geometry = triangle(-20);
         geometry->setCullCallback(new SceneUtil::OcclusionDrawableCallback(culler));
-        geometry->setUserValue("skipOcclusion", true);
+        SceneUtil::setSkipOcclusion(*geometry, true);
         geometry->accept(visitor);
         EXPECT_EQ(leaves(), 1);
-        geometry->setUserValue("skipOcclusion", false);
+        SceneUtil::setSkipOcclusion(*geometry, false);
         osg::ref_ptr<osg::Camera> reflection = new osg::Camera;
         stage->setCamera(reflection);
         geometry->accept(visitor);
