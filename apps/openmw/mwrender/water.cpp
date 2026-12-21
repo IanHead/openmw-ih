@@ -277,8 +277,7 @@ namespace MWRender
     class Reflection : public SceneUtil::RTTNode
     {
     public:
-        /// @param reduced Cheap fallback for screen-space reflections: limited detail and
-        /// distance, refreshed every other frame while the camera is nearly still.
+        /// @param reduced Cheap fallback for screen-space reflections: limited detail and distance.
         Reflection(uint32_t rttSize, bool isInterior, bool reduced = false)
             : RTTNode(rttSize, rttSize, 0, false, 0, StereoAwareness::Aware, shouldAddMSAAIntermediateTarget())
             , mReduced(reduced)
@@ -352,26 +351,10 @@ namespace MWRender
         {
             if (mVisibility && !mVisibility->isVisible(view))
                 return false;
-            if (!mReduced)
-                return true;
-            // Skip every other frame while the camera is nearly still. The
-            // previous image stays in the render target; it is only a fallback
-            // for missed screen-space rays, so one frame of lag is hidden.
-            const unsigned int frame = view.getFrameStamp()->getFrameNumber();
-            if (mRendered && frame == mLastFrame)
-                return true; // Further views (stereo) of a frame already rendered.
-            const osg::Vec3f eye = view.getEyePoint();
-            const osg::Vec3f look = view.getLookVectorLocal();
-            constexpr float maxMove = 16.f;
-            constexpr float minLookCosine = 0.9995f; // About 1.8 degrees.
-            const bool still
-                = mRendered && (eye - mLastEye).length2() < maxMove * maxMove && look * mLastLook > minLookCosine;
-            if (still && frame == mLastFrame + 1)
-                return false;
-            mRendered = true;
-            mLastFrame = frame;
-            mLastEye = eye;
-            mLastLook = look;
+            // The reduced (hybrid) fallback also renders every frame. The
+            // reflection keeps one image per cull visitor and the Vulkan
+            // renderer alternates two visitors by frame parity, so skipping
+            // alternate frames left one image permanently stale (flicker).
             return true;
         }
 
@@ -402,10 +385,6 @@ namespace MWRender
         osg::Matrix mViewMatrix{ osg::Matrix::identity() };
         bool mInterior;
         bool mReduced;
-        mutable bool mRendered = false;
-        mutable unsigned int mLastFrame = 0;
-        mutable osg::Vec3f mLastEye;
-        mutable osg::Vec3f mLastLook;
     };
 
     /// DepthClampCallback enables GL_DEPTH_CLAMP for the current draw, if supported.
@@ -528,9 +507,15 @@ namespace MWRender
                 mParent->addChild(mReflection);
             }
 
-            mRipples = new Ripples(mResourceSystem);
-            mSimulation->setRipples(mRipples);
-            mParent->addChild(mRipples);
+            // The GPU ripple simulation draws with raw OpenGL calls, which
+            // the Vulkan renderer never runs. Without it, actors in water
+            // emit the particle ripples (RippleSimulation), which it draws.
+            if (Settings::video().mRenderer.get() != "vulkan")
+            {
+                mRipples = new Ripples(mResourceSystem);
+                mSimulation->setRipples(mRipples);
+                mParent->addChild(mRipples);
+            }
 
             showWorld(mShowWorld);
 

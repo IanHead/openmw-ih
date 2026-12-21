@@ -509,6 +509,14 @@ namespace Render
         // Water traces reflected rays through the pass's opaque colour/depth
         // snapshot first; misses use mMaskTexture when mReflection, else fog.
         bool mScreenSpaceReflection = false;
+        // Water shows the pass's opaque colour snapshot through the surface,
+        // displaced by its waves ([Water] refraction), instead of blending
+        // over the undistorted framebuffer.
+        bool mRefraction = false;
+        // Water rain ripples (OpenGL lib/water/rain_ripples.glsl): weather
+        // rain intensity 0-1 and [Water] rain ripple detail 0-2.
+        float mRainIntensity = 0;
+        std::uint8_t mRainRippleDetail = 0;
         std::array<float, 4> mClipPlane{};
         bool mClip = false;
         std::array<float, 4> mFogColor{};
@@ -1008,7 +1016,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 39;
+    inline constexpr std::uint32_t BackendAbi = 40;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

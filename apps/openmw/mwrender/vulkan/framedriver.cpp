@@ -2427,6 +2427,22 @@ namespace MWRender
                 if (uniform->get(value))
                     draw.mIsReflection = value;
             }
+            // Underwater, OpenGL's fog.glsl swaps in the short underwater fog
+            // for every fogged draw except reflection passes. Draws that turn
+            // fog off (sky, GUI, composites) zero mFogEnd after this.
+            if (mFrameUnderwater && draw.mWaterEnabled && !draw.mIsReflection && draw.mFogEnd > 0)
+            {
+                if (const auto* start = state.getUniform("fog.underwaterStart"))
+                    start->get(draw.mFogStart);
+                if (const auto* end = state.getUniform("fog.underwaterEnd"))
+                    end->get(draw.mFogEnd);
+                if (const auto* color = state.getUniform("fog.underwaterColor"))
+                {
+                    osg::Vec4f fog;
+                    if (color->get(fog))
+                        std::copy_n(fog.ptr(), 4, draw.mFogColor.begin());
+                }
+            }
         }
 
         struct State
@@ -2849,6 +2865,11 @@ namespace MWRender
                 draw.mScreenSpaceReflection = mFeatures.mScreenReflections >= 0
                     ? mFeatures.mScreenReflections != 0
                     : !mPlanarReflections;
+                draw.mRefraction = Settings::water().mRefraction;
+                if (const auto* rain = resolved.getUniform("rainIntensity"))
+                    rain->get(draw.mRainIntensity);
+                draw.mRainRippleDetail
+                    = static_cast<std::uint8_t>(std::clamp(Settings::water().mRainRippleDetail.get(), 0, 2));
             }
             const auto diffuseUnit = textures.mDiffuse;
             if (diffuseUnit)
@@ -5602,6 +5623,7 @@ namespace MWRender
                 // In-game settings apply on the next frame without a restart.
                 auto* post = dynamic_cast<PostProcessor*>(camera->getUserData());
                 mFrameExterior = post && post->isExterior();
+                mFrameUnderwater = post && post->isUnderwater();
                 if (mFeatureCycle.active())
                 {
                     mFeatureCycle.frame(mLastSubmittedDraws, backend().effectDiagnostics(),
@@ -6636,6 +6658,8 @@ namespace MWRender
 
         // Per-frame settings snapshot (wareya PBR, parallax, terrain blending).
         bool mFrameExterior = false;
+        // The camera is below the water surface this frame (fog.glsl's rule).
+        bool mFrameUnderwater = false;
         bool mLightingModelLogged = false;
         bool mTerrainBlendActive = false;
         bool mTerrainBlendCapture = false;

@@ -131,8 +131,7 @@ Water Settings
         - screen-space reflections, falling back to a cheap planar reflection
           where a ray leaves the screen or is hidden. The fallback is rendered at half
           of "rtt size", shows only terrain and statics ("reflection detail"
-          is limited to 2), stops at a reduced distance, and is refreshed every
-          other frame while the camera is nearly still
+          is limited to 2) and stops at a reduced distance
 
 .. omw-setting::
    :title: rain ripple detail

@@ -65,6 +65,7 @@ foreach(shader basic.vert basic.frag pbr.vert pbr.frag
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/pbrenvironment.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/srgb.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/waterssr.glsl"
+            "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/rainripples.glsl"
         VERBATIM
     )
     list(APPEND vulkan_shader_outputs "${output}")

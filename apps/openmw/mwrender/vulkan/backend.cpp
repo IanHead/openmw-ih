@@ -6621,7 +6621,8 @@ namespace MWRender::Vulkan
                 {
                     mFrameDraws.push_back(&draw);
                     mPreparedPasses.back().mWater |= draw.mWater;
-                    mPreparedPasses.back().mWaterColor |= draw.mWater && draw.mScreenSpaceReflection;
+                    mPreparedPasses.back().mWaterColor
+                        |= draw.mWater && (draw.mScreenSpaceReflection || draw.mRefraction);
                 }
             }
             if (passes.empty()
@@ -7287,7 +7288,14 @@ namespace MWRender::Vulkan
                         pbrChannels
                             |= (static_cast<std::uint32_t>(draw.mPbrUVChannels[map]) & 3u) << (2 * map);
                     }
-                    instance.mMapData = { legacyInfo, pbrChannels, legacyGamma, 0u };
+                    // Water w: bit 0 refraction, bits 1-2 rain ripple detail,
+                    // bits 8-15 rain intensity.
+                    std::uint32_t water = 0;
+                    if (draw.mWater)
+                        water = (draw.mRefraction ? 1u : 0u) | (std::uint32_t(draw.mRainRippleDetail & 3u) << 1)
+                            | (static_cast<std::uint32_t>(std::lround(std::clamp(draw.mRainIntensity, 0.f, 1.f) * 255.f))
+                                << 8);
+                    instance.mMapData = { legacyInfo, pbrChannels, legacyGamma, water };
                 }
                 {
                     std::uint32_t flags = 0;

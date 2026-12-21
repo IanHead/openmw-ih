@@ -45,6 +45,7 @@ layout(set = 3, binding = 0) uniform sampler2D opaqueWaterDepth;
 // Scene colour before water (screen-space reflections); 1x1 white when absent.
 layout(set = 3, binding = 1) uniform sampler2D waterSceneColor;
 #include "waterssr.glsl"
+#include "rainripples.glsl"
 #endif
 
 // Opaque scene depth snapshot captured before transparent/particle draws.
@@ -518,6 +519,9 @@ void main()
     if (surfaceShader == 0u || surfaceShader == 5u)
         applyLegacyClassicMaps(sampled, color.a);
     vec4 result = sampled * color;
+    // Light already fogged by its own draws (refracted scene behind water),
+    // added after this draw's fog.
+    vec3 prefogged = vec3(0.0);
     vec3 surfaceNormal = vec3(0.0, 0.0, 1.0);
     if (surfaceShader == 1u || (writeNormals && surfaceShader != 2u && surfaceShader != 4u))
         surfaceNormal = viewNormal * inversesqrt(max(dot(viewNormal, viewNormal), 1e-12));
@@ -529,7 +533,14 @@ void main()
         vec3 a = sampled.xyz * 2.0 - 1.0;
         vec3 b = texture(diffuseMap, uv * 18.75 + time * vec2(-.04, -.03) + a.xy * .05).xyz * 2.0 - 1.0;
         vec3 c = texture(diffuseMap, uv * 75.0 + time * vec2(-.02, .1) + b.xy * .05).xyz * 2.0 - 1.0;
-        vec3 field = normalize(vec3(-(a.xy + b.xy + c.xy) * .5, max(a.z + b.z + c.z, .01)));
+        // Rain ripples (OpenGL water.frag): ring normals added to the waves,
+        // rougher waves while it rains, and a highlight on the rings.
+        float rainIntensity = float((mapData.w >> 8) & 255u) / 255.0;
+        vec4 rainRipple = vec4(0.0);
+        if (rainIntensity > .01)
+            rainRipple = rainCombined(uv * (8192.0 * 5.0 / 3.0) / 1000.0, time, (mapData.w >> 1) & 3u) * rainIntensity;
+        vec3 waves = a + b + c + rainRipple.xyz * 30.0;
+        vec3 field = normalize(vec3(-waves.xy * mix(.5, 1.5, rainIntensity), max(waves.z, .01)));
         vec3 dx = dFdx(viewPosition), dy = dFdy(viewPosition);
         vec2 tx = dFdx(uv), ty = dFdy(uv);
         // Screen mapping for reflection tracing; derivatives need uniform control flow.
@@ -597,12 +608,54 @@ void main()
         float facing = clamp(abs(dot(surfaceNormal, eyeDirection)), 0.0, 1.0);
         float fresnel = .02037 + .97963 * pow(1.0 - facing, 5.0);
         vec3 bodyColor = vec3(.090195, .115685, .12745) * length(skyDiffuse.rgb);
-        float bodyWeight = (1.0 - fresnel) * (1.0 - transmission);
-        float alpha = fresnel + bodyWeight;
-        // Straight-alpha blending reproduces reflection + body absorption +
-        // transmitted framebuffer color, without copying the scene color.
-        result = vec4((reflected * fresnel + bodyColor * bodyWeight) / max(alpha, 1e-6), alpha);
-        result.rgb *= color.rgb;
+        ivec2 sceneSize = textureSize(waterSceneColor, 0);
+        if ((mapData.w & 1u) != 0u && sceneSize.x > 1)
+        {
+            // Refraction (OpenGL water.frag): the opaque scene behind the
+            // surface, displaced by the waves, replaces the framebuffer.
+            if (underwater)
+            {
+                // Water to air: past the critical angle (about 48.6 degrees
+                // from the normal) the surface reflects the water below.
+                float sinRefracted2 = 1.776889 * (1.0 - facing * facing);
+                fresnel = max(fresnel, smoothstep(.8, 1.0, sinRefracted2));
+                reflected = fog.color.rgb;
+            }
+            // Shallow water bends less (OpenGL: BUMP_SUPPRESS_DEPTH 300).
+            float bend = underwater ? .05 : .10 * clamp(thickness / 300.0, 0.0, 1.0);
+            ivec2 bentPixel = clamp(ivec2(gl_FragCoord.xy - field.xy * bend * vec2(sceneSize)), ivec2(0),
+                min(sceneSize, textureSize(opaqueWaterDepth, 0)) - 1);
+            if (!underwater)
+            {
+                // Do not refract what is in front of the surface.
+                float bent = texelFetch(opaqueWaterDepth, bentPixel, 0).r;
+                float bentDenominator = bent * skyAtmosphere.z - skyAtmosphere.x;
+                bool bentBehind = !(reversedDepth ? bent > 0.0 : bent < 1.0)
+                    || (abs(bentDenominator) > 1e-8
+                        && abs((skyAtmosphere.y - bent * skyAtmosphere.w) / bentDenominator) > abs(viewPosition.z));
+                if (!bentBehind)
+                    bentPixel = min(depthPixel, sceneSize - 1);
+            }
+            vec3 refracted = texelFetch(waterSceneColor, bentPixel, 0).rgb;
+            if (underwater)
+                refracted = min(refracted * 1.5, vec3(1.0)); // OpenGL brightens the view out.
+            float bodyWeight = (1.0 - fresnel) * (1.0 - transmission);
+            result = vec4((reflected * fresnel + bodyColor * bodyWeight) * color.rgb, 1.0);
+            prefogged = refracted * ((1.0 - fresnel) * transmission);
+        }
+        else
+        {
+            float bodyWeight = (1.0 - fresnel) * (1.0 - transmission);
+            float alpha = fresnel + bodyWeight;
+            // Straight-alpha blending reproduces reflection + body absorption +
+            // transmitted framebuffer color, without copying the scene color.
+            result = vec4((reflected * fresnel + bodyColor * bodyWeight) / max(alpha, 1e-6), alpha);
+            result.rgb *= color.rgb;
+        }
+        // Ring highlight, subdued where the surface is see-through.
+        vec3 rainSpecular = abs(rainRipple.w) * .5 * mix(vec3(length(skyDiffuse.rgb)), vec3(1.0), .05)
+            * clamp(fresnel * 6.0, 0.0, 1.0);
+        result.rgb += rainSpecular / max(result.a, 1e-3);
     }
     else if ((surfaceShader == 0u || surfaceShader == 5u) && materialKind > 0.5 && materialKind < 1.5)
         result.a = color.a * texture(blendMap, maskUV).a;
@@ -730,7 +783,14 @@ void main()
         // retains weighted fog; premultiplied surfaces use alpha coverage.
         float coverage = fog.range.w > 0.0 ? result.a : 1.0;
         result.rgb = result.rgb * (1.0 - factor) + fog.color.rgb * (factor * fog.range.z * coverage);
+        // Seen from below, the water surface turns into fog with distance
+        // (OpenGL water.frag is opaque and fogged) instead of showing the sky.
+        if (surfaceShader == 1u && dot(viewNormal, -viewPosition) < 0.0)
+            result.a = mix(result.a, 1.0, factor);
     }
+#ifndef NATIVE_PBR
+    result.rgb += prefogged;
+#endif
 #ifdef NATIVE_PBR
     if ((fog.features.x & 8u) != 0u && (flags & PbrFlagTerrainBlend) != 0u)
         result = terrainBlend(result, (uint(alphaPolicy.z) & 8u) != 0u, surfaceNormal); // Reversed depth bit.
