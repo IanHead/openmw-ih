@@ -355,6 +355,20 @@ Shaders Settings
    wetworld add.
 
 .. omw-setting::
+   :title: vulkan physical sky
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan renderer only. Outdoors, the sky is a physically based atmosphere,
+   ported from VAIO in Rafael's Shader Pack, instead of the vanilla sky
+   dome: its colour is scattered for the sun's position and the weather each
+   frame, with its own sun disc, star map and moons (Masser and Secunda).
+   Distance fog takes the colour of the sky behind it, so the horizon has no
+   seam. Vanilla clouds are kept. Takes effect on the next frame. Do not also
+   run VAIO's sky in the post-processing chain.
+
+.. omw-setting::
    :title: vulkan ambient occlusion radius
    :type: float32
    :range: 8 to 512
@@ -468,6 +482,18 @@ Shaders Settings
 
    Minimum ambient brightness inside interiors.
    Should be small to avoid unwanted visual changes.
+
+.. omw-setting::
+   :title: maximum interior brightness
+   :type: float32
+   :range: 0.0-1.0
+   :default: 1.0
+   :location: :bdg-info:`In Game > Settings > Options > Video > Lights`
+
+   Maximum ambient brightness (luminance) inside interiors. Cells whose
+   ambient light is brighter have it scaled down to this level, keeping its
+   hue, so brightly lit interiors look less washed out. 1 leaves every cell
+   as authored. Applies with classic falloff too.
 
 .. omw-setting::
    :title: antialias alpha test

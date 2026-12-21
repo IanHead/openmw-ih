@@ -538,7 +538,8 @@ namespace MWRender::Vulkan
         };
 
         // 15-16: clustered lighting grid and index list (clusteredlighting.hpp).
-        constexpr unsigned DataBindingCount = 18;
+        // 18-21: physical sky view table, star map, Masser and Secunda.
+        constexpr unsigned DataBindingCount = 22;
         constexpr bool isDataStorageBinding(unsigned binding)
         {
             return binding < 2 || binding == 15 || binding == 16;
@@ -1176,6 +1177,28 @@ namespace MWRender::Vulkan
             } mAo;
             bool ensureAmbientOcclusion(std::uint32_t width, std::uint32_t height);
             void destroyAmbientOcclusion() noexcept;
+            // Physical sky (Render::PhysicalSkyFrame, ported from VAIO): each
+            // frame computes the atmosphere's transmittance and sky-view tables
+            // before the scene passes, which sample the latter (data binding 18).
+            // One pair of images serves every frame in flight, as with mAo.
+            struct PhysicalSkyState
+            {
+                VkDescriptorSetLayout mLayout = VK_NULL_HANDLE;
+                VkPipelineLayout mPipelineLayout = VK_NULL_HANDLE;
+                VkPipeline mTransmittance = VK_NULL_HANDLE, mView = VK_NULL_HANDLE;
+                VkDescriptorPool mPool = VK_NULL_HANDLE;
+                // Transmittance pass, sky-view pass.
+                std::array<VkDescriptorSet, 2> mSets{};
+                VkSampler mClamp = VK_NULL_HANDLE, mAzimuthRepeat = VK_NULL_HANDLE;
+                std::shared_ptr<Image> mTransmittanceLut, mViewLut;
+                bool mWritten = false;
+                bool mFailed = false;
+                // This frame's sky; null when no pass carries one (or setup failed).
+                std::shared_ptr<const Render::PhysicalSkyFrame> mFrame;
+            } mSky;
+            bool ensurePhysicalSky();
+            void destroyPhysicalSky() noexcept;
+            void recordPhysicalSky(Frame& frame);
             // Between two parts of the scene's render pass: depth is in its
             // attachment layout before and after.
             void recordAmbientOcclusion(
@@ -1439,6 +1462,7 @@ namespace MWRender::Vulkan
 #endif
                 destroyOcclusionPipeline();
                 destroyAmbientOcclusion();
+                destroyPhysicalSky();
                 mClusterPipeline.reset();
                 savePipelineCache();
                 // All submissions are complete and these pools/blocks are
@@ -2064,7 +2088,7 @@ namespace MWRender::Vulkan
             auto layout = vkInfo<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
             // 0-1 instance/light buffers, 2 cascade UBO, 3-10 cascade maps,
             // 11 point-shadow atlas, 12 point-shadow UBO, 13-14 terrain snapshot,
-            // 15-16 light clusters, 17 ambient occlusion.
+            // 15-16 light clusters, 17 ambient occlusion, 18-21 physical sky.
             std::array<VkDescriptorSetLayoutBinding, DataBindingCount> dataBindings{};
             for (unsigned i = 0; i < dataBindings.size(); ++i)
             {
@@ -2083,7 +2107,7 @@ namespace MWRender::Vulkan
             check(vkCreateDescriptorSetLayout(mDevice, &descriptor, nullptr, &mDataLayout), "Create frame data layout");
             const std::array dataSizes{ VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * FramesInFlight },
                 VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 * FramesInFlight },
-                VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 12 * FramesInFlight } };
+                VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16 * FramesInFlight } };
             auto pool = vkInfo<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
             pool.maxSets = FramesInFlight;
             pool.poolSizeCount = dataSizes.size();
@@ -3435,10 +3459,34 @@ namespace MWRender::Vulkan
                 // x: ambient occlusion strength (zero: none this frame),
                 // y: surface wetness, z: occlusion sampling radius (world units).
                 std::array<float, 4> mAoParameters{};
+                // Physical sky (framestate.glsl): zero mSkySun[3] without one.
+                std::array<float, 4> mSkySun{};
+                std::array<float, 4> mSkyStars{};
+                std::array<float, 4> mSkyMoons{};
+                std::array<float, 4> mSkyFloor{};
+                std::array<float, 4> mSkyExtra{};
             } data;
             static_assert(Render::PointShadowSet::MaxLights % 4 == 0);
             static_assert(sizeof(PointShadowData)
-                == 16 * Render::PointShadowSet::MaxLights + 64 + 16 + 16 + 4 * Render::PointShadowSet::MaxLights + 16);
+                == 16 * Render::PointShadowSet::MaxLights + 64 + 16 + 16 + 4 * Render::PointShadowSet::MaxLights + 16
+                    + 5 * 16);
+            mSky.mFrame.reset();
+            for (const auto& pass : passes)
+                if (pass.mPhysicalSky)
+                {
+                    if (ensurePhysicalSky())
+                    {
+                        mSky.mFrame = pass.mPhysicalSky;
+                        const auto& sky = *mSky.mFrame;
+                        data.mSkySun = sky.mSun;
+                        data.mSkySun[3] = std::max(sky.mSun[3], 1e-6f);
+                        data.mSkyStars = sky.mStars;
+                        data.mSkyMoons = sky.mMoons;
+                        data.mSkyFloor = sky.mFloor;
+                        data.mSkyExtra = sky.mExtra;
+                    }
+                    break;
+                }
             // The pass that computes this frame's occlusion (renderFrame chose it).
             mAo.mSampled = false;
             for (const auto& pass : mPreparedPasses)
@@ -4346,6 +4394,194 @@ namespace MWRender::Vulkan
             a.mSampled = false;
         }
 
+        bool VulkanBackend::ensurePhysicalSky()
+        {
+            auto& k = mSky;
+            if (k.mFailed)
+                return false;
+            if (k.mView)
+                return true;
+            try
+            {
+                std::array<VkDescriptorSetLayoutBinding, 2> bindings{};
+                for (std::uint32_t i = 0; i < bindings.size(); ++i)
+                {
+                    bindings[i].binding = i;
+                    bindings[i].descriptorType
+                        = i == 0 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                    bindings[i].descriptorCount = 1;
+                    bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+                }
+                auto layoutInfo
+                    = vkInfo<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
+                layoutInfo.bindingCount = bindings.size();
+                layoutInfo.pBindings = bindings.data();
+                check(vkCreateDescriptorSetLayout(mDevice, &layoutInfo, nullptr, &k.mLayout),
+                    "Create physical sky layout");
+                // skyatmosphere.glsl: irradiance, aerosol, sun.
+                const VkPushConstantRange push{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 48 };
+                auto pipelineLayout = vkInfo<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
+                pipelineLayout.setLayoutCount = 1;
+                pipelineLayout.pSetLayouts = &k.mLayout;
+                pipelineLayout.pushConstantRangeCount = 1;
+                pipelineLayout.pPushConstantRanges = &push;
+                check(vkCreatePipelineLayout(mDevice, &pipelineLayout, nullptr, &k.mPipelineLayout),
+                    "Create physical sky pipeline layout");
+                const auto create = [&](const char* file, VkPipeline& pipeline) {
+                    const auto words = readShader(mOptions.mShaderPath / file);
+                    auto moduleInfo = vkInfo<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
+                    moduleInfo.codeSize = words.size() * sizeof(std::uint32_t);
+                    moduleInfo.pCode = words.data();
+                    VkShaderModule module = VK_NULL_HANDLE;
+                    check(vkCreateShaderModule(mDevice, &moduleInfo, nullptr, &module), "Create physical sky shader");
+                    auto compute = vkInfo<VkComputePipelineCreateInfo>(VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO);
+                    compute.stage
+                        = vkInfo<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
+                    compute.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+                    compute.stage.module = module;
+                    compute.stage.pName = "main";
+                    compute.layout = k.mPipelineLayout;
+                    const auto created
+                        = vkCreateComputePipelines(mDevice, mPipelineCache, 1, &compute, nullptr, &pipeline);
+                    vkDestroyShaderModule(mDevice, module, nullptr);
+                    check(created, "Create physical sky pipeline");
+                };
+                create("skytransmittance.comp.spv", k.mTransmittance);
+                const std::array sizes{
+                    VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 },
+                    VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 },
+                };
+                auto pool = vkInfo<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
+                pool.maxSets = 2;
+                pool.poolSizeCount = sizes.size();
+                pool.pPoolSizes = sizes.data();
+                check(vkCreateDescriptorPool(mDevice, &pool, nullptr, &k.mPool), "Create physical sky descriptor pool");
+                const std::array layouts{ k.mLayout, k.mLayout };
+                auto allocate = vkInfo<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
+                allocate.descriptorPool = k.mPool;
+                allocate.descriptorSetCount = layouts.size();
+                allocate.pSetLayouts = layouts.data();
+                check(vkAllocateDescriptorSets(mDevice, &allocate, k.mSets.data()), "Allocate physical sky sets");
+                Render::SamplerState clamp;
+                clamp.mWrapS = clamp.mWrapT = Render::TextureWrap::Clamp;
+                clamp.mMinFilter = clamp.mMagFilter = Render::TextureFilter::Linear;
+                clamp.mUseMipmaps = false;
+                k.mClamp = sampler(clamp);
+                Render::SamplerState azimuth = clamp;
+                azimuth.mWrapS = Render::TextureWrap::Repeat;
+                k.mAzimuthRepeat = sampler(azimuth);
+                // RGBA16F: a storage format every implementation supports.
+                k.mTransmittanceLut = createImage(256, 64, VK_FORMAT_R16G16B16A16_SFLOAT,
+                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+                k.mTransmittanceLut->mSampler = k.mClamp;
+                k.mViewLut = createImage(256, 256, VK_FORMAT_R16G16B16A16_SFLOAT,
+                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+                k.mViewLut->mSampler = k.mAzimuthRepeat;
+                k.mWritten = false;
+                const auto& white = mTextures.get(mWhiteTexture);
+                const std::array inputs{
+                    VkDescriptorImageInfo{ white->mSampler, white->mView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+                    VkDescriptorImageInfo{
+                        k.mClamp, k.mTransmittanceLut->mView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+                };
+                const std::array outputs{
+                    VkDescriptorImageInfo{ VK_NULL_HANDLE, k.mTransmittanceLut->mView, VK_IMAGE_LAYOUT_GENERAL },
+                    VkDescriptorImageInfo{ VK_NULL_HANDLE, k.mViewLut->mView, VK_IMAGE_LAYOUT_GENERAL },
+                };
+                std::array<VkWriteDescriptorSet, 4> writes{};
+                for (std::uint32_t i = 0; i < writes.size(); ++i)
+                {
+                    writes[i] = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+                    writes[i].dstSet = k.mSets[i / 2];
+                    writes[i].dstBinding = i % 2;
+                    writes[i].descriptorCount = 1;
+                    writes[i].descriptorType
+                        = i % 2 == 0 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                    writes[i].pImageInfo = i % 2 == 0 ? &inputs[i / 2] : &outputs[i / 2];
+                }
+                vkUpdateDescriptorSets(mDevice, writes.size(), writes.data(), 0, nullptr);
+                // Last: a non-null mView marks the state complete.
+                create("skyview.comp.spv", k.mView);
+                return true;
+            }
+            catch (const std::exception& error)
+            {
+                std::fprintf(stderr, "Vulkan physical sky disabled: %s\n", error.what());
+                destroyPhysicalSky();
+                k.mFailed = true;
+                return false;
+            }
+        }
+
+        void VulkanBackend::destroyPhysicalSky() noexcept
+        {
+            auto& k = mSky;
+            vkDestroyPipeline(mDevice, k.mTransmittance, nullptr);
+            vkDestroyPipeline(mDevice, k.mView, nullptr);
+            vkDestroyPipelineLayout(mDevice, k.mPipelineLayout, nullptr);
+            vkDestroyDescriptorPool(mDevice, k.mPool, nullptr);
+            vkDestroyDescriptorSetLayout(mDevice, k.mLayout, nullptr);
+            k.mTransmittance = k.mView = VK_NULL_HANDLE;
+            k.mPipelineLayout = VK_NULL_HANDLE;
+            k.mPool = VK_NULL_HANDLE;
+            k.mLayout = VK_NULL_HANDLE;
+            k.mSets = {};
+            k.mTransmittanceLut.reset();
+            k.mViewLut.reset();
+            k.mFrame.reset();
+            k.mWritten = false;
+        }
+
+        void VulkanBackend::recordPhysicalSky(Frame& frame)
+        {
+            auto& k = mSky;
+            const auto& sky = *k.mFrame;
+            const auto commands = frame.mCommands;
+            const auto timing = beginTiming(frame, "Physical sky");
+            constexpr VkPipelineStageFlags compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+            for (auto* image : { &k.mTransmittanceLut, &k.mViewLut })
+                if ((*image)->mLastSubmission != mSubmission)
+                {
+                    frame.mResources.push_back(*image);
+                    (*image)->mLastSubmission = mSubmission;
+                }
+            const auto writable = [&](const Image& image) {
+                transition(commands, image.mImage, VK_IMAGE_ASPECT_COLOR_BIT,
+                    k.mWritten ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_GENERAL, k.mWritten ? VK_ACCESS_SHADER_READ_BIT : 0, VK_ACCESS_SHADER_WRITE_BIT,
+                    k.mWritten ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | compute : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    compute);
+            };
+            const auto readable = [&](const Image& image) {
+                transition(commands, image.mImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                    compute, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | compute);
+            };
+            struct Parameters
+            {
+                std::array<float, 4> mIrradiance;
+                std::array<float, 4> mAerosol;
+                std::array<float, 4> mSun;
+            } parameters{ sky.mIrradiance, sky.mAerosol, sky.mScatteringSun };
+            static_assert(sizeof(Parameters) == 48);
+            const auto dispatch = [&](VkPipeline pipeline, VkDescriptorSet set, const Image& target) {
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+                vkCmdBindDescriptorSets(
+                    commands, VK_PIPELINE_BIND_POINT_COMPUTE, k.mPipelineLayout, 0, 1, &set, 0, nullptr);
+                vkCmdPushConstants(
+                    commands, k.mPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(parameters), &parameters);
+                vkCmdDispatch(commands, (target.mWidth + 7) / 8, (target.mHeight + 7) / 8, 1);
+            };
+            writable(*k.mTransmittanceLut);
+            writable(*k.mViewLut);
+            dispatch(k.mTransmittance, k.mSets[0], *k.mTransmittanceLut);
+            readable(*k.mTransmittanceLut);
+            dispatch(k.mView, k.mSets[1], *k.mViewLut);
+            readable(*k.mViewLut);
+            k.mWritten = true;
+            endTiming(frame, timing);
+        }
+
         void VulkanBackend::recordAmbientOcclusion(
             Frame& frame, const Image& depth, const PreparedPass& scene, const VkViewport& viewport)
         {
@@ -4897,6 +5133,17 @@ namespace MWRender::Vulkan
                 }
                 else if (i == 17)
                     write.pImageInfo = bindImage(i, mAo.mSampled ? mAo.mResult : nullptr);
+                else if (i == 18)
+                    write.pImageInfo = bindImage(i, mSky.mFrame ? mSky.mViewLut : nullptr);
+                else if (i >= 19)
+                {
+                    Render::TextureHandle texture;
+                    if (mSky.mFrame)
+                        texture = i == 19 ? mSky.mFrame->mStarMap
+                            : i == 20     ? mSky.mFrame->mMasser
+                                          : mSky.mFrame->mSecunda;
+                    write.pImageInfo = bindImage(i, texture ? mTextures.get(texture) : nullptr);
+                }
                 else
                     write.pImageInfo = bindImage(i, i == 13 ? frame.mTerrainColor : frame.mTerrainDepth);
             }
@@ -7429,6 +7676,8 @@ namespace MWRender::Vulkan
                     frame.mClusterGrid->mBuffer, frame.mClusterIndices->mBuffer, *mClusterFrame);
                 endTiming(frame, timing);
             }
+            if (mSky.mFrame)
+                recordPhysicalSky(frame);
             initializeSnapshots(frame);
             bool windowWritten = mSwapchainInitialized[imageIndex];
             // The window depth image is left sampled once a compute pass reads it.

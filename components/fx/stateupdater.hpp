@@ -29,10 +29,12 @@ namespace Fx
         void setPrevViewMatrix(const osg::Matrixf& matrix) { mData.get<PrevViewMatrix>() = matrix; }
 
         void setEyePos(const osg::Vec3f& pos) { mData.get<EyePos>() = osg::Vec4f(pos, 0.f); }
+        const osg::Vec4f& getEyePos() const { return mData.get<EyePos>(); }
 
         void setEyeVec(const osg::Vec3f& vec) { mData.get<EyeVec>() = osg::Vec4f(vec, 0.f); }
 
         void setFogColor(const osg::Vec4f& color) { mData.get<FogColor>() = color; }
+        const osg::Vec4f& getFogColor() const { return mData.get<FogColor>(); }
 
         void setAmbientColor(const osg::Vec4f& color) { mData.get<AmbientColor>() = color; }
 
@@ -49,6 +51,8 @@ namespace Fx
             if (night)
                 mData.get<SunPos>().z() *= -1.f;
         }
+        // Unit direction; below the horizon at night (as omw.sunPos).
+        const osg::Vec4f& getSunPos() const { return mData.get<SunPos>(); }
 
         void setSunVec(const osg::Vec4f& vec)
         {
@@ -77,16 +81,21 @@ namespace Fx
         }
 
         void setIsUnderwater(bool underwater) { mData.get<IsUnderwater>() = underwater; }
+        bool getIsUnderwater() const { return mData.get<IsUnderwater>(); }
 
         void setIsInterior(bool interior) { mData.get<IsInterior>() = interior; }
+        bool getIsInterior() const { return mData.get<IsInterior>(); }
 
         void setFov(float fov) { mData.get<Fov>() = fov; }
 
         void setGameHour(float hour) { mData.get<GameHour>() = hour; }
+        float getGameHour() const { return mData.get<GameHour>(); }
 
         void setWeatherId(int id) { mData.get<WeatherID>() = id; }
+        int getWeatherId() const { return mData.get<WeatherID>(); }
 
         void setNextWeatherId(int id) { mData.get<NextWeatherID>() = id; }
+        int getNextWeatherId() const { return mData.get<NextWeatherID>(); }
 
         void setWaterHeight(float height) { mData.get<WaterHeight>() = height; }
         float getWaterHeight() const { return mData.get<WaterHeight>(); }
@@ -111,6 +120,8 @@ namespace Fx
         {
             mData.get<WeatherTransition>() = transition > 0 ? 1 - transition : 0;
         }
+        // Progress towards the next weather (omw.weatherTransition), 0 without one.
+        float getWeatherTransition() const { return mData.get<WeatherTransition>(); }
 
         void bindPointLights(std::shared_ptr<SceneUtil::PPLightBuffer> buffer)
         {

@@ -282,6 +282,7 @@ float sunVisibility()
 #ifndef NATIVE_PBR
 #include "ambientocclusion.glsl"
 #endif
+#include "physicalsky.glsl"
 
 #ifdef BINDLESS
 #define legacyDarkMap bindlessTexture(legacySlots.x)
@@ -673,14 +674,20 @@ void main()
     else if (surfaceShader == 2u)
     {
         int pass = int(materialKind) - 4;
-        if (pass == 0)
+        // The physical sky replaces the atmosphere dome (opaque: it is the
+        // sky, not a tint over the clear colour); the frame driver drops the
+        // vanilla stars, sun, glare and moons it draws itself.
+        if (pass == 0 && physicalSkyView())
+            result = vec4(physicalSkyColor(physicalSkyWorldDirection(viewPosition), gl_FragCoord.xy), 1.0);
+        else if (pass == 0)
             result = vec4(skyDiffuse.rgb, skyDiffuse.a * color.a);
         else if (pass == 1)
             result = vec4(sampled.rgb, sampled.a * color.a * opacity);
         else if (pass == 2)
         {
             result = vec4(clamp(sampled.rgb * skyDiffuse.rgb, 0.0, 1.0), sampled.a * color.a * opacity);
-            result.rgb = mix(fog.color.rgb, result.rgb, color.a);
+            // Clouds fade into the sky behind them towards the horizon.
+            result.rgb = mix(physicalSkyView() ? physicalSkyFogColor(viewPosition) : fog.color.rgb, result.rgb, color.a);
         }
         else if (pass == 3)
         {
@@ -768,7 +775,8 @@ void main()
         && (any(notEqual(sunDiffuseColor, vec3(0.0))) || any(notEqual(sunSpecularColor, vec3(0.0)))))
         result.rgb = max(result.rgb - (sampled.rgb * sunDiffuseColor + sunSpecularColor) * (1.0 - sunVisibility()), vec3(0.0));
 #endif
-    if (surfaceShader != 4u && fog.range.y > fog.range.x && fog.range.y > 0.0)
+    bool physicalSky = physicalSkyView();
+    if (surfaceShader != 4u && !(surfaceShader == 2u && physicalSky) && fog.range.y > fog.range.x && fog.range.y > 0.0)
     {
         float depth = 1.0 / gl_FragCoord.w;
         float factor = clamp((depth - fog.range.x) / (fog.range.y - fog.range.x), 0.0, 1.0);
@@ -782,7 +790,10 @@ void main()
         // Additive emitters attenuate without injecting fog light. Terrain
         // retains weighted fog; premultiplied surfaces use alpha coverage.
         float coverage = fog.range.w > 0.0 ? result.a : 1.0;
-        result.rgb = result.rgb * (1.0 - factor) + fog.color.rgb * (factor * fog.range.z * coverage);
+        // With the physical sky, distance fog turns into the sky behind the
+        // surface, so the horizon has no seam.
+        vec3 fogColor = physicalSky && factor > 0.0 ? physicalSkyFogColor(viewPosition) : fog.color.rgb;
+        result.rgb = result.rgb * (1.0 - factor) + fogColor * (factor * fog.range.z * coverage);
         // Seen from below, the water surface turns into fog with distance
         // (OpenGL water.frag is opaque and fogged) instead of showing the sky.
         if (surfaceShader == 1u && dot(viewNormal, -viewPosition) < 0.0)

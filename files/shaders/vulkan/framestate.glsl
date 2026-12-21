@@ -13,6 +13,18 @@ layout(std140, set = 2, binding = 12) uniform PointShadowState
     // frame has none; z: its sampling radius in world units.
     // y: rain wetness of outdoor surfaces, 0 dry to 1 soaked.
     vec4 aoParameters;
+    // Physical sky (Render::PhysicalSkyFrame, physicalsky.glsl); zero skySun.w
+    // when the frame has none. skySun: world sun direction, exposure.
+    // skyStars: brightness, latitude cosine and sine, map rotation (turns).
+    // skyMoons: Secunda and Masser orbit angles, moon distance, sun disc
+    // scale (1 / (2 tan(half the window's horizontal field of view))).
+    // skyFloor: night sky floor colour, horizon dip.
+    // skyExtra: x dither amplitude.
+    vec4 skySun;
+    vec4 skyStars;
+    vec4 skyMoons;
+    vec4 skyFloor;
+    vec4 skyExtra;
 }
 pointShadows;
 #endif

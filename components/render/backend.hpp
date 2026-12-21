@@ -658,6 +658,38 @@ namespace Render
         std::array<float, 16> mViewFromClip = IdentityTransform;
     };
 
+    // Physical sky: a port of VAIO's sky (Rafael's Shader Pack, GPLv3). The
+    // backend computes the atmosphere's transmittance and sky-view tables each
+    // frame from these values; views with SceneFeature::PhysicalSky shade the
+    // sky dome (stars, sun disc, Masser and Secunda) and blend distance fog into
+    // the sky behind it. Frame-wide: the first pass carrying it wins.
+    struct PhysicalSkyFrame
+    {
+        // xyz: unit world direction of the sun (mirrored below the horizon at
+        // night, as the post-processing sunPos); w: exposure.
+        std::array<float, 4> mSun{};
+        // xyz: sun direction the atmosphere is scattered for (flattened below
+        // the horizon); w: eye altitude in kilometres.
+        std::array<float, 4> mScatteringSun{};
+        // Sun spectral irradiance at four wavelengths.
+        std::array<float, 4> mIrradiance{};
+        // x: aerosol base density, y: aerosol height scale (km).
+        std::array<float, 4> mAerosol{};
+        // x: star brightness, y/z: cosine/sine of the latitude rotation,
+        // w: star map rotation in turns.
+        std::array<float, 4> mStars{};
+        // x/y: Secunda's and Masser's orbit angles, z: moon distance,
+        // w: sun disc scale, 1 / (2 tan(half the window's horizontal FOV)).
+        std::array<float, 4> mMoons{};
+        // rgb: night sky floor colour; w: horizon dip from the eye height.
+        std::array<float, 4> mFloor{};
+        // x: dither amplitude.
+        std::array<float, 4> mExtra{};
+        TextureHandle mStarMap{};
+        TextureHandle mMasser{};
+        TextureHandle mSecunda{};
+    };
+
     struct SceneEnvironment
     {
         // View-space position dotted with xyz gives a world-Z displacement.
@@ -671,7 +703,9 @@ namespace Render
         // Unit view-space world-up vector for every world view, including
         // interiors and offscreen previews. w: terrain blending distance.
         std::array<float, 4> mViewUp{};
-        // x: SceneFeature bits; y: active point-light shadow casters.
+        // x: SceneFeature bits; y: active point-light shadow casters;
+        // z/w: with SceneFeature::PhysicalSky, the view-space world east and
+        // north axes, three signed 10-bit components each (Render::packAxis).
         std::array<std::uint32_t, 4> mFeatures{};
         // Rational coefficients (x,y,z,w) recovering view distance from this
         // view's zero-to-one depth: |(y - d*w) / (d*z - x)| (see RenderAssets::depthCoefficients).
@@ -696,6 +730,9 @@ namespace Render
         inline constexpr std::uint32_t AmbientOcclusion = 32;
         // The view's PBR surfaces are wet by the frame's Pass::mWetness.
         inline constexpr std::uint32_t Wetness = 64;
+        // The view's sky dome and distance fog take the frame's physical sky
+        // (Pass::mPhysicalSky); mFeatures z/w hold its world axes.
+        inline constexpr std::uint32_t PhysicalSky = 128;
         // Developer diagnostics (OPENMW_VULKAN_FEATURE_CYCLE): skip sun shadow
         // sampling; shade lit surfaces as plain albedo.
         inline constexpr std::uint32_t DebugNoSunShadows = 1u << 30;
@@ -703,6 +740,18 @@ namespace Render
         // Developer diagnostics (OPENMW_VULKAN_FEATURE_SET=ambient-occlusion-only):
         // PBR surfaces show the ambient occlusion they sampled as grey, unfogged.
         inline constexpr std::uint32_t DebugAmbientOcclusion = 1u << 28;
+    }
+
+    // Three components in [-1, 1] as signed 10-bit integers (bits 0-9, 10-19,
+    // 20-29), read by files/shaders/vulkan/physicalsky.glsl.
+    inline std::uint32_t packAxis(float x, float y, float z)
+    {
+        const auto component = [](float value) {
+            const float clamped = value < -1.f ? -1.f : value > 1.f ? 1.f : value;
+            const auto scaled = static_cast<std::int32_t>(clamped * 511.f + (clamped < 0 ? -0.5f : 0.5f));
+            return static_cast<std::uint32_t>(scaled) & 0x3ffu;
+        };
+        return component(x) | (component(y) << 10) | (component(z) << 20);
     }
 
     struct Pass
@@ -752,6 +801,8 @@ namespace Render
         float mWetness = 0;
         // Native ambient occlusion for this scene pass (see AmbientOcclusionFrame).
         std::shared_ptr<const AmbientOcclusionFrame> mAmbientOcclusion{};
+        // The frame's physical sky (see PhysicalSkyFrame); the first set wins.
+        std::shared_ptr<const PhysicalSkyFrame> mPhysicalSky{};
         // Clustered point lighting for this pass's lit draws. The first set in
         // the frame is used; passes carrying it share one grid. Other passes
         // keep per-draw light lists.
@@ -1016,7 +1067,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 40;
+    inline constexpr std::uint32_t BackendAbi = 41;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

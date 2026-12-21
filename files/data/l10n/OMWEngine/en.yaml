@@ -157,6 +157,8 @@ LightsMaximumDistanceValue: "Maximum Light Distance ({value, number, :: group-of
 LightsMaximumDistanceTooltip: "Default: 8192\nMaximum distance at which lights will appear (measured in units).\n\nSet this to 0 to use an unlimited distance."
 LightsMinimumInteriorBrightness: "Minimum Interior Brightness"
 LightsMinimumInteriorBrightnessValue: "Minimum Interior Brightness ({value, number, ::.00})"
+LightsMaximumInteriorBrightnessValue: "Maximum Interior Brightness ({value, number, ::.00})"
+LightsMaximumInteriorBrightnessTooltip: "Default: 1.00\nMaximum ambient interior brightness.\n\nLower this if brightly lit interiors look washed out: their ambient light is dimmed to this level, keeping its colour. 1.00 leaves interiors as authored."
 LightsMinimumInteriorBrightnessTooltip: "Default: 0.08\nMinimum ambient interior brightness.\n\nIncrease this if you feel interiors are too dark.\n\nThis has no effect if classic falloff is used."
 MatchSunlightToSun: "Match Sunlight to Sun"
 MatchSunlightToSunTooltip: |-

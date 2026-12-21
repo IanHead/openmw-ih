@@ -1,0 +1,103 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Physical sky-view table (256x256, linear sRGB radiance): azimuth across,
+// the square root of elevation up (more texels near the horizon).
+// "A Scalable and Production Ready Sky and Atmosphere Rendering Technique"
+// by Sébastien Hillaire (2020), as ported from VAIO (Rafael's Shader Pack, GPLv3).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D transmittanceLut;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D skyView;
+#include "skyatmosphere.glsl"
+
+const float INV_4PI = 0.25 * INV_PI;
+
+float rayleigh(float cosTheta)
+{
+    return 0.1875 * INV_PI * (cosTheta * cosTheta + 1.0);
+}
+
+float henyeyGreenstein(float cosTheta, float g)
+{
+    float g2 = g * g;
+    return INV_4PI * (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * cosTheta, 1.5);
+}
+
+vec4 transmittanceFromLut(float cosTheta, float normalizedAltitude)
+{
+    float u = clamp(cosTheta * 0.5 + 0.5, 0.0, 1.0);
+    float v = clamp(normalizedAltitude, 0.0, 1.0);
+    return texture(transmittanceLut, vec2(u, v));
+}
+
+vec4 multipleScattering(float cosTheta, float normalizedHeight, float d)
+{
+    // Solid angle subtended by the planet from a point at d distance from the planet center.
+    float omega = 2.0 * PI * (1.0 - sqrt(d * d - EARTH_RADIUS * EARTH_RADIUS) / d);
+    vec4 T_to_ground = transmittanceFromLut(cosTheta, 0.0);
+    vec4 T_ground_to_sample = transmittanceFromLut(1.0, 0.0) / transmittanceFromLut(1.0, normalizedHeight);
+    // 2nd order scattering from the ground
+    vec4 L_ground = INV_4PI * omega * (GROUND_ALBEDO / PI) * T_to_ground * T_ground_to_sample * cosTheta;
+    // Fit of Earth's multiple scattering coming from other points in the atmosphere
+    vec4 L_ms = 0.02 * vec4(0.217, 0.347, 0.594, 1.0) * (1.0 / (1.0 + 5.0 * exp(-17.92 * cosTheta)));
+    return L_ms + L_ground;
+}
+
+vec4 inscattering(vec3 rayOrigin, vec3 rayDir, float t_d)
+{
+    vec3 sunDir = atmosphere.sun.xyz;
+    float cos_theta = dot(-rayDir, sunDir);
+    float molecularPhase = rayleigh(cos_theta);
+    float aerosolPhase = henyeyGreenstein(cos_theta, -0.825);
+    float dt = t_d / float(IN_SCATTERING_STEPS);
+    vec4 L_inscattering = vec4(0.0);
+    vec4 transmittance = vec4(1.0);
+    for (int i = 0; i < IN_SCATTERING_STEPS; ++i)
+    {
+        float t = (float(i) + 0.5) * dt;
+        vec3 x_t = rayDir * t + rayOrigin;
+        float distanceToEarthCenter = length(x_t);
+        vec3 zenithDir = x_t / distanceToEarthCenter;
+        float altitude = distanceToEarthCenter - EARTH_RADIUS;
+        float normalizedAltitude = altitude / ATMOSPHERE_THICKNESS;
+        float sampleCosTheta = dot(zenithDir, sunDir);
+        vec4 aerosolAbsorption, aerosolScattering, molecularAbsorption, molecularScattering, extinction;
+        atmosphereCollisionCoefficients(
+            altitude, aerosolAbsorption, aerosolScattering, molecularAbsorption, molecularScattering, extinction);
+        vec4 transmittanceToSun = transmittanceFromLut(sampleCosTheta, normalizedAltitude);
+        vec4 ms = multipleScattering(sampleCosTheta, normalizedAltitude, distanceToEarthCenter);
+        vec4 S = atmosphere.irradiance
+            * (molecularScattering * (molecularPhase * transmittanceToSun + ms)
+                + aerosolScattering * (aerosolPhase * transmittanceToSun + ms));
+        vec4 stepTransmittance = exp(-dt * extinction);
+        // Energy-conserving analytical integration, "Physically Based Sky,
+        // Atmosphere and Cloud Rendering in Frostbite" by Sébastien Hillaire.
+        vec4 S_int = (S - S * stepTransmittance) / max(extinction, 1e-7);
+        L_inscattering += transmittance * S_int;
+        transmittance *= stepTransmittance;
+    }
+    return L_inscattering;
+}
+
+const mat4x3 SpectralToLinearSrgb = mat4x3(137.672389239975, -8.632904716299537, -1.7181567391931372,
+    32.549094028629234, 91.29801417199785, -12.005406444382531, -38.91428392614275, 34.31665471469816,
+    29.89044807197628, 8.572844237945445, -11.103384660054624, 117.47585277566478);
+
+void main()
+{
+    ivec2 size = imageSize(skyView);
+    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(texel, size)))
+        return;
+    vec2 uv = (vec2(texel) + 0.5) / vec2(size);
+    float azimuth = 2.0 * PI * uv.x;
+    // More texels near the horizon, where detail matters.
+    float elevation = uv.y * uv.y * PI * 0.5;
+    vec3 rayDir = vec3(cos(elevation) * cos(azimuth), cos(elevation) * sin(azimuth), sin(elevation));
+    float eyeAltitude = atmosphere.sun.w;
+    vec3 rayOrigin = vec3(0.0, 0.0, EARTH_RADIUS + eyeAltitude);
+    float atmosDist = raySphereIntersection(rayOrigin, rayDir, ATMOSPHERE_RADIUS);
+    float groundDist = raySphereIntersection(rayOrigin, rayDir, EARTH_RADIUS);
+    float t_d = groundDist < 0.0 ? atmosDist : groundDist;
+    vec4 L = inscattering(rayOrigin, rayDir, t_d);
+    imageStore(skyView, texel, vec4(SpectralToLinearSrgb * L, 1.0));
+}

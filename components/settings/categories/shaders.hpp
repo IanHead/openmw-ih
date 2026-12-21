@@ -60,6 +60,7 @@ namespace Settings
         // Native Vulkan renderer: shade the main view's point lights from a GPU cluster grid.
         SettingValue<bool> mVulkanClusteredLighting{ mIndex, "Shaders", "vulkan clustered lighting" };
         SettingValue<bool> mVulkanRainWetness{ mIndex, "Shaders", "vulkan rain wetness" };
+        SettingValue<bool> mVulkanPhysicalSky{ mIndex, "Shaders", "vulkan physical sky" };
         SettingValue<std::string> mVulkanAmbientOcclusion{ mIndex, "Shaders", "vulkan ambient occlusion",
             makeEnumSanitizerString({ "off", "native" }) };
         SettingValue<float> mVulkanAmbientOcclusionRadius{ mIndex, "Shaders", "vulkan ambient occlusion radius",
@@ -75,6 +76,8 @@ namespace Settings
         SettingValue<float> mLightFadeStart{ mIndex, "Shaders", "light fade start", makeClampSanitizerFloat(0, 1) };
         SettingValue<int> mMaxLights{ mIndex, "Shaders", "max lights", makeClampSanitizerInt(2, 64) };
         SettingValue<float> mMinimumInteriorBrightness{ mIndex, "Shaders", "minimum interior brightness",
+            makeClampSanitizerFloat(0, 1) };
+        SettingValue<float> mMaximumInteriorBrightness{ mIndex, "Shaders", "maximum interior brightness",
             makeClampSanitizerFloat(0, 1) };
         SettingValue<bool> mAntialiasAlphaTest{ mIndex, "Shaders", "antialias alpha test" };
         SettingValue<bool> mAdjustCoverageForAlphaTest{ mIndex, "Shaders", "adjust coverage for alpha test" };

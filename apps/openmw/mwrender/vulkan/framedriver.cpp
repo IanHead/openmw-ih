@@ -18,6 +18,8 @@
 #include <components/render/cachesweep.hpp>
 #include <components/render/drawranges.hpp>
 #include <components/render/environment.hpp>
+#include <components/resource/imagemanager.hpp>
+#include <components/resource/resourcesystem.hpp>
 #include <components/render/framecache.hpp>
 #include <components/render/math.hpp>
 #include <components/render/meshindices.hpp>
@@ -3655,6 +3657,11 @@ namespace MWRender
                         pass->get(draw.mSkyPass);
                     if (draw.mSkyPass == 5)
                         return LeafResult::Dropped; // An occlusion query proxy has no visible color.
+                    // The physical sky draws its own stars, sun, glare and moons
+                    // in the atmosphere pass; vanilla clouds stay.
+                    if (mPhysicalSky
+                        && (draw.mSkyPass == 1 || draw.mSkyPass == 3 || draw.mSkyPass == 4 || draw.mSkyPass == 6))
+                        return LeafResult::Dropped;
                     if (const auto* opacity = RenderAssets::nativeUniform(resolved, NativeUniform::Opacity))
                         opacity->get(draw.mOpacity);
                     const auto skyVector = [&](NativeUniform name, std::array<float, 4>& output) {
@@ -4005,7 +4012,8 @@ namespace MWRender
 
         // Every world view (interiors and previews too) gets the view-space up
         // axis and the per-frame shading features; shadow views get neither.
-        void decorateEnvironment(Render::SceneEnvironment& environment, osgUtil::RenderStage& stage, bool window) const
+        void decorateEnvironment(
+            Render::SceneEnvironment& environment, osgUtil::RenderStage& stage, bool window, bool sky) const
         {
             const auto* viewMatrix = stage.getInitialViewMatrix();
             if (!viewMatrix)
@@ -4017,6 +4025,156 @@ namespace MWRender
                 static_cast<float>(up.z()), mTerrainBlendDistance };
             environment.mFeatures[0]
                 = mFrameFeatures | (window && mTerrainBlendActive ? Render::SceneFeature::TerrainBlending : 0u);
+            if (sky && mPhysicalSky)
+            {
+                // The world east and north axes in view space: the sky shading
+                // turns view-space positions into world directions with them.
+                const auto axis = [&](const osg::Vec3d& world) {
+                    osg::Vec3d view = osg::Matrixd::transform3x3(world, *viewMatrix);
+                    view.normalize();
+                    return Render::packAxis(
+                        static_cast<float>(view.x()), static_cast<float>(view.y()), static_cast<float>(view.z()));
+                };
+                environment.mFeatures[0] |= Render::SceneFeature::PhysicalSky;
+                environment.mFeatures[2] = axis(osg::Vec3d(1, 0, 0));
+                environment.mFeatures[3] = axis(osg::Vec3d(0, 1, 0));
+            }
+        }
+
+        // VAIO's per-weather tables (index: ESM weather id), as in its omwfx.
+        static float skyWeatherBlend(const std::array<float, 10>& table, int current, int next, float transition)
+        {
+            const float value = table[std::clamp(current, 0, 9)];
+            return next >= 0 ? value + (table[std::clamp(next, 0, 9)] - value) * transition : value;
+        }
+
+        osg::ref_ptr<osg::Texture2D> loadSkyTexture(std::string_view path, bool nearest)
+        {
+            auto* images = MWBase::Environment::get().getResourceSystem()->getImageManager();
+            osg::ref_ptr<osg::Texture2D> texture = new osg::Texture2D(images->getImage(VFS::Path::Normalized(path)));
+            texture->setWrap(osg::Texture::WRAP_S, osg::Texture::REPEAT);
+            texture->setWrap(osg::Texture::WRAP_T, osg::Texture::CLAMP_TO_EDGE);
+            const auto filter = nearest ? osg::Texture::NEAREST : osg::Texture::LINEAR;
+            texture->setFilter(osg::Texture::MIN_FILTER, filter);
+            texture->setFilter(osg::Texture::MAG_FILTER, filter);
+            texture->setResizeNonPowerOfTwoHint(false);
+            return texture;
+        }
+
+        // Owner thread (beginFrame): this frame's physical sky, from the
+        // post-processing state (VAIO reads the same omw.* values), or null.
+        void preparePhysicalSky(PostProcessor* post)
+        {
+            mPhysicalSky.reset();
+            if (!post || !mFrameExterior || mFrameUnderwater || !Settings::shaders().mVulkanPhysicalSky)
+                return;
+            if (!mSkyStarMap)
+            {
+                mSkyStarMap = loadSkyTexture("textures/omw/sky/starmap.png", true);
+                mSkyMasser = loadSkyTexture("textures/omw/sky/masser.jpg", false);
+                mSkySecunda = loadSkyTexture("textures/omw/sky/secunda.jpg", false);
+            }
+            const auto updater = post->getStateUpdater();
+            const osg::Vec4f sun = updater->getSunPos();
+            const osg::Vec4f eye = updater->getEyePos();
+            const float hour = updater->getGameHour();
+            const int weather = updater->getWeatherId();
+            const int next = updater->getNextWeatherId();
+            const float transition = std::clamp(updater->getWeatherTransition(), 0.f, 1.f);
+            const auto blend = [&](const std::array<float, 10>& table) {
+                return skyWeatherBlend(table, weather, next, transition);
+            };
+            const auto smoothstep = [](float edge0, float edge1, float x) {
+                const float t = std::clamp((x - edge0) / (edge1 - edge0), 0.f, 1.f);
+                return t * t * (3 - 2 * t);
+            };
+            const float pi = osg::PIf;
+            auto frame = std::make_shared<Render::PhysicalSkyFrame>();
+
+            static constexpr std::array<float, 10> exposure{ 0.0637f, 0.0617f, 0.0557f, 0.0477f, 0.0358f, 0.0348f,
+                0.0368f, 0.0148f, 0.0477f, 0.0258f };
+            frame->mSun = { sun.x(), sun.y(), sun.z(), blend(exposure) };
+
+            // The atmosphere scatters for a sun that sets more slowly.
+            osg::Vec3f scattering(sun.x(), sun.y(), sun.z() < 0 ? sun.z() * 0.666f : sun.z());
+            scattering.normalize();
+            constexpr float toddiesToMeters = 0.04545454545f;
+            frame->mScatteringSun
+                = { scattering.x(), scattering.y(), scattering.z(), std::max(0.f, eye.z() * toddiesToMeters * 0.001f) };
+
+            static constexpr std::array<std::array<float, 4>, 10> irradiance{ { { 2.679f, 2.828f, 2.986f, 2.307f },
+                { 2.679f, 2.828f, 2.986f, 2.307f }, { 2.679f, 2.828f, 2.986f, 2.307f },
+                { 2.579f, 2.788f, 2.986f, 1.807f }, { 2.379f, 2.728f, 2.986f, 1.707f },
+                { 2.379f, 2.628f, 2.886f, 1.707f }, { 0.979f, 0.528f, 0.086f, 0.157f },
+                { 2.679f, 0.628f, 0.086f, 0.157f }, { 1.679f, 1.828f, 2.486f, 1.507f },
+                { 1.879f, 2.428f, 2.986f, 1.807f } } };
+            static constexpr std::array<std::array<float, 2>, 10> aerosol{ { { 1.3681e20f, 0.73f },
+                { 1.3681e20f, 0.73f }, { 5.0266e21f, 2.00f }, { 1.3681e20f, 1.23f }, { 5.0266e21f, 2.20f },
+                { 5.0266e21f, 2.40f }, { 1.0266e20f, 2.00f }, { 2.0266e17f, 2.00f }, { 2.0266e21f, 1.00f },
+                { 6.0266e20f, 2.00f } } };
+            const int from = std::clamp(weather, 0, 9);
+            const int to = next >= 0 ? std::clamp(next, 0, 9) : from;
+            const float mix = next >= 0 ? transition : 0.f;
+            for (int i = 0; i < 4; ++i)
+                frame->mIrradiance[i] = irradiance[from][i] + (irradiance[to][i] - irradiance[from][i]) * mix;
+            for (int i = 0; i < 2; ++i)
+                frame->mAerosol[i] = aerosol[from][i] + (aerosol[to][i] - aerosol[from][i]) * mix;
+
+            // Stars: Tamriel's map spans 332 cells either side and from 65 cells
+            // north to 162 south; the sky turns with latitude and the hour.
+            constexpr float longitudeW = -332, longitudeE = 332, latitudeN = 65, latitudeS = -162;
+            const float latitude
+                = std::clamp((eye.y() / 8192.f - latitudeN) / (latitudeS - latitudeN), 0.f, 1.f) * pi;
+            const float longitude = std::clamp((eye.x() / 8192.f - longitudeW) / (longitudeE - longitudeW), 0.f, 1.f);
+            const float rotation = hour * 0.0416666f + longitude + 0.9f;
+            frame->mStars = { 0.5f, std::cos(latitude), std::sin(latitude), rotation - std::floor(rotation) };
+
+            const auto turn = [](float value) { return (value - std::floor(value)) * 2 * osg::PIf; };
+            const double projectionScale = mViewer.getCamera()->getProjectionMatrix()(0, 0);
+            frame->mMoons = { turn(hour * 0.0833333f + 0.07f), turn(hour * 0.0416666f + 0.15f), 400.f,
+                static_cast<float>(0.5 * std::abs(projectionScale)) };
+
+            // Night floor of the sky: greyer in fog, the fog colour in blight.
+            static constexpr std::array<float, 10> fogWeather{ 0.60f, 0.90f, 3.30f, 1.15f, 2.50f, 2.70f, 3.00f, 2.50f,
+                1.15f, 5.00f };
+            static constexpr std::array<float, 10> cloudsWeather{ 0.33f, 0.43f, 0.46f, 0.52f, 0.60f, 0.61f, 0.48f,
+                0.50f, 0.60f, 0.61f };
+            float fog = fogWeather[from];
+            if (next >= 0)
+            {
+                // VAIO's PowerInterpolate: fog eases in slowly and out quickly.
+                const float target = fogWeather[to];
+                const float lf = fog > target ? 1 - (1 - transition) * (1 - transition) : transition * transition;
+                fog += (target - fog) * lf;
+            }
+            const float clouds = std::max(0.33f, blend(cloudsWeather));
+            if (sun.x() > 0)
+                fog *= (1 - std::clamp(std::abs(sun.z() - 0.25f) * 4, 0.f, 1.f)) * 0.75f
+                        * smoothstep(0.65f, 0.45f, clouds)
+                    + 1;
+            const float fogginess = smoothstep(1.15f, 2.5f, std::min(5.f, fog));
+            float blightness = from == 7 ? 1.f : 0.f;
+            if (next >= 0)
+                blightness += ((to == 7 ? 1.f : 0.f) - blightness) * transition;
+            const osg::Vec4f fogColor = updater->getFogColor();
+            std::array<float, 3> floor{ 0.015f, 0.03f, 0.045f };
+            const std::array<float, 3> foggy{ 0.11f, 0.12f, 0.15f };
+            for (int i = 0; i < 3; ++i)
+            {
+                floor[i] += (foggy[i] - floor[i]) * fogginess;
+                floor[i] += (fogColor[i] * 0.7f - floor[i]) * blightness;
+            }
+            // The horizon dips with the eye height on a planet of Tamriel's size.
+            const float planetRadius = (332.f + 332.f) * 8192.f / (2 * osg::PIf);
+            frame->mFloor = { floor[0], floor[1], floor[2], std::sqrt(2 * std::max(0.f, eye.z()) / planetRadius) };
+            frame->mExtra = { 0.7f * (1 + fogginess + 1.5f * smoothstep(0.f, -0.1f, sun.z())) / 255.f, 0, 0, 0 };
+
+            frame->mStarMap = texture(mSkyStarMap.get(), false);
+            frame->mMasser = texture(mSkyMasser.get(), false);
+            frame->mSecunda = texture(mSkySecunda.get(), false);
+            if (!frame->mStarMap || !frame->mMasser || !frame->mSecunda)
+                return;
+            mPhysicalSky = std::move(frame);
         }
 
         CapturedView& newCompositeView(std::size_t index)
@@ -4314,7 +4472,7 @@ namespace MWRender
                 view.mWindow = window;
                 view.mEnvironment = prepareEnvironment(stage, window, shadow);
                 if (!shadow)
-                    decorateEnvironment(view.mEnvironment, stage, window);
+                    decorateEnvironment(view.mEnvironment, stage, window, window || view.mReflection);
                 view.mScenePlan.clear();
                 view.mDistortionPlan.clear();
                 view.mDistortion.clear();
@@ -5709,6 +5867,7 @@ namespace MWRender
                             ? Render::SceneFeature::ParallaxOcclusion
                             : 0u)
                     | mFeatures.mDebug;
+                preparePhysicalSky(post);
             }
             mProjections.beginFrame();
             mTransforms.beginFrame();
@@ -5806,6 +5965,8 @@ namespace MWRender
                     mPasses.push_back({ view.mDraws, view.mTarget, view.mColor, view.mClear, view.mViewport });
                     mPasses.back().mReversedDepth = view.mReversedDepth;
                     mPasses.back().mEnvironment = view.mEnvironment;
+                    if (view.mEnvironment.mFeatures[0] & Render::SceneFeature::PhysicalSky)
+                        mPasses.back().mPhysicalSky = mPhysicalSky;
                     if (*view.mLabel)
                         mPasses.back().mLabel = view.mLabel;
                     if (viewStatsDue)
@@ -6730,6 +6891,10 @@ namespace MWRender
         bool mTerrainBlendCapture = false;
         float mTerrainBlendDistance = 40;
         std::uint32_t mFrameFeatures = 0;
+        // This frame's physical sky (preparePhysicalSky), null when off, and
+        // its textures (files/data/textures/omw/sky).
+        std::shared_ptr<const Render::PhysicalSkyFrame> mPhysicalSky;
+        osg::ref_ptr<osg::Texture2D> mSkyStarMap, mSkyMasser, mSkySecunda;
 
         // Point-light shadows.
         struct PointCandidate

@@ -653,6 +653,20 @@ namespace MWRender
             }
         }
 
+        if (isInterior)
+        {
+            // Cap washed-out interiors: scale the colour down to the maximum
+            // luminance, keeping its hue.
+            const float luminance = 0.2126f * ambient.r() + 0.7152f * ambient.g() + 0.0722f * ambient.b();
+            const float maximumAmbientLuminance = Settings::shaders().mMaximumInteriorBrightness;
+            if (luminance > maximumAmbientLuminance && luminance > 0.f)
+            {
+                const float alpha = ambient.a();
+                ambient *= maximumAmbientLuminance / luminance;
+                ambient.a() = alpha;
+            }
+        }
+
         setAmbientColour(ambient);
 
         osg::Vec4f diffuse = SceneUtil::colourFromRGB(cell.getMood().mDirectionalColor);
@@ -1522,7 +1536,8 @@ namespace MWRender
             {
                 mWater->processChangedSettings(changed);
             }
-            else if (it->first == "Shaders" && it->second == "minimum interior brightness")
+            else if (it->first == "Shaders"
+                && (it->second == "minimum interior brightness" || it->second == "maximum interior brightness"))
             {
                 if (MWMechanics::getPlayer().isInCell())
                     configureAmbient(*MWMechanics::getPlayer().getCell()->getCell());

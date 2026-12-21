@@ -66,19 +66,22 @@ foreach(shader basic.vert basic.frag pbr.vert pbr.frag
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/srgb.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/waterssr.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/rainripples.glsl"
+            "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/physicalsky.glsl"
         VERBATIM
     )
     list(APPEND vulkan_shader_outputs "${output}")
 endforeach()
-# Compute passes: FSR input preparation, GPU occlusion depth reduction, skinning
-# and clustered light binning.
-foreach(compute fsrprepare occlusiondepth skinning clusterlights ambientocclusion ambientocclusionfilter)
+# Compute passes: FSR input preparation, GPU occlusion depth reduction, skinning,
+# clustered light binning, ambient occlusion and the physical sky's tables.
+foreach(compute fsrprepare occlusiondepth skinning clusterlights ambientocclusion ambientocclusionfilter
+        skytransmittance skyview)
     set(compute_output "${vulkan_resource_root}/resources/shaders/vulkan/${compute}.comp.spv")
     add_custom_command(OUTPUT "${compute_output}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${vulkan_resource_root}/resources/shaders/vulkan"
         COMMAND "${OPENMW_GLSLANG_VALIDATOR}" --target-env vulkan1.1 -V
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/${compute}.comp" -o "${compute_output}"
         DEPENDS "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/${compute}.comp"
+            "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/skyatmosphere.glsl"
         VERBATIM
     )
     list(APPEND vulkan_shader_outputs "${compute_output}")
