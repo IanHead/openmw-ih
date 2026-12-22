@@ -75,6 +75,7 @@ namespace Settings
         SettingValue<float> mVulkanLightGlow{ mIndex, "Shaders", "vulkan light glow", makeClampSanitizerFloat(0, 2) };
         SettingValue<bool> mVulkanLightGlowShadows{ mIndex, "Shaders", "vulkan light glow shadows" };
         SettingValue<float> mVulkanLensFlare{ mIndex, "Shaders", "vulkan lens flare", makeClampSanitizerFloat(0, 2) };
+        SettingValue<float> mVulkanSunGlare{ mIndex, "Shaders", "vulkan sun glare", makeClampSanitizerFloat(0, 2) };
         SettingValue<bool> mVulkanPhysicalSky{ mIndex, "Shaders", "vulkan physical sky" };
         SettingValue<std::string> mVulkanAmbientOcclusion{ mIndex, "Shaders", "vulkan ambient occlusion",
             makeEnumSanitizerString({ "off", "native" }) };

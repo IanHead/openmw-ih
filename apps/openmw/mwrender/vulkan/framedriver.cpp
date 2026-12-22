@@ -3580,6 +3580,8 @@ namespace MWRender
                     // The native effect API uses reverse, zero-to-one depth.
                     *mProjectionOutput = projection;
                 }
+                else if (mProjectionOutput && sky)
+                    mSkyProjection = projection;
                 draw.mClipFromModel = particleSystem ? matrix(transforms.mJitteredProjection) : transforms.mClip;
                 draw.mViewFromModel = particleSystem ? Render::IdentityMatrix : transforms.mView;
                 draw.mNormalFromModel = transforms.mNormal;
@@ -4076,16 +4078,17 @@ namespace MWRender
             if (sky && mPhysicalSky)
             {
                 // The world east and north axes in view space: the sky shading
-                // turns view-space positions into world directions with them.
+                // turns view rays back into world directions with them.
                 const auto axis = [&](const osg::Vec3d& world) {
                     osg::Vec3d view = osg::Matrixd::transform3x3(world, *viewMatrix);
                     view.normalize();
-                    return Render::packAxis(
-                        static_cast<float>(view.x()), static_cast<float>(view.y()), static_cast<float>(view.z()));
+                    return std::array<double, 3>{ view.x(), view.y(), view.z() };
                 };
                 environment.mFeatures[0] |= Render::SceneFeature::PhysicalSky;
-                environment.mFeatures[2] = axis(osg::Vec3d(1, 0, 0));
-                environment.mFeatures[3] = axis(osg::Vec3d(0, 1, 0));
+                const auto heading = Render::packHeading(
+                    environment.mViewUp, axis(osg::Vec3d(1, 0, 0)), axis(osg::Vec3d(0, 1, 0)));
+                environment.mFeatures[2] = heading[0];
+                environment.mFeatures[3] = heading[1];
             }
         }
 
@@ -4435,6 +4438,7 @@ namespace MWRender
             precomputeTransforms(plan);
             Render::reserveFor(draws, plan.mLeaves.size());
             plan.mRanges.begin(plan.mLeaves.size(), draws.size());
+            mSkyProjection.reset();
             mDepthReplay = view.mWindow && !mShadowCasting ? &view.mDepthReplay : nullptr;
             for (std::size_t i = 0; i < plan.mLeaves.size(); ++i)
             {
@@ -4455,6 +4459,9 @@ namespace MWRender
                 plan.mRanges.emitted(i, draws.size());
             }
             mDepthReplay = nullptr;
+            // Nothing but sky in sight: rain, mist and the flare still need one.
+            if (view.mWindow && !view.mProjection)
+                view.mProjection = mSkyProjection;
             plan.mRanges.apply([&](std::size_t draw) { draws[draw].mClearDepthBefore = true; });
             if (mPhysicalSky && !mShadowCasting)
                 skyBehindWorld(draws);
@@ -6826,6 +6833,7 @@ namespace MWRender
         std::vector<Render::Draw> mGuiDraws;
         DrawPlan* mDistortionOutput = nullptr;
         std::optional<osg::Matrixd>* mProjectionOutput = nullptr;
+        std::optional<osg::Matrixd> mSkyProjection;
         std::vector<Render::TextureLevel> mLevels;
         std::vector<Render::Vertex> mGuiVertices;
         std::vector<std::uint32_t> mGuiIndices;
@@ -7961,7 +7969,8 @@ namespace MWRender
         void appendGlow(CapturedView& view)
         {
             if (!mNativeGlow || !view.mProjection
-                || (Settings::shaders().mVulkanLightGlow <= 0 && Settings::shaders().mVulkanLensFlare <= 0))
+                || (Settings::shaders().mVulkanLightGlow <= 0 && Settings::shaders().mVulkanLensFlare <= 0
+                    && Settings::shaders().mVulkanSunGlare <= 0))
                 return;
             if (!mGlowMesh)
             {
@@ -7993,6 +8002,7 @@ namespace MWRender
             draw.mTint = { Settings::shaders().mVulkanLightGlow, mFrameUnderwater ? 0.f : Settings::shaders().mVulkanLensFlare.get(),
                 1.f, Settings::shaders().mVulkanLightGlowShadows ? 1.f : 0.f };
             draw.mEmission = mSunColor;
+            draw.mDiffuse = { mFrameUnderwater ? 0.f : Settings::shaders().mVulkanSunGlare.get(), 0, 0, 0 };
             const auto hands = std::find_if(view.mDraws.begin(), view.mDraws.end(),
                 [](const Render::Draw& other) { return other.mClearDepthBefore; });
             view.mDraws.insert(hands, std::move(draw));

@@ -32,18 +32,19 @@ bool physicalSkyView()
     return (fog.features.x & 128u) != 0u && pointShadows.skySun.w > 0.0;
 }
 
-// Render::packAxis: three signed 10-bit components.
-vec3 unpackSkyAxis(uint packed)
-{
-    int bits = int(packed);
-    return vec3(bitfieldExtract(bits, 0, 10), bitfieldExtract(bits, 10, 10), bitfieldExtract(bits, 20, 10)) / 511.0;
-}
-
-// World direction (z up) of a view-space direction in this view.
+// World direction (z up) of a view-space direction in this view. The world's
+// east and north are packed as an angle around its up (Render::packHeading).
 vec3 physicalSkyWorldDirection(vec3 viewDirection)
 {
-    return vec3(dot(viewDirection, unpackSkyAxis(fog.features.z)),
-        dot(viewDirection, unpackSkyAxis(fog.features.w)), dot(viewDirection, fog.viewUp.xyz));
+    vec3 up = fog.viewUp.xyz;
+    vec3 right = normalize(up.x * up.x < 0.8 ? vec3(0.0, up.z, -up.y) : vec3(-up.z, 0.0, up.x));
+    vec2 heading = uintBitsToFloat(fog.features.zw);
+    float size = dot(heading, heading);
+    bool mirrored = size > 2.0;
+    heading *= mirrored ? 0.5 : 1.0;
+    vec3 east = right * heading.x + cross(up, right) * heading.y;
+    vec3 north = mirrored ? cross(east, up) : cross(up, east);
+    return vec3(dot(viewDirection, east), dot(viewDirection, north), dot(viewDirection, up));
 }
 
 #endif

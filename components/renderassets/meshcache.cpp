@@ -327,6 +327,95 @@ namespace RenderAssets
         mDrained.wait(lock, [&] { return mIndexed; });
     }
 
+    void MeshDiskCache::compact(std::unordered_set<MeshCacheKey, MeshCacheKeyHash> live)
+    {
+        waitIndexed();
+        {
+            std::lock_guard lock(mMutex);
+            std::uint64_t used = 0;
+            for (const auto& [key, entry] : mPackIndex)
+                if (live.contains(key))
+                    used += entry.mSize;
+            // Meshes from outside the pre-build are not listed as live: leave
+            // the pack alone until it is worth it.
+            if (mPackBytes < packCapacity() / 4 || used > mPackBytes / 4 * 3)
+                return;
+            mLive = std::move(live);
+        }
+        push({ JobType::Compact, {}, {} });
+        flush();
+    }
+
+    bool MeshDiskCache::full() const
+    {
+        std::lock_guard lock(mMutex);
+        return mBytes + mPackBytes + mPendingBytes > mCapacity - mCapacity / 32;
+    }
+
+    // Cache thread.
+    void MeshDiskCache::compactPack()
+    {
+        std::unordered_set<MeshCacheKey, MeshCacheKeyHash> live;
+        std::vector<std::pair<MeshCacheKey, PackEntry>> keep;
+        std::uint64_t before = 0;
+        {
+            std::lock_guard lock(mMutex);
+            live.swap(mLive);
+            before = mPackBytes;
+            for (const auto& [key, entry] : mPackIndex)
+                if (live.contains(key))
+                    keep.emplace_back(key, entry);
+        }
+        std::sort(keep.begin(), keep.end(), [](const auto& a, const auto& b) { return a.second.mOffset < b.second.mOffset; });
+        const auto file = mDirectory / PackName;
+        auto temporary = file;
+        temporary += ".tmp";
+        std::uint64_t offset = sizeof(PackHeader);
+        std::error_code error;
+        {
+            std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+            const PackHeader header{ PackMagic, PackVersion, ByteOrder };
+            out.write(reinterpret_cast<const char*>(&header), sizeof(header));
+            for (auto& [key, entry] : keep)
+            {
+                const auto bytes = readPack(entry);
+                if (!bytes)
+                    continue;
+                const auto length = static_cast<std::uint32_t>(bytes->size());
+                out.write(reinterpret_cast<const char*>(&length), sizeof(length));
+                out.write(reinterpret_cast<const char*>(bytes->data()), static_cast<std::streamsize>(bytes->size()));
+                entry.mOffset = offset + sizeof(length);
+                offset += sizeof(length) + length;
+            }
+            out.flush();
+            if (!out)
+            {
+                out.close();
+                std::filesystem::remove(temporary, error);
+                return;
+            }
+        }
+        mPackWriter.close();
+        std::lock_guard readers(mPackReadMutex);
+        mPackReader.close();
+        std::filesystem::rename(temporary, file, error);
+        if (error)
+        {
+            std::filesystem::remove(temporary, error);
+            return;
+        }
+        // A reader that looked its entry up before this finds another key
+        // there and takes it for a miss.
+        std::lock_guard lock(mMutex);
+        mPackIndex.clear();
+        for (const auto& [key, entry] : keep)
+            mPackIndex[key] = entry;
+        mPackBytes = offset;
+        mPackFull = false;
+        Log(Debug::Info) << "Vulkan mesh cache: removed unused meshes from the pack, " << before / 1048576 << " to "
+                         << offset / 1048576 << " MiB";
+    }
+
     MeshCacheStats MeshDiskCache::stats() const
     {
         std::lock_guard lock(mMutex);
@@ -597,6 +686,9 @@ namespace RenderAssets
                 {
                     case JobType::Write:
                         write(job);
+                        break;
+                    case JobType::Compact:
+                        compactPack();
                         break;
                     case JobType::Touch:
                     {

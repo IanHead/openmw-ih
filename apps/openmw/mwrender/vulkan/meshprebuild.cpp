@@ -43,6 +43,7 @@
 #include <sstream>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace MWRender
 {
@@ -342,6 +343,23 @@ namespace MWRender
         const auto manifestPath = directory / ManifestName;
         Manifest manifest = readManifest(manifestPath, format, data);
         cache->waitIndexed();
+        {
+            // What earlier builds and replaced mods left behind makes room.
+            std::unordered_set<RenderAssets::MeshCacheKey, RenderAssets::MeshCacheKeyHash> live;
+            for (const auto& path : models)
+                if (const auto found = manifest.mModels.find(path.value()); found != manifest.mModels.end())
+                    live.insert(found->second.mKeys.begin(), found->second.mKeys.end());
+            cache->compact(std::move(live));
+        }
+        // A run that filled the cache is not repeated at every launch: it
+        // would only push out what the last one stored.
+        const std::string fullMark = "#full " + std::to_string(shaders.mVulkanMeshCacheSize.get());
+        if (manifest.mCurrent && manifest.mModels.contains(fullMark))
+        {
+            Log(Debug::Info) << "Vulkan mesh prebuild: skipped, not all meshes fit into vulkan mesh cache size ("
+                             << shaders.mVulkanMeshCacheSize.get() << " MiB); the others convert as they are needed";
+            return;
+        }
         // Per model: done if it is recorded, every mesh recorded for it is
         // still in the cache and, when the data setup has changed since the
         // record was written, its file is still the same one.
@@ -392,12 +410,19 @@ namespace MWRender
         std::atomic<std::size_t> finished{ 0 };
         std::atomic<std::size_t> failed{ 0 };
         std::atomic<bool> cancel{ false };
+        std::atomic<bool> outOfSpace{ false };
         const auto worker = [&] {
             while (!cancel)
             {
                 const std::size_t index = next++;
                 if (index >= work.size())
                     break;
+                if (cache->full())
+                {
+                    outOfSpace = true;
+                    ++finished;
+                    continue;
+                }
                 const auto& path = models[work[index]];
                 // Before the file is read: a file replaced meanwhile shows up
                 // as changed next time.
@@ -487,6 +512,13 @@ namespace MWRender
         for (std::size_t i = 0; i < work.size(); ++i)
             if (completed[i])
                 updated.mModels.insert_or_assign(models[work[i]].value(), std::move(results[i]));
+        if (outOfSpace)
+        {
+            updated.mModels.insert_or_assign(fullMark, ManifestEntry{});
+            Log(Debug::Warning) << "Vulkan mesh prebuild: vulkan mesh cache size ("
+                                << shaders.mVulkanMeshCacheSize.get()
+                                << " MiB) is too small for all meshes; the others convert as they are needed";
+        }
         writeManifest(manifestPath, format, data, updated);
 
         const auto stats = builder.stats();

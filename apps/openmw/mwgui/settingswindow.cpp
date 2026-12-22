@@ -867,6 +867,12 @@ namespace MWGui
             MyGUI::Widget* current = widgets.current();
             if (current->getUserString("VulkanOnly") == "true")
                 current->setEnabled(vulkan);
+            else if (current->getUserString("OpenGLOnly") == "true")
+            {
+                // The Vulkan renderer's water does these its own way.
+                if (vulkan)
+                    hideInBox(current);
+            }
             else if (current->getUserString("VulkanHint") == "true")
             {
                 // Shown only when the Vulkan-only controls are inert.

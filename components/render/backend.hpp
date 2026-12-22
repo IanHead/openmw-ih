@@ -2,6 +2,9 @@
 #define OPENMW_COMPONENTS_RENDER_BACKEND_H
 
 #include <array>
+#include <cmath>
+#include <bit>
+#include <algorithm>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -815,8 +818,8 @@ namespace Render
         // interiors and offscreen previews. w: terrain blending distance.
         std::array<float, 4> mViewUp{};
         // x: SceneFeature bits; y: active point-light shadow casters;
-        // z/w: with SceneFeature::PhysicalSky, the view-space world east and
-        // north axes, three signed 10-bit components each (Render::packAxis).
+        // z/w: with SceneFeature::PhysicalSky, where the world's east and
+        // north lie in the view (Render::packHeading).
         std::array<std::uint32_t, 4> mFeatures{};
         // Rational coefficients (x,y,z,w) recovering view distance from this
         // view's zero-to-one depth: |(y - d*w) / (d*z - x)| (see RenderAssets::depthCoefficients).
@@ -857,16 +860,28 @@ namespace Render
         inline constexpr std::uint32_t DebugAmbientOcclusion = 1u << 28;
     }
 
-    // Three components in [-1, 1] as signed 10-bit integers (bits 0-9, 10-19,
-    // 20-29), read by files/shaders/vulkan/physicalsky.glsl.
-    inline std::uint32_t packAxis(float x, float y, float z)
+    // Where a view's world east and north lie, in 64 bits beside its world up:
+    // up and east at full precision (ten bits a component made the clouds hop
+    // by a pixel or two as the camera turned). East is an angle around up, as
+    // its cosine and sine; twice their length in mirrored views, where north
+    // lies the other way. physicalsky.glsl unpacks it.
+    inline std::array<std::uint32_t, 2> packHeading(const std::array<float, 4>& up, const std::array<double, 3>& east,
+        const std::array<double, 3>& north)
     {
-        const auto component = [](float value) {
-            const float clamped = value < -1.f ? -1.f : value > 1.f ? 1.f : value;
-            const auto scaled = static_cast<std::int32_t>(clamped * 511.f + (clamped < 0 ? -0.5f : 0.5f));
-            return static_cast<std::uint32_t>(scaled) & 0x3ffu;
+        using Vector = std::array<double, 3>;
+        const auto cross = [](const Vector& a, const Vector& b) {
+            return Vector{ a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
         };
-        return component(x) | (component(y) << 10) | (component(z) << 20);
+        const auto dot = [](const Vector& a, const Vector& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+        const Vector u{ up[0], up[1], up[2] };
+        Vector right = cross(u, up[0] * up[0] < 0.8f ? Vector{ 1, 0, 0 } : Vector{ 0, 1, 0 });
+        const double length = std::sqrt(dot(right, right));
+        for (double& component : right)
+            component /= length;
+        const double c = dot(east, right), s = dot(east, cross(u, right));
+        const double scale = (dot(cross(u, east), north) < 0 ? 2.0 : 1.0) / std::max(std::sqrt(c * c + s * s), 1e-12);
+        return { std::bit_cast<std::uint32_t>(static_cast<float>(c * scale)),
+            std::bit_cast<std::uint32_t>(static_cast<float>(s * scale)) };
     }
 
     struct Pass
@@ -1182,7 +1197,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 50;
+    inline constexpr std::uint32_t BackendAbi = 51;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

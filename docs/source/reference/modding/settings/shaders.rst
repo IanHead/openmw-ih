@@ -149,7 +149,7 @@ Shaders Settings
    :title: vulkan mesh cache size
    :type: int
    :range: 16 to 65536
-   :default: 2048
+   :default: 4096
 
    Size limit of the ``vulkan mesh cache`` in MiB. The pack file of small
    meshes may use up to three quarters of it; once full, further small meshes are stored
@@ -474,6 +474,15 @@ Shaders Settings
    :default: 0.6
 
    Vulkan renderer with the physical sky only. Reflections of the sun in the lens.
+
+.. omw-setting::
+   :title: vulkan sun glare
+   :type: float32
+   :range: 0 to 2
+   :default: 1.0
+
+   Vulkan renderer with the physical sky only. Dazzle around the sun when looking
+   straight at it, after the original game's.
 
 .. omw-setting::
    :title: vulkan distant land shade

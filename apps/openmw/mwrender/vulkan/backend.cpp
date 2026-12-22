@@ -8122,7 +8122,8 @@ namespace MWRender::Vulkan
                 instance.mViewFromModel = draw.mViewFromModel;
                 instance.mNormalFromModel = draw.mNormalFromModel;
                 instance.mAmbient = linear ? toLinear(ambient) : ambient;
-                instance.mEmission = linear ? toLinear(emission) : emission;
+                // Water keeps its place and its two clocks there, not a colour.
+                instance.mEmission = draw.mWater ? draw.mEmission : linear ? toLinear(emission) : emission;
                 instance.mSpecular = specular;
                 instance.mSunPosition = draw.mSunPosition;
                 instance.mSunAmbient = linear ? toLinear(draw.mSunAmbient) : draw.mSunAmbient;

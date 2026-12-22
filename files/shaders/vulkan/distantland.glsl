@@ -107,10 +107,10 @@ float distantCragRelief(vec3 viewPos, vec3 dx, vec3 dy, inout vec3 normal, inout
         exposure += side[axis] * (small.z + large.z - 1.0);
     }
     slope -= n * dot(slope, n);
-    n = normalize(n - 1.15 * strength * slope);
+    n = normalize(n - 1.7 * strength * slope);
     normal = n * worldFromView;
     // Broken ground scatters: no mirror-like glints on far hillsides.
     roughness = mix(roughness, max(roughness, 0.5), min(strength, 1.0));
-    return clamp(1.0 + 0.9 * strength * exposure, 0.35, 1.35);
+    return clamp(1.0 + 1.2 * strength * exposure, 0.3, 1.4);
 }
 #endif

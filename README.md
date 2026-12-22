@@ -172,7 +172,7 @@ These work with either renderer, and each can be switched off in the settings.
   under `[Game]` if a mod relies on that.
 - **Some shaders overlap.** Don't add a sky or ambient occlusion post-processing shader on top of the built-in ones.
 - **Its own look.** The sky, rain and materials are not meant to match the original game's.
-- **Slower first start, more disk space.** The mesh cache can grow to 2 GB by default.
+- **Slower first start, more disk space.** The mesh cache can grow to 4 GB by default.
 - **Behind OpenMW.** Upstream changes arrive only when they are merged by hand.
 - **Things change.** Settings and defaults follow one person's taste. Keep backups of your saves.
 
@@ -189,7 +189,7 @@ renderer = opengl
 The sun's shadows are still off by default, as in OpenMW; turn them on under Video > Shadows in the settings window.
 
 The first start compiles shaders and prepares meshes, so it takes longer. Most options are in
-the in-game settings window under Video, with sky, weather, water and light on the Effects tab.
+the in-game settings window under Video, with sky, weather and light on the Effects tab.
 [`files/settings-default.cfg`](files/settings-default.cfg) describes them all.
 
 ## Building on Linux

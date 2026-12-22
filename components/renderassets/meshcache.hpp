@@ -127,6 +127,12 @@ namespace RenderAssets
         // Blocks until the startup directory scan has finished, after which
         // contains() answers from memory.
         void waitIndexed();
+        // Rewrites the pack file with only these entries if much of it is
+        // anything else (meshes of earlier builds and replaced mods: records
+        // are only ever appended). Blocks until it is done.
+        void compact(std::unordered_set<MeshCacheKey, MeshCacheKeyHash> live);
+        // Storing more would soon evict what was stored before.
+        bool full() const;
         MeshCacheStats stats() const;
         const std::filesystem::path& directory() const { return mDirectory; }
 
@@ -138,7 +144,8 @@ namespace RenderAssets
         {
             Write,
             Touch,
-            Remove
+            Remove,
+            Compact
         };
         struct Job
         {
@@ -163,6 +170,7 @@ namespace RenderAssets
         void write(Job& job);
         void scanPack();
         bool writePack(Job& job);
+        void compactPack();
         std::optional<std::vector<std::byte>> readPack(const PackEntry& entry);
         std::uint64_t packCapacity() const { return mCapacity / 4 * 3; }
         void evict();
@@ -179,6 +187,7 @@ namespace RenderAssets
         std::unordered_set<MeshCacheKey, MeshCacheKeyHash> mPendingWrites;
         std::unordered_map<MeshCacheKey, Entry, MeshCacheKeyHash> mIndex;
         std::unordered_map<MeshCacheKey, PackEntry, MeshCacheKeyHash> mPackIndex;
+        std::unordered_set<MeshCacheKey, MeshCacheKeyHash> mLive; // For JobType::Compact.
         std::uint64_t mPackBytes = 0; // Pack file size, including dead records.
         bool mPackFull = false;
         // Reads may come from any mesh worker; writes only from the cache thread.

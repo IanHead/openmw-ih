@@ -10,10 +10,11 @@
 // columns. The vertex stage finds the lamps whose glow can reach each tile
 // (mapData: one bit each), so a pixel only works through those.
 // data.tint: strength of glow, of flare, scale of the lamps' radius, lamp
-// shadows (0 or 1); data.emission: colour of the sun.
+// shadows (0 or 1); data.emission: colour of the sun; data.diffuse.x: strength
+// of the glare.
 // Interpolated to the fragment stage: viewPosition the view ray at depth 1, uv
 // place in the window, uv2 the sun's, skyMoon sun's colour and flare strength;
-// flat: alphaPolicy first lamp, glow, radius scale; opacity lamp shadows;
+// skyDiffuse.x the glare; flat: alphaPolicy first lamp, glow, radius scale; opacity lamp shadows;
 // materialKind reversed depth.
 #ifdef RAIN_VERTEX
 void glowVertex(InstanceData data)
@@ -51,7 +52,7 @@ void glowVertex(InstanceData data)
 
     float flare = 0.0;
     vec2 sunAt = vec2(-1.0);
-    if (data.tint.y > 0.0 && (fog.features.x & 128u) != 0u && pointShadows.skySun.w > 0.0 && pointShadows.skySun.z > 0.0)
+    if (data.tint.y + data.diffuse.x > 0.0 && (fog.features.x & 128u) != 0u && pointShadows.skySun.w > 0.0 && pointShadows.skySun.z > 0.0)
     {
         vec3 sun = clip[0].xyw * pointShadows.skySun.x + clip[1].xyw * pointShadows.skySun.y
             + clip[2].xyw * pointShadows.skySun.z;
@@ -63,7 +64,7 @@ void glowVertex(InstanceData data)
                 * smoothstep(0.0, 0.15, pointShadows.skySun.z);
         }
     }
-    bool drawn = flare > 0.0 || any(notEqual(lamps, uvec4(0u)));
+    bool drawn = flare > 0.0 || data.diffuse.x > 0.0 && sunAt.x > -1.0 || any(notEqual(lamps, uvec4(0u)));
     gl_Position = drawn ? vec4(at, 0.5, 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
     viewPosition = viewFromClip * vec3(at, 1.0);
     uv = at * 0.5 + 0.5;
@@ -71,7 +72,11 @@ void glowVertex(InstanceData data)
     maskUV = vec2(8.0, 0.0);
     color = vec4(1.0);
     skyMoon = vec4(data.emission.rgb, flare);
-    skyDiffuse = skyAtmosphere = vec4(0.0);
+    // Looking into the sun: from 30 degrees away, as in the original game.
+    vec3 sunView = normalize(mat3(data.viewFromModel) * pointShadows.skySun.xyz);
+    float facing = 1.0 - min(acos(clamp(-sunView.z, -1.0, 1.0)) / 0.5236, 1.0);
+    skyDiffuse = vec4(data.diffuse.x * facing * smoothstep(-0.02, 0.10, pointShadows.skySun.z), 0.0, 0.0, 0.0);
+    skyAtmosphere = vec4(0.0);
     alphaPolicy = vec3(float(base), data.tint.x, data.tint.z);
     opacity = data.tint.w;
     materialKind = (data.lighting.z & 8u) != 0u ? 1.0 : 0.0;
@@ -199,6 +204,21 @@ vec3 lensFlare(vec2 at, vec2 sun, float aspect)
     return sum + vec3(0.6, 0.75, 1.0) * ring * 0.05;
 }
 
+// Dazzle around the sun as it nears the middle of the view, after the
+// original's sun glare: a hot core with faint streaks, a wide halo and a veil
+// over everything. amount: 0 to 1 with the sun dead ahead.
+vec3 sunGlare(vec2 at, vec2 sun, float aspect, float amount)
+{
+    vec2 away = (at - sun) * vec2(aspect, 1.0);
+    float d = length(away);
+    float angle = atan(away.y, away.x);
+    float streaks = 0.5 + 0.5 * sin(angle * 7.0 + 0.6) * sin(angle * 11.0 + 1.9);
+    float core = exp(-d * 14.0) * 0.45 + exp(-d * 5.0) * 0.16 * mix(0.75, 1.25, streaks);
+    float halo = exp(-d * 1.7) * 0.17;
+    float veil = 0.05;
+    return amount * (vec3(1.0, 0.96, 0.88) * core + vec3(1.0, 0.86, 0.62) * halo + vec3(1.0, 0.80, 0.50) * veil);
+}
+
 vec4 glowFragment()
 {
     // Interleaved gradient noise: places along the rays, and dithering.
@@ -211,7 +231,7 @@ vec4 glowFragment()
     vec3 light = lampGlow(viewPosition / stretch, sky ? 1e6 : softSceneDistance(raw) * stretch, noise);
 
     vec2 perPixel = vec2(dFdx(uv.x), dFdy(uv.y));
-    if (skyMoon.w > 0.0)
+    if (skyMoon.w > 0.0 || skyDiffuse.x > 0.0)
     {
         // As much of the sun as shows between land, leaves and clouds.
         vec2 sun = gl_FragCoord.xy + (uv2 - uv) / perPixel;
@@ -227,7 +247,12 @@ vec4 glowFragment()
         open *= smoothstep(0.05, 0.6, texelFetch(skyRays, ivec2(1, 32), 0).r)
             * clamp(1.0 - 1.5 * pointShadows.skyClouds2.w, 0.0, 1.0);
         if (open > 0.0)
-            light += lensFlare(uv, uv2, abs(perPixel.y / perPixel.x)) * skyMoon.rgb * (skyMoon.w * open);
+        {
+            float aspect = abs(perPixel.y / perPixel.x);
+            light += lensFlare(uv, uv2, aspect) * skyMoon.rgb * (skyMoon.w * open);
+            // Eyes take longer to be dazzled than a lens: squared.
+            light += sunGlare(uv, uv2, aspect, skyDiffuse.x * skyDiffuse.x) * skyMoon.rgb * open;
+        }
     }
     // Half a step of an 8-bit image either way: no bands.
     vec3 dither = fract(noise + vec3(0.0, 0.3333, 0.6667)) - 0.5;
