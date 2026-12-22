@@ -1,0 +1,104 @@
+uniform_float rainLensAmount {
+    default = 0.0;
+    static = false;
+}
+
+fragment main {
+
+    omw_In vec2 omw_TexCoord;
+
+    vec3 random3(vec2 p)
+    {
+        vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+        q += dot(q, q.yxz + 33.33);
+        return fract((q.xxy + q.yzz) * q.zyx);
+    }
+
+    // A lens-shaped drop: refraction offset (xy) and coverage (z).
+    vec3 drop(vec2 offset, float radius)
+    {
+        float reach = length(offset) / radius;
+        float inside = 1.0 - smoothstep(0.82, 1.0, reach);
+        // Steeper towards the rim, as on a real bead.
+        return vec3(offset / radius * reach * inside, inside);
+    }
+
+    // Small drops that land, sit for a while and dry off.
+    vec3 beads(vec2 p, float time, float amount, float seed)
+    {
+        vec2 cell = floor(p);
+        vec3 still = random3(cell + seed);
+        float cycle = time * mix(0.10, 0.22, still.x) + still.y;
+        vec3 random = random3(cell + seed + 17.0 * floor(cycle));
+        float age = fract(cycle);
+        if (random.z > amount)
+            return vec3(0.0);
+        float radius = mix(0.10, 0.32, random.x * random.x) * (1.0 - smoothstep(0.55, 1.0, age));
+        vec2 offset = fract(p) - 0.5 - (random.yx - 0.5) * 0.42;
+        // Never quite round.
+        offset.x *= 1.0 + 0.25 * sin(offset.y * 21.0 + random.y * 40.0);
+        return radius > 0.01 ? drop(offset, radius) * smoothstep(0.0, 0.02, age) : vec3(0.0);
+    }
+
+    // Now and then one grows heavy and runs down, leaving a short trail.
+    vec3 runners(vec2 p, float time, float amount)
+    {
+        float column = floor(p.x);
+        vec3 still = random3(vec2(column, 5.0));
+        float cycle = time * mix(0.07, 0.13, still.x) + still.y;
+        vec3 random = random3(vec2(column, floor(cycle) + 90.0));
+        if (random.z > amount * 0.45)
+            return vec3(0.0);
+        float age = fract(cycle);
+        // Sticks and slips on its way down.
+        float travel = age * 1.5 + 0.045 * sin(age * 31.0 + random.x * 9.0);
+        float head = 1.1 - travel;
+        float bend = 0.10 * sin(p.y * 9.0 + random.y * 20.0) + (random.x - 0.5) * 0.4;
+        vec2 offset = vec2(fract(p.x) - 0.5 - bend, (p.y - head) * 7.0);
+        vec3 result = drop(vec2(offset.x, offset.y * (offset.y > 0.0 ? 0.7 : 1.0)), 0.13);
+        float above = p.y - head;
+        float trail = smoothstep(0.0, 0.03, above) * (1.0 - smoothstep(0.05, 0.38, above));
+        float wide = 0.055 * (1.0 - above);
+        float ribbon = (1.0 - smoothstep(0.6 * wide, wide, abs(offset.x))) * trail;
+        return result.z > 0.0 ? result : vec3(offset.x / 0.13 * ribbon * 0.6, 0.0, ribbon * 0.6);
+    }
+
+    void main()
+    {
+        vec2 aspect = vec2(omw.resolution.x / omw.resolution.y, 1.0);
+        vec2 p = omw_TexCoord * aspect;
+        float time = mod(omw.simulationTime, 3600.0);
+        float amount = clamp(rainLensAmount, 0.0, 1.0);
+        // Rain falls onto an upturned lens and past a lowered one.
+        float upturned = clamp((omw.invViewMatrix * vec4(0.0, 0.0, -1.0, 0.0)).z, -1.0, 1.0);
+        amount *= clamp(0.45 + 0.9 * upturned, 0.08, 1.0);
+
+        vec3 water = beads(p * 5.0, time, amount * 0.30, 1.0);
+        vec3 fine = beads(p * 12.0 + 3.7, time, amount * 0.22, 40.0);
+        water = water.z >= fine.z ? water : fine;
+        vec3 running = runners(p * vec2(6.0, 1.0), time, amount);
+        water = water.z >= running.z ? water : running;
+
+        vec4 scene = omw_GetLastShader(omw_TexCoord);
+        if (water.z <= 0.0)
+        {
+            omw_FragColor = scene;
+            return;
+        }
+        // A bead shows the scene behind it small and upside down.
+        vec2 bent = omw_TexCoord - water.xy * vec2(0.075, 0.13) / aspect;
+        vec3 seen = omw_GetLastShader(clamp(bent, vec2(0.002), vec2(0.998))).rgb;
+        // Lit from the sky above: a dark upper rim and a bright lower one.
+        float rim = dot(water.xy, vec2(0.25, -1.0));
+        seen = seen * (1.0 + 0.22 * rim) + 0.05 * max(rim, 0.0);
+        omw_FragColor = vec4(mix(scene.rgb, seen, water.z * 0.9), scene.a);
+    }
+}
+
+technique {
+    description = "Rain drops on the lens for the Vulkan renderer";
+    version = "1.0";
+    author = "OpenMW";
+    passes = main;
+    flags = hidden;
+}

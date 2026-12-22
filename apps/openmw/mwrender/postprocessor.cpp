@@ -220,6 +220,10 @@ namespace MWRender
 
         if (native)
         {
+            auto lens = loadTechnique("internal_rainlens");
+            lens->setInternal(true);
+            lens->setLocked(true);
+            mInternalTechniques.push_back(std::move(lens));
             mNormalsSupported = native->mFloatNormals;
             mGLSLVersion = 450;
             mUBO = true;
@@ -699,6 +703,7 @@ namespace MWRender
             node.mNormals = technique->getNormals();
             node.mLights = technique->getLights();
             node.mInternalDistortion = technique->getInternal() && technique->getName() == "internal_distortion";
+            node.mInternalRainLens = technique->getInternal() && technique->getName() == "internal_rainlens";
 
             if (technique->getHDR())
                 mHDR = true;

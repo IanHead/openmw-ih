@@ -59,7 +59,9 @@ namespace Settings
         SettingValue<bool> mClusteredLighting{ mIndex, "Shaders", "clustered lighting" };
         // Native Vulkan renderer: shade the main view's point lights from a GPU cluster grid.
         SettingValue<bool> mVulkanClusteredLighting{ mIndex, "Shaders", "vulkan clustered lighting" };
-        SettingValue<bool> mVulkanRainWetness{ mIndex, "Shaders", "vulkan rain wetness" };
+        SettingValue<bool> mVulkanWetSurfaces{ mIndex, "Shaders", "vulkan wet surfaces" };
+        SettingValue<bool> mVulkanRain{ mIndex, "Shaders", "vulkan rain" };
+        SettingValue<bool> mVulkanRainLensDrops{ mIndex, "Shaders", "vulkan rain lens drops" };
         SettingValue<bool> mVulkanPhysicalSky{ mIndex, "Shaders", "vulkan physical sky" };
         SettingValue<std::string> mVulkanAmbientOcclusion{ mIndex, "Shaders", "vulkan ambient occlusion",
             makeEnumSanitizerString({ "off", "native" }) };

@@ -194,10 +194,13 @@ uint pbrMapUVChannel(uint index)
 #include "pointshadows.glsl"
 
 // The PBR lighting model: the port of wareya's OpenMW-PBR (pbrwareya.glsl).
+#include "wetsurface.glsl"
+
 vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, mat2 tertiary, vec3 dx, vec3 dy)
 {
     InstanceData data = instances[pbrInstance];
     uint flags = data.lighting.z;
+    vec3 geometric = normal;
     // Unconverted 8-bit albedo is gamma encoded; sRGB images were decoded by the sampler.
     bool gammaAlbedo = (flags & 2048u) != 0u;
     vec3 albedo = gammaAlbedo ? decodeSrgb(base.rgb) : base.rgb;
@@ -285,7 +288,8 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, mat2 t
             shadowing *= wpbrSelfShadow(pbrNormal, pbrSurfaceUV, sunDirection);
     }
 
-    vec3 result = wpbrShade(s, data, shadowing);
+    WetLayer wet = wetSurface(s, geometric, data.sunAmbient.rgb, (flags & PbrFlagFoliage) != 0u);
+    vec3 result = wpbrShade(s, data, shadowing) * (1.0 - wet.held) + wet.reflected;
     // Emission is modulated by albedo, as in the original.
     result += albedo * sunSpecularColor * data.tint.rgb;
     if ((flags & 256u) != 0u)

@@ -255,6 +255,7 @@ namespace MWRender
         , mPrecipitationAlpha(0.f)
         , mTimescaleClouds(Fallback::Map::getBool("Weather_Timescale_Clouds"))
     {
+        RainState::current() = {};
         mSkyRootNode = new CameraRelativeTransform;
         mSkyRootNode->setName("Sky Root");
         mSceneManager->setUpNormalsRTForStateSet(mSkyRootNode->getOrCreateStateSet(), false);
@@ -282,6 +283,8 @@ namespace MWRender
 
         mPrecipitationOcclusion = Settings::shaders().mWeatherParticleOcclusion;
         mPrecipitationOccluder = std::make_unique<PrecipitationOccluder>(mSkyRootNode, parentNode, rootNode, camera);
+        if (Settings::video().mRenderer.get() == "vulkan")
+            mRainOcclusion = std::make_unique<RainOcclusion>(parentNode, rootNode, camera);
     }
 
     void SkyManager::create()
@@ -367,6 +370,10 @@ namespace MWRender
             return;
 
         mRainNode = new osg::Group;
+        // The Vulkan renderer draws its own rain; the node only marks that it rains.
+        mNativeRain = RainState::nativeRain();
+        if (mNativeRain)
+            return;
 
         mRainParticleSystem = new NifOsg::ParticleSystem;
         osg::Vec3 rainRange = osg::Vec3(mRainDiameter, mRainDiameter, (mRainMinHeight + mRainMaxHeight) / 2.f);
@@ -546,6 +553,29 @@ namespace MWRender
             mAtmosphereNightNode->setAttitude(osg::Quat(rollAngle, osg::Vec3f(0, 0, 1)));
         }
         mPrecipitationOccluder->update();
+
+        auto& rain = RainState::current();
+        // Vanilla thunderstorms have the heaviest rain (650 drops).
+        rain.mIntensity
+            = mRainNode ? std::clamp(mPrecipitationAlpha * std::sqrt(mRainMaxRaindrops / 650.f), 0.f, 1.f) : 0.f;
+        if (mRainNode)
+        {
+            // Faster than the vanilla particles (about 13 m/s) and slanted by
+            // the wind along the storm direction, more in storms.
+            osg::Vec3f wind(mStormDirection.x(), mStormDirection.y(), 0);
+            if (wind.normalize() <= 0)
+                wind = osg::Vec3f(0, -1, 0);
+            const float fall = std::clamp(mRainSpeed * 1.6f, 600.f, 1400.f);
+            rain.mVelocity = wind * (fall * std::clamp(mWindSpeed * 0.2f, 0.03f, 0.3f)) - osg::Vec3f(0, 0, fall);
+        }
+        // Surfaces dry for a while after the rain and stay sheltered meanwhile.
+        mRainCoverTime = mRainNode ? 600.f : std::max(0.f, mRainCoverTime - duration);
+    }
+
+    void SkyManager::updateRainCover()
+    {
+        if (mRainOcclusion)
+            mRainOcclusion->update(mEnabled && mRainCoverTime > 0 && RainState::nativeCover());
     }
 
     void SkyManager::setEnabled(bool enabled)
@@ -618,8 +648,10 @@ namespace MWRender
         mBaseWindSpeed = weather.mBaseWindSpeed;
         mRipplesEnabled = weather.getRipplesEnabled();
 
-        if (mRainEffect != weather.getRainEffect())
+        if (mRainEffect != weather.getRainEffect() || (mRainNode && mNativeRain != RainState::nativeRain()))
         {
+            if (mRainNode && mNativeRain != RainState::nativeRain())
+                destroyRain();
             mRainEffect = weather.getRainEffect();
             if (!mRainEffect.empty())
             {

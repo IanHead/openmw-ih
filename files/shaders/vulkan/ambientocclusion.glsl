@@ -10,16 +10,6 @@
 
 layout(set = 2, binding = 17) uniform sampler2D ambientOcclusion;
 
-// [Shaders] vulkan rain wetness: how wet this surface is. Rain collects on
-// what faces the sky; walls and undersides take less.
-float surfaceWetness(vec3 normal)
-{
-    // (The per-view feature bit first: a push constant, no buffer read.)
-    if ((lightingExtras & 2u) == 0u || (fog.features.x & 64u) == 0u)
-        return 0.0;
-    return pointShadows.aoParameters.y * mix(0.3, 1.0, clamp(dot(normal, fog.viewUp.xyz) * 0.5 + 0.5, 0.0, 1.0));
-}
-
 // Set once per fragment by main(); read by the lighting models.
 float sceneAmbientOcclusion = 1.0;
 

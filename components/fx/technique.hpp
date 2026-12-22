@@ -44,6 +44,7 @@ namespace Fx
             , mNormals(other.mNormals)
             , mLights(other.mLights)
             , mInternalDistortion(other.mInternalDistortion)
+            , mInternalRainLens(other.mInternalRainLens)
             , mRootStateSet(other.mRootStateSet)
         {
             mPasses.reserve(other.mPasses.size());
@@ -107,6 +108,8 @@ namespace Fx
         bool mNormals = false;
         bool mLights = false;
         bool mInternalDistortion = false;
+        // Drops on the lens (Vulkan renderer): skipped while there are none.
+        bool mInternalRainLens = false;
 
         std::vector<SubPass> mPasses;
 

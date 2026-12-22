@@ -200,9 +200,25 @@ void skyCloudFrame(InstanceData data)
     uv2 = vec2(data.uvRow0.z, data.uvRow1.z);
 }
 
+#if !defined(NATIVE_PBR) && !defined(INSTANCED)
+#define RAIN_VERTEX
+#include "rain.glsl"
+#endif
+
 void main()
 {
     InstanceData data = instances[DRAW_INDEX];
+#if !defined(NATIVE_PBR) && !defined(INSTANCED)
+    if (materialShader == RainMaterial)
+    {
+#ifdef BINDLESS
+        textureSlots = uvec2(0u);
+        legacySlots = uvec4(0u);
+#endif
+        rainVertex(data);
+        return;
+    }
+#endif
 #ifdef BINDLESS
     textureSlots = data.textureSlots.xy;
     legacySlots = data.legacySlots;
@@ -240,6 +256,13 @@ void main()
 #else
     vec3 modelPosition = inPosition;
     vec3 modelNormal = inNormal;
+#endif
+#ifndef INSTANCED
+    // The atmosphere dome's lowest row (vertex alpha 0) lies at the horizon,
+    // while the drawn world ends a little below it; under the physical sky the
+    // clear colour must not show between them.
+    if (surfaceShader == 2u && (fog.features.x & 128u) != 0u && int(data.parameters.w) == 4 && inColor.a < 0.5)
+        modelPosition.z -= 0.25 * length(modelPosition.xy);
 #endif
     gl_Position = data.clipFromModel * vec4(modelPosition, 1.0);
 #ifdef INSTANCED

@@ -181,6 +181,7 @@ set(BUILTIN_DATA_FILES
     shaders/debug.omwfx
     shaders/glowrays.omwfx
     shaders/internal_distortion.omwfx
+    shaders/internal_rainlens.omwfx
 
     mygui/core.skin
     mygui/core.xml

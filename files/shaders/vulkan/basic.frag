@@ -16,7 +16,7 @@ const uint surfaceShader = materialShader == 7u ? 0u : materialShader == 8u ? 5u
 #endif
 layout(constant_id = 1) const bool writeNormals = true;
 // Lighting extras compiled into this pipeline (BackendOptions): 1 native
-// ambient occlusion, 2 rain wetness. Zero removes their code entirely.
+// ambient occlusion, 2 wet surfaces. Zero removes their code entirely.
 layout(constant_id = 3) const uint lightingExtras = 0u;
 
 #ifdef BINDLESS
@@ -435,8 +435,23 @@ float softParticleFade(vec3 viewPos, vec3 viewNormal)
     return fade;
 }
 
+#ifndef NATIVE_PBR
+#include "rain.glsl"
+#endif
+
 void main()
 {
+#ifndef NATIVE_PBR
+    if (materialShader == RainMaterial)
+    {
+        outColor = rainFragment();
+        if (outColor.a <= 0.0)
+            discard;
+        if (writeNormals)
+            outNormals = vec4(0.0);
+        return;
+    }
+#endif
     // (Derivative taken before any discard.)
     float occlusionSlope
         = (lightingExtras & 1u) != 0u && (fog.features.x & 32u) != 0u ? fwidth(viewPosition.z) : 0.0;

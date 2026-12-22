@@ -11,6 +11,7 @@
 #include <components/vfs/pathutil.hpp>
 
 #include "precipitationocclusion.hpp"
+#include "rainocclusion.hpp"
 #include "skyutil.hpp"
 
 namespace osg
@@ -101,6 +102,10 @@ namespace MWRender
 
         void setSunglare(bool enabled);
 
+        /// Every frame once the camera has moved, before the cull traversal: keep the Vulkan renderer's map of what
+        /// the rain reaches current.
+        void updateRainCover();
+
         SceneUtil::RTTNode* getSkyRTT() { return mSkyRTT.get(); }
 
         osg::Vec4f getSkyColor() const { return mSkyColour; }
@@ -151,6 +156,11 @@ namespace MWRender
         osg::ref_ptr<RainShooter> mRainShooter;
 
         std::unique_ptr<PrecipitationOccluder> mPrecipitationOccluder;
+        // Vulkan only (null otherwise).
+        std::unique_ptr<RainOcclusion> mRainOcclusion;
+        // Seconds the native renderer still wants to know what rain reaches.
+        float mRainCoverTime = 0;
+        bool mNativeRain = false;
 
         float mCloudAnimationTimer;
 

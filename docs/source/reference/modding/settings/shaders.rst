@@ -342,17 +342,37 @@ Shaders Settings
    enabling it, or surfaces are darkened twice.
 
 .. omw-setting::
-   :title: vulkan rain wetness
+   :title: vulkan wet surfaces
    :type: boolean
    :range: true, false
-   :default: false
+   :default: true
 
-   Vulkan renderer with ``native pbr``. In rain and thunderstorms outdoor
-   surfaces darken and turn glossy, most where they face the sky, following
-   the weather transition. This is surface wetness only, computed in the
-   material shaders at no measurable cost. It does not draw rain streaks,
-   puddles, ripples or reflections, which post-processing shaders such as
-   wetworld add.
+   Vulkan renderer with ``native pbr``. Rain soaks outdoor surfaces: they
+   darken and turn glossy, puddles gather on level ground and ripple under the
+   drops, and everything dries again once the rain has passed. Surfaces that a
+   roof or an overhang shelters stay dry. Enabling it takes a restart.
+   Remove wetness post-processing shaders (wetworld and similar) from the
+   chain, or surfaces are wetted twice.
+
+.. omw-setting::
+   :title: vulkan rain
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan renderer. Draws the rain in the renderer instead of the vanilla
+   particles: streaks lit by the sky and nearby lights, splashes where they
+   land, and sheets of rain in the distance. No rain falls under roofs. Snow,
+   ash and blight storms keep their own particles.
+
+.. omw-setting::
+   :title: vulkan rain lens drops
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   With ``vulkan rain``: drops gather and run on the camera lens while the
+   viewer stands in the rain.
 
 .. omw-setting::
    :title: vulkan physical sky

@@ -1,7 +1,7 @@
 #ifndef FRAME_STATE_GLSL
 #define FRAME_STATE_GLSL
 // Frame-wide state of the data set (binding 12): point-light shadows, ambient
-// occlusion and wetness. Matches PointShadowData in the Vulkan backend.
+// occlusion, physical sky and rain. Matches PointShadowData in the Vulkan backend.
 layout(std140, set = 2, binding = 12) uniform PointShadowState
 {
     vec4 lights[16]; // main-view view-space position, radius (= far plane)
@@ -11,7 +11,6 @@ layout(std140, set = 2, binding = 12) uniform PointShadowState
     vec4 strength[4]; // per-light fade (0 = no shadow), four lights per vec4
     // x: ambient occlusion strength (ambientocclusion.glsl), zero when the
     // frame has none; z: its sampling radius in world units.
-    // y: rain wetness of outdoor surfaces, 0 dry to 1 soaked.
     vec4 aoParameters;
     // Physical sky (Render::PhysicalSkyFrame, physicalsky.glsl); zero skySun.w
     // when the frame has none. skySun: world sun direction, exposure.
@@ -32,6 +31,28 @@ layout(std140, set = 2, binding = 12) uniform PointShadowState
     // overcast dimming of the sky and haze (vaiofog.glsl skyOvercast).
     vec4 skyClouds;
     vec4 skyClouds2;
+    // Rain (Render::RainFrame, raincover.glsl). rainWorldFromView: rows of the
+    // window view's rotation to world axes; w: the eye in the world.
+    // rainCoverMap: the eye's place on the map, its scale, whether it is valid.
+    // rainCoverHeight: relative height of depth zero, height spanned, relative
+    // water height, camera sheltered. rainState: surface wetness, puddle
+    // level, rain intensity, seconds. rainFall: velocity, pattern period.
+    // rainPattern: the falling pattern's offset. rainLight: light on drops
+    // without a physical sky.
+    // rainHistory: the last frame's snapshot (Clip: from positions relative to
+    // its eye; Window: clip to texture coordinates; Depth: its projection's
+    // depth coefficients; Eye: the eye's movement since, w whether it exists).
+    vec4 rainWorldFromView[3];
+    vec4 rainCoverMap;
+    vec4 rainCoverHeight;
+    vec4 rainState;
+    vec4 rainFall;
+    vec4 rainPattern;
+    vec4 rainLight;
+    mat4 rainHistoryClip;
+    vec4 rainHistoryWindow;
+    vec4 rainHistoryDepth;
+    vec4 rainHistoryEye;
 }
 pointShadows;
 #endif

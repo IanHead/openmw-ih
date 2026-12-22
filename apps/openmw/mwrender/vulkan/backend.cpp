@@ -539,7 +539,7 @@ namespace MWRender::Vulkan
 
         // 15-16: clustered lighting grid and index list (clusteredlighting.hpp).
         // 18-21: physical sky view table, star map, Masser and Secunda.
-        constexpr unsigned DataBindingCount = 25;
+        constexpr unsigned DataBindingCount = 28;
         constexpr bool isDataStorageBinding(unsigned binding)
         {
             return binding < 2 || binding == 15 || binding == 16;
@@ -586,6 +586,8 @@ namespace MWRender::Vulkan
             // fragment stage, which would only sample a texture to discard
             // nothing. Depth is all a shadow map keeps.
             ShadowSolid,
+            // Falling rain (Render::Draw::mRain); rain.glsl tests this value.
+            Rain,
             Count
         };
         constexpr bool isInstanced(MaterialShader shader)
@@ -622,6 +624,7 @@ namespace MWRender::Vulkan
         // basic.vert tests this value.
         static_assert(static_cast<unsigned>(MaterialShader::DepthOnly) == 14);
         static_assert(static_cast<unsigned>(MaterialShader::DepthShell) == 19);
+        static_assert(static_cast<unsigned>(MaterialShader::Rain) == 21);
         constexpr bool isSolidSurface(MaterialShader shader)
         {
             return shader == MaterialShader::SolidSurface || shader == MaterialShader::SolidSurfaceShadowed
@@ -788,6 +791,8 @@ namespace MWRender::Vulkan
             bool mWaterColor = false;
             std::shared_ptr<Image> mWaterDepth{};
             bool mTerrainSnapshot = false;
+            // Samples the frame's rain cover map.
+            bool mRain = false;
             // Soft particles in this pass sample its opaque depth snapshot.
             bool mSoftParticles = false;
             std::shared_ptr<Image> mSoftDepth{};
@@ -1196,6 +1201,20 @@ namespace MWRender::Vulkan
                 // This frame's sky; null when no pass carries one (or setup failed).
                 std::shared_ptr<const Render::PhysicalSkyFrame> mFrame;
             } mSky;
+            // This frame's rain; null without any.
+            std::shared_ptr<const Render::RainFrame> mRainFrame;
+            // The world as the last frame drew it (a water snapshot), which wet
+            // surfaces trace for reflections. The images are written after all
+            // that read them in a frame, so one is enough.
+            struct RainHistory
+            {
+                std::shared_ptr<Image> mSnapshot;
+                std::shared_ptr<const Render::RainFrame> mFrame;
+                std::uint64_t mSubmission = 0;
+                // Clip xy to texture coordinates: scale, offset.
+                std::array<float, 4> mWindow{};
+            } mRainHistory;
+            bool mRainHistoryUsed = false;
             bool ensurePhysicalSky();
             void destroyPhysicalSky() noexcept;
             void recordPhysicalSky(Frame& frame);
@@ -2088,7 +2107,9 @@ namespace MWRender::Vulkan
             auto layout = vkInfo<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
             // 0-1 instance/light buffers, 2 cascade UBO, 3-10 cascade maps,
             // 11 point-shadow atlas, 12 point-shadow UBO, 13-14 terrain snapshot,
-            // 15-16 light clusters, 17 ambient occlusion, 18-24 physical sky.
+            // 15-16 light clusters, 17 ambient occlusion, 18-24 physical sky,
+            // 25 rain cover map (the rain's vertex stage reads 12 and 25 too),
+            // 26-27 the previous frame's depth and colour for wet ground.
             std::array<VkDescriptorSetLayoutBinding, DataBindingCount> dataBindings{};
             for (unsigned i = 0; i < dataBindings.size(); ++i)
             {
@@ -2099,7 +2120,7 @@ namespace MWRender::Vulkan
                 dataBindings[i].descriptorCount = 1;
                 dataBindings[i].stageFlags = isDataStorageBinding(i) && !mOptions.mPbr
                     ? VK_SHADER_STAGE_VERTEX_BIT
-                    : i <= 2 || isDataStorageBinding(i) ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+                    : i <= 2 || i == 12 || i == 25 || isDataStorageBinding(i) ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
                                                         : VK_SHADER_STAGE_FRAGMENT_BIT;
             }
             descriptor.bindingCount = dataBindings.size();
@@ -2107,7 +2128,7 @@ namespace MWRender::Vulkan
             check(vkCreateDescriptorSetLayout(mDevice, &descriptor, nullptr, &mDataLayout), "Create frame data layout");
             const std::array dataSizes{ VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * FramesInFlight },
                 VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 * FramesInFlight },
-                VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 19 * FramesInFlight } };
+                VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 24 * FramesInFlight } };
             auto pool = vkInfo<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
             pool.maxSets = FramesInFlight;
             pool.poolSizeCount = dataSizes.size();
@@ -3457,7 +3478,7 @@ namespace MWRender::Vulkan
                 // std140 vec4 strength[MaxLights / 4]: tightly packed floats.
                 std::array<float, Render::PointShadowSet::MaxLights> mStrength{};
                 // x: ambient occlusion strength (zero: none this frame),
-                // y: surface wetness, z: occlusion sampling radius (world units).
+                // y: unused, z: occlusion sampling radius (world units).
                 std::array<float, 4> mAoParameters{};
                 // Physical sky (framestate.glsl): zero mSkySun[3] without one.
                 std::array<float, 4> mSkySun{};
@@ -3467,11 +3488,23 @@ namespace MWRender::Vulkan
                 std::array<float, 4> mSkyExtra{};
                 std::array<float, 4> mSkyClouds{};
                 std::array<float, 4> mSkyClouds2{};
+                // Rain (Render::RainFrame): zero mRainState without any.
+                std::array<std::array<float, 4>, 3> mRainWorldFromView{};
+                std::array<float, 4> mRainCoverMap{};
+                std::array<float, 4> mRainCoverHeight{};
+                std::array<float, 4> mRainState{};
+                std::array<float, 4> mRainFall{};
+                std::array<float, 4> mRainPattern{};
+                std::array<float, 4> mRainLight{};
+                std::array<float, 16> mRainHistoryClip{};
+                std::array<float, 4> mRainHistoryWindow{};
+                std::array<float, 4> mRainHistoryDepth{};
+                std::array<float, 4> mRainHistoryEye{};
             } data;
             static_assert(Render::PointShadowSet::MaxLights % 4 == 0);
             static_assert(sizeof(PointShadowData)
                 == 16 * Render::PointShadowSet::MaxLights + 64 + 16 + 16 + 4 * Render::PointShadowSet::MaxLights + 16
-                    + 7 * 16);
+                    + 7 * 16 + 9 * 16 + 64 + 3 * 16);
             mSky.mFrame.reset();
             for (const auto& pass : passes)
                 if (pass.mPhysicalSky)
@@ -3503,11 +3536,33 @@ namespace MWRender::Vulkan
                         data.mAoParameters = { pass.mAmbientOcclusion->mIntensity, 0, pass.mAmbientOcclusion->mRadius, 0 };
                     break;
                 }
-            // y: surface wetness (Render::Pass::mWetness).
+            mRainFrame.reset();
+            mRainHistoryUsed = false;
             for (const auto& pass : passes)
-                if (!pass.mEffect && pass.mWetness > 0)
+                if (pass.mRain)
                 {
-                    data.mAoParameters[1] = std::clamp(pass.mWetness, 0.f, 1.f);
+                    mRainFrame = pass.mRain;
+                    data.mRainWorldFromView = mRainFrame->mWorldFromView;
+                    data.mRainCoverMap = mRainFrame->mCoverMap;
+                    if (!mRainFrame->mCover)
+                        data.mRainCoverMap[3] = 0;
+                    data.mRainCoverHeight = mRainFrame->mCoverHeight;
+                    data.mRainState = mRainFrame->mState;
+                    data.mRainFall = mRainFrame->mFall;
+                    data.mRainPattern = mRainFrame->mPattern;
+                    data.mRainLight = mRainFrame->mLight;
+                    if (mRainHistory.mSnapshot && mRainHistory.mSubmission + 1 == mSubmission)
+                    {
+                        mRainHistoryUsed = true;
+                        const auto& last = *mRainHistory.mFrame;
+                        std::copy(last.mClipFromRelative.begin(), last.mClipFromRelative.end(),
+                            data.mRainHistoryClip.begin());
+                        data.mRainHistoryWindow = mRainHistory.mWindow;
+                        data.mRainHistoryDepth = last.mDepthProjection;
+                        for (std::size_t i = 0; i < 3; ++i)
+                            data.mRainHistoryEye[i] = mRainFrame->mWorldFromView[i][3] - last.mWorldFromView[i][3];
+                        data.mRainHistoryEye[3] = 1;
+                    }
                     break;
                 }
             frame.mPointShadowAtlas.reset();
@@ -5139,6 +5194,13 @@ namespace MWRender::Vulkan
                     write.pImageInfo = bindImage(i, mAo.mSampled ? mAo.mResult : nullptr);
                 else if (i == 18)
                     write.pImageInfo = bindImage(i, mSky.mFrame ? mSky.mViewLut : nullptr);
+                else if (i == 25)
+                    write.pImageInfo = bindImage(
+                        i, mRainFrame && mRainFrame->mCover ? mTextures.get(mRainFrame->mCover) : nullptr);
+                else if (i == 26)
+                    write.pImageInfo = bindImage(i, mRainHistoryUsed ? mRainHistory.mSnapshot : nullptr);
+                else if (i == 27)
+                    write.pImageInfo = bindImage(i, mRainHistoryUsed ? mRainHistory.mSnapshot->mWaterColor : nullptr);
                 else if (i >= 19)
                 {
                     Render::TextureHandle texture;
@@ -5707,6 +5769,7 @@ namespace MWRender::Vulkan
                 warm(MaterialShader::SolidSurface, blend);
             }
             warm(MaterialShader::Water, Render::BlendMode::Alpha);
+            warm(MaterialShader::Rain, Render::BlendMode::Alpha);
             if (mDepthPrepassEnabled && mGroupDraws && mOptions.mSortOpaqueDraws)
             {
                 warm(MaterialShader::DepthOnly, Render::BlendMode::Opaque);
@@ -5805,10 +5868,10 @@ namespace MWRender::Vulkan
             const bool instanced = isInstanced(variant);
             const auto material = static_cast<std::uint32_t>(baseMaterial(variant));
             const auto targetGroup = pipelineIndex / PipelinesPerTarget;
-            // 3: lighting extras compiled in (1 ambient occlusion, 2 wetness).
+            // 3: lighting extras compiled in (1 ambient occlusion, 2 wet surfaces).
             const std::array<std::uint32_t, 4> constants{ material,
                 targetGroup && hasNormals(static_cast<Render::TargetFormat>(targetGroup - 1)) ? VK_TRUE : VK_FALSE,
-                mFeatures.depthClamp, (mOptions.mAmbientOcclusion ? 1u : 0u) | (mOptions.mRainWetness ? 2u : 0u) };
+                mFeatures.depthClamp, (mOptions.mAmbientOcclusion ? 1u : 0u) | (mOptions.mWetSurfaces ? 2u : 0u) };
             const std::array<VkSpecializationMapEntry, 4> entries{ {
                 { 0, 0, sizeof(std::uint32_t) },
                 { 1, sizeof(std::uint32_t), sizeof(std::uint32_t) },
@@ -6053,6 +6116,7 @@ namespace MWRender::Vulkan
                     for (const auto blend : allBlends)
                         add(target, shader, blend);
                 add(target, MaterialShader::Water, BlendMode::Alpha);
+                add(target, MaterialShader::Rain, BlendMode::Alpha);
                 // The scene's depth pre-pass, in whichever of these targets hosts it.
                 if (mDynamicRaster && mDepthPrepassEnabled && mGroupDraws && mOptions.mSortOpaqueDraws)
                 {
@@ -6865,6 +6929,7 @@ namespace MWRender::Vulkan
                     throw std::invalid_argument("Mip generation requires a color-only render target");
                 mPreparedPasses.back().mOverwrite = pass.mOverwrite;
                 mPreparedPasses.back().mReversedDepth = pass.mReversedDepth;
+                mPreparedPasses.back().mRain = pass.mRain != nullptr;
                 mPreparedPasses.back().mTerrainSnapshot = pass.mTerrainSnapshot && !pass.mEffect;
                 // The pre-pass draws through the dynamic raster state of one
                 // pipeline, and follows the opaque sort's runs.
@@ -7047,7 +7112,11 @@ namespace MWRender::Vulkan
                 samples.clear();
                 if (pass.mTarget)
                     frame.mResources.push_back(pass.mTarget);
-                if (pass.mWater)
+                // Wet ground reflects the last frame's snapshot.
+                const bool wetHistory = pass.mRain && mOptions.mWetSurfaces && (!pass.mTarget || pass.mTarget->mDepth)
+                    && (passes[i].mEnvironment.mFeatures[0] & Render::SceneFeature::Wetness);
+                pass.mWaterColor |= wetHistory;
+                if (pass.mWater || wetHistory)
                 {
                     if (pass.mTarget && !pass.mTarget->mDepth)
                         throw std::invalid_argument("Water requires a depth attachment");
@@ -7149,6 +7218,7 @@ namespace MWRender::Vulkan
                     : draw.mDistortion ? MaterialShader::Distortion
                     : draw.mSky                     ? MaterialShader::Sky
                     : draw.mWater                   ? MaterialShader::Water
+                    : draw.mRain                    ? MaterialShader::Rain
                     : !offscreen && !draw.mLighting && !draw.mDepthTest && !draw.mDepthWrite && !draw.mClip
                         && !draw.mMaskTexture && draw.mAlphaCompare == Render::AlphaCompare::Always
                         && (draw.mFogEnd <= draw.mFogStart || draw.mFogEnd <= 0)
@@ -7226,6 +7296,7 @@ namespace MWRender::Vulkan
                     mPrepared.back().mTimingCategory = material == MaterialShader::Water ? TimingCategory::Water
                         : material == MaterialShader::Sky                               ? TimingCategory::Sky
                         : material == MaterialShader::Distortion                        ? TimingCategory::Distortion
+                        : material == MaterialShader::Rain                              ? TimingCategory::Particles
                         : draw.mInstances                                               ? TimingCategory::Groundcover
                         : draw.mCategory == Render::DrawCategory::Particles             ? TimingCategory::Particles
                         : draw.mBlend != Render::BlendMode::Opaque && !draw.mTerrainLayer ? TimingCategory::Transparent
@@ -7309,7 +7380,7 @@ namespace MWRender::Vulkan
                     const bool surfaceMaterial = material == MaterialShader::Surface
                         || material == MaterialShader::SolidSurface || material == MaterialShader::SurfaceShadowed
                         || material == MaterialShader::SolidSurfaceShadowed
-                        || (isPbr(material) && material != MaterialShader::PbrBake);
+                        || (isPbr(material) && material != MaterialShader::PbrBake) || material == MaterialShader::Rain;
                     mPrepared.back().mSoftParticles = draw.mSoftParticles && surfaceMaterial
                         && !draw.mEffectDepthReplay && (!destination || destination->mDepth);
                     if (mPrepared.back().mSoftParticles)
@@ -7702,6 +7773,10 @@ namespace MWRender::Vulkan
                     recordCapture(frame.mCommands, imageIndex);
                 for (const auto& sample : view.mSamples)
                     sampleImage(frame, *sample.mImage, sample.mStages);
+                // The rain cover map: surfaces and the rain's vertex stage.
+                if (view.mRain && mRainFrame && mRainFrame->mCover)
+                    sampleImage(frame, *mTextures.get(mRainFrame->mCover),
+                        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
                 for (std::size_t drawIndex = view.mFirst; drawIndex < view.mFirst + view.mCount; ++drawIndex)
                 {
                     sampleImage(frame, *mPrepared[drawIndex].mTexture, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
@@ -7805,7 +7880,7 @@ namespace MWRender::Vulkan
                 auto pass = vkInfo<VkRenderPassBeginInfo>(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO);
                 const auto targetSlot = view.mTarget ? static_cast<std::size_t>(view.mTarget->mTargetFormat) : 0;
                 // Water and terrain snapshots copy depth mid-pass; keep it stored.
-                const bool storeDepth = view.mWater || view.mTerrainSnapshot || view.mUpscaleDepth
+                const bool storeDepth = view.mWater || view.mRain || view.mTerrainSnapshot || view.mUpscaleDepth
                     || view.mOcclusionTag != 0 || view.mAmbientOcclusion || view.mSoftParticles;
                 const bool discardDepth = view.mDiscardDepthAfter && view.mTarget && view.mTarget->mDepth
                     && !storeDepth && !view.mPreserveWorldDepth;
@@ -8193,6 +8268,46 @@ namespace MWRender::Vulkan
                         boundSoftDepth = VK_NULL_HANDLE;
                         boundSoftDepthPbr = false;
                     }
+                    // For water, and for the wet ground of the next frame
+                    // (mRainHistory): the world, before rain and hands.
+                    const bool snapshotForRain = view.mRain && view.mWaterDepth
+                        && (draw.mClearDepthBefore || (!view.mWater && draw.mSoftParticles));
+                    if ((draw.mWater || snapshotForRain) && !savedWaterDepth)
+                    {
+                        markCategory(static_cast<int>(TimingCategory::WaterSnapshot));
+                        vkCmdEndRenderPass(frame.mCommands);
+                        const auto& source = view.mTarget ? view.mTarget->mDepth : mDepthImages[mFrameIndex];
+                        auto& initialized
+                            = view.mTarget ? view.mTarget->mWaterDepthInitialized : frame.mWaterDepthInitialized;
+                        copyDepth(frame.mCommands, *source, *view.mWaterDepth, initialized, &scissor);
+                        if (view.mWaterColor && view.mWaterDepth->mWaterColor)
+                        {
+                            // Scene colour before water, traced by screen-space reflections.
+                            if (view.mTarget)
+                                copyColor(frame.mCommands, view.mTarget->mImage,
+                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, *view.mWaterDepth->mWaterColor,
+                                    view.mWaterDepth->mWaterColorInitialized, &scissor);
+                            else
+                                copyColor(frame.mCommands, mSwapchainImages[imageIndex],
+                                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                    *view.mWaterDepth->mWaterColor, view.mWaterDepth->mWaterColorInitialized,
+                                    &scissor);
+                        }
+                        // LOAD both color and depth. Clearing depth here would
+                        // let later transparent draws show through the terrain.
+                        resume(view.mTarget ? mTargetPasses[targetSlot].mResume : mMainResumePass);
+                        savedWaterDepth = true;
+                        if (view.mRain && mRainFrame && view.mWaterColor && view.mWaterDepth->mWaterColor
+                            && mRainFrame->mDepthProjection[1] != 0)
+                        {
+                            const auto& image = *view.mWaterDepth;
+                            mRainHistory = { view.mWaterDepth, mRainFrame, mSubmission,
+                                { .5f * viewport.width / image.mWidth, .5f * viewport.height / image.mHeight,
+                                    (viewport.x + .5f * viewport.width) / image.mWidth,
+                                    (viewport.y + .5f * viewport.height) / image.mHeight } };
+                        }
+                    }
                     if (draw.mClearDepthBefore && view.mPreserveWorldDepth && view.mTarget && view.mTarget->mWorldDepth
                         && !savedWorldDepth)
                     {
@@ -8235,33 +8350,6 @@ namespace MWRender::Vulkan
                         boundPipeline = VK_NULL_HANDLE;
                         boundRaster = std::numeric_limits<std::size_t>::max();
                         boundDepthBias.reset();
-                    }
-                    if (draw.mWater && !savedWaterDepth)
-                    {
-                        markCategory(static_cast<int>(TimingCategory::WaterSnapshot));
-                        vkCmdEndRenderPass(frame.mCommands);
-                        const auto& source = view.mTarget ? view.mTarget->mDepth : mDepthImages[mFrameIndex];
-                        auto& initialized
-                            = view.mTarget ? view.mTarget->mWaterDepthInitialized : frame.mWaterDepthInitialized;
-                        copyDepth(frame.mCommands, *source, *view.mWaterDepth, initialized, &scissor);
-                        if (view.mWaterColor && view.mWaterDepth->mWaterColor)
-                        {
-                            // Scene colour before water, traced by screen-space reflections.
-                            if (view.mTarget)
-                                copyColor(frame.mCommands, view.mTarget->mImage,
-                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, *view.mWaterDepth->mWaterColor,
-                                    view.mWaterDepth->mWaterColorInitialized, &scissor);
-                            else
-                                copyColor(frame.mCommands, mSwapchainImages[imageIndex],
-                                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                                    *view.mWaterDepth->mWaterColor, view.mWaterDepth->mWaterColorInitialized,
-                                    &scissor);
-                        }
-                        // LOAD both color and depth. Clearing depth here would
-                        // let later transparent draws show through the terrain.
-                        resume(view.mTarget ? mTargetPasses[targetSlot].mResume : mMainResumePass);
-                        savedWaterDepth = true;
                     }
                     if (position >= shellAt && position < shellFrom)
                     {

@@ -1,5 +1,6 @@
 #include "effects.hpp"
 #include "../pingpongcanvas.hpp"
+#include "../rainocclusion.hpp"
 
 #include <components/debug/debuglog.hpp>
 #include <components/fx/scratchrouting.hpp>
@@ -772,6 +773,13 @@ void main() {
                     if (node.mInternalDistortion)
                         node.mRootStateSet->getOrCreateUniform("enhancedDistortionCoverage", osg::Uniform::FLOAT_VEC4)
                             ->set(osg::Vec4f(0, 0, 1, 1));
+                    if (node.mInternalRainLens)
+                    {
+                        const float lens = RainState::current().mLens;
+                        if (lens <= 0)
+                            continue;
+                        node.mRootStateSet->getOrCreateUniform("rainLensAmount", osg::Uniform::FLOAT)->set(lens);
+                    }
                     if (preparedCount == mPrepared.size())
                         mPrepared.emplace_back();
                     auto& result = mPrepared[preparedCount];

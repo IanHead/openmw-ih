@@ -1,10 +1,14 @@
 #include "framedriver.hpp"
 #include "../pingpongcanvas.hpp"
+#include "../rainocclusion.hpp"
 #include "../postprocessor.hpp"
 #include "../renderbin.hpp"
 #include "../vismask.hpp"
 #include "../../mwbase/environment.hpp"
 #include "../../mwbase/world.hpp"
+#include "../../mwphysics/collisiontype.hpp"
+#include "../../mwphysics/raycasting.hpp"
+#include "../../mwworld/timestamp.hpp"
 #include "clusteredlights.hpp"
 #include "effects.hpp"
 #include "gpuskinning.hpp"
@@ -621,12 +625,9 @@ namespace MWRender
             return enabled;
         }
 
-        bool startupRainWetness()
+        bool startupWetSurfaces()
         {
-            static const bool enabled = [] {
-                const char* forced = std::getenv("OPENMW_VULKAN_FORCE_WETNESS");
-                return Settings::shaders().mVulkanRainWetness.get() || (forced && *forced);
-            }();
+            static const bool enabled = Settings::shaders().mVulkanWetSurfaces.get();
             return enabled;
         }
 
@@ -637,7 +638,7 @@ namespace MWRender
             options.mSolidShadowCasters = switches.mSolidShadowCasters;
             // Compiled into the surface pipelines (BackendOptions).
             options.mAmbientOcclusion = startupAmbientOcclusion();
-            options.mRainWetness = startupRainWetness();
+            options.mWetSurfaces = startupWetSurfaces();
             return options;
         }
 
@@ -4007,6 +4008,8 @@ namespace MWRender
             std::array<std::uint32_t, 4> mViewport{};
             bool mClear = true;
             bool mReversedDepth = true;
+            // The map of what the rain reaches (RainOcclusion).
+            bool mRainCover = false;
             bool mPbrComposite = false;
             bool mStreamTextures = false;
             bool mWindow = false;
@@ -4481,6 +4484,7 @@ namespace MWRender
                 const auto color = stage.getClearColor();
                 view.mColor = { color.r(), color.g(), color.b(), color.a() };
                 view.mReversedDepth = !shadow;
+                view.mRainCover = shadow && camera->getName() == RainOcclusion::CameraName;
                 view.mClear = shadow || (stage.getClearMask() & GL_COLOR_BUFFER_BIT) != 0;
                 if (shadow)
                     view.mColor = { 1, 1, 1, 1 };
@@ -4494,14 +4498,20 @@ namespace MWRender
                     view.mTarget = target(
                         *colorTarget, view.mViewport[0] + view.mViewport[2], view.mViewport[1] + view.mViewport[3]);
                 view.mStage = &stage;
+                if (view.mRainCover)
+                {
+                    mRainCover = colorTarget;
+                    mRainCoverEye = camera->getInverseViewMatrix().getTrans();
+                }
                 view.mReflection = camera && camera->getName() == Constants::WaterReflectionCamera;
                 view.mStreamTextures = window || view.mReflection;
                 static constexpr const char* sunShadowLabels[] = { "Sun shadows 0", "Sun shadows 1",
                     "Sun shadows 2", "Sun shadows 3", "Sun shadows 4+" };
                 std::size_t shadowIndex = 0;
                 for (std::size_t i = 0; i + 1 < mViewCount; ++i)
-                    shadowIndex += !mViews[i].mReversedDepth && !mViews[i].mWindow ? 1 : 0;
+                    shadowIndex += !mViews[i].mReversedDepth && !mViews[i].mWindow && !mViews[i].mRainCover ? 1 : 0;
                 view.mLabel = window ? ""
+                    : view.mRainCover ? RainOcclusion::CameraName
                     : shadow         ? sunShadowLabels[std::min<std::size_t>(shadowIndex, 4)]
                     : view.mReflection ? "Water reflection"
                                        : "Render target view";
@@ -4851,7 +4861,7 @@ namespace MWRender
             for (std::size_t i = 0; i < mViewCount; ++i)
             {
                 const auto& view = mViews[i];
-                if (!view.mStage || !(view.mWindow || !view.mReversedDepth))
+                if (!view.mStage || view.mRainCover || !(view.mWindow || !view.mReversedDepth))
                     continue;
                 const auto* viewMatrix
                     = const_cast<osgUtil::RenderStage*>(view.mStage)->getInitialViewMatrix();
@@ -5893,19 +5903,12 @@ namespace MWRender
                 copy(mNormalHeightMapPattern, Settings::shaders().mNormalHeightMapPattern.get());
                 mPlanarReflections = Settings::water().mReflectionMethod.get() == "planar";
                 const bool wantAo = Settings::shaders().mVulkanAmbientOcclusion.get() == "native";
-                const bool wantWetness = Settings::shaders().mVulkanRainWetness;
-                if (((wantAo && !startupAmbientOcclusion()) || (wantWetness && !startupRainWetness()))
+                const bool wantWetness = Settings::shaders().mVulkanWetSurfaces;
+                if (((wantAo && !startupAmbientOcclusion()) || (wantWetness && !startupWetSurfaces()))
                     && !std::exchange(mRestartLogged, true))
-                    Log(Debug::Warning) << "Vulkan: native ambient occlusion and rain wetness take effect after a "
+                    Log(Debug::Warning) << "Vulkan: native ambient occlusion and wet surfaces take effect after a "
                                            "restart (the surface shaders are compiled with them)";
                 mNativeAo = wantAo && startupAmbientOcclusion();
-                // Developer aid: OPENMW_VULKAN_FORCE_WETNESS=<0..1> wets the
-                // world whatever the weather (for screenshots).
-                static const char* const forcedWetness = std::getenv("OPENMW_VULKAN_FORCE_WETNESS");
-                mWetness = !mPbrActive || !mFrameExterior ? 0.f
-                    : forcedWetness && *forcedWetness ? std::clamp(std::strtof(forcedWetness, nullptr), 0.f, 1.f)
-                    : wantWetness && startupRainWetness() ? rainWetness()
-                                                          : 0.f;
                 mNativeAoRadius = Settings::shaders().mVulkanAmbientOcclusionRadius;
                 mNativeAoIntensity = Settings::shaders().mVulkanAmbientOcclusionIntensity;
                 beginUpscaleFrame();
@@ -5917,6 +5920,7 @@ namespace MWRender
                             : 0u)
                     | mFeatures.mDebug;
                 preparePhysicalSky(post);
+                prepareRain(post, *camera);
             }
             mProjections.beginFrame();
             mTransforms.beginFrame();
@@ -6005,6 +6009,8 @@ namespace MWRender
                 std::ostringstream viewStats;
                 for (std::size_t i = 0; i < mViewCount; ++i)
                 {
+                    if (mViews[i].mWindow)
+                        appendRain(mViews[i]);
                     const auto& view = mViews[i];
                     if (view.mWindow)
                     {
@@ -6033,10 +6039,11 @@ namespace MWRender
                     if (view.mProjection)
                         mPasses.back().mEnvironment.mDepthProjection
                             = RenderAssets::depthCoefficients(*view.mProjection, true);
-                    if (mWetness > 0 && (view.mWindow || view.mReflection))
+                    if (mRain && view.mWindow)
                     {
-                        mPasses.back().mWetness = mWetness;
-                        mPasses.back().mEnvironment.mFeatures[0] |= Render::SceneFeature::Wetness;
+                        mPasses.back().mRain = mRain;
+                        if (mWetSurfaces && (mRain->mState[0] > 0 || mRain->mState[1] > 0))
+                            mPasses.back().mEnvironment.mFeatures[0] |= Render::SceneFeature::Wetness;
                     }
                     if (view.mWindow)
                     {
@@ -6915,19 +6922,255 @@ namespace MWRender
         }
         float mWeatherShadowDiffusion = 0;
 
-        // [Shaders] vulkan rain wetness: 0 dry .. 1 soaked, following the
-        // weather transition. Only called for exterior frames.
-        static float rainWetness()
+        // ---- Rain ---------------------------------------------------------
+        // How wet the world is: soaks while it rains and dries in game time,
+        // puddles more slowly than surfaces. Main thread, exterior frames.
+        void updateWetness(float intensity)
         {
             MWBase::World* world = MWBase::Environment::get().getWorld();
-            // Script ids: 4 rain, 5 thunderstorm; every other weather is dry.
-            const auto value = [](int id) { return id == 4 ? 0.8f : id == 5 ? 1.f : 0.f; };
-            float result = value(world->getCurrentWeatherScriptId());
-            if (const int next = world->getNextWeatherScriptId(); next >= 0)
-                result += (value(next) - result) * std::clamp(1 - world->getWeatherTransition(), 0.f, 1.f);
-            return std::isfinite(result) ? std::clamp(result, 0.f, 1.f) : 0.f;
+            const auto stamp = world->getTimeStamp();
+            const double hours = stamp.getDay() * 24.0 + stamp.getHour();
+            const double seconds = mViewer.getFrameStamp()->getSimulationTime();
+            // A loaded game (or a clock set back) starts in balance with its weather.
+            const bool restart = mWetHours < 0 || hours < mWetHours;
+            // At least the default time scale: a stopped clock still gets wet.
+            const double elapsed = restart
+                ? 0
+                : std::max(hours - mWetHours, std::clamp(seconds - mWetSeconds, 0.0, 1.0) * 30 / 3600);
+            mWetHours = hours;
+            mWetSeconds = seconds;
+            const float surface = intensity > 0.02f ? std::min(1.f, 0.55f + 0.45f * intensity) : 0.f;
+            const float puddles = intensity > 0.02f ? std::min(1.f, 0.35f + 0.65f * intensity) : 0.f;
+            if (restart)
+            {
+                mSurfaceWetness = surface;
+                mPuddleLevel = puddles;
+                return;
+            }
+            const auto approach = [&](float& value, float target, double fill, double dry) {
+                const auto step = static_cast<float>(elapsed / (target > value ? fill : dry));
+                value = target > value ? std::min(target, value + step) : std::max(target, value - step);
+            };
+            // Hours to soak and to dry.
+            approach(mSurfaceWetness, surface, 0.12, 1.0);
+            approach(mPuddleLevel, puddles, 0.5, 2.5);
         }
-        float mWetness = 0;
+
+        // Whether something above the viewer keeps the rain off the lens.
+        void updateRainShelter(const osg::Vec3d& eye, double now)
+        {
+            if (now - mShelterTested > 0.25 || now < mShelterTested)
+            {
+                mShelterTested = now;
+                const auto* rays = MWBase::Environment::get().getWorld()->getRayCasting();
+                const osg::Vec3f from(eye);
+                mSheltered = rays
+                    && rays->castRay(from, from + osg::Vec3f(0, 0, 4000),
+                               MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap)
+                           .mHit;
+            }
+            const float target = mSheltered ? 1.f : 0.f;
+            const auto step = static_cast<float>(std::clamp(now - mShelterEased, 0.0, 0.1) * 3);
+            mShelterEased = now;
+            mShelter = std::clamp(target, mShelter - step, mShelter + step);
+        }
+
+        void prepareRain(PostProcessor* post, const osg::Camera& camera)
+        {
+            mRain.reset();
+            const auto& state = RainState::current();
+            const bool drawn = RainState::nativeRain();
+            mWetSurfaces = mPbrActive && startupWetSurfaces() && Settings::shaders().mVulkanWetSurfaces;
+            RainState::current().mLens = 0;
+            if (!mFrameExterior || (!drawn && !mWetSurfaces))
+                return;
+            // Developer aid: OPENMW_VULKAN_FORCE_WETNESS=<surface>[,<puddles>]
+            // wets the world whatever the weather (for screenshots).
+            static const char* const forced = std::getenv("OPENMW_VULKAN_FORCE_WETNESS");
+            updateWetness(state.mIntensity);
+            if (forced && *forced)
+            {
+                char* end = nullptr;
+                mSurfaceWetness = std::clamp(std::strtof(forced, &end), 0.f, 1.f);
+                mPuddleLevel = *end == ',' ? std::clamp(std::strtof(end + 1, nullptr), 0.f, 1.f) : mSurfaceWetness;
+            }
+            const float falling = drawn && !mFrameUnderwater ? state.mIntensity : 0.f;
+            if (state.mIntensity <= 0 && mSurfaceWetness <= 0 && mPuddleLevel <= 0)
+                return;
+
+            auto frame = std::make_shared<Render::RainFrame>();
+            const osg::Matrixd view = camera.getViewMatrix();
+            osg::Matrixd inverse;
+            inverse.invert(view);
+            const osg::Vec3d eye = inverse.getTrans();
+            for (int row = 0; row < 3; ++row)
+                frame->mWorldFromView[row] = { static_cast<float>(inverse(0, row)), static_cast<float>(inverse(1, row)),
+                    static_cast<float>(inverse(2, row)), static_cast<float>(eye[row]) };
+
+            const double now = mViewer.getFrameStamp()->getSimulationTime();
+            const float waterHeight = post && post->getStateUpdater()
+                ? static_cast<float>(post->getStateUpdater()->getWaterHeight() - eye.z())
+                : -1e6f;
+            if (falling > 0)
+                updateRainShelter(eye, now);
+            else
+                mShelter = 0;
+            if (mRainCover)
+            {
+                frame->mCover = target(*mRainCover);
+                // Depth zero lies at the map camera, Reach above its centre.
+                frame->mCoverMap = { static_cast<float>((eye.x() - mRainCoverEye.x()) / RainOcclusion::Extent + 0.5),
+                    static_cast<float>((eye.y() - mRainCoverEye.y()) / RainOcclusion::Extent + 0.5),
+                    static_cast<float>(1 / RainOcclusion::Extent), 1.f };
+            }
+            frame->mCoverHeight = { static_cast<float>(mRainCoverEye.z() - eye.z()),
+                static_cast<float>(2 * RainOcclusion::Reach), waterHeight, mShelter };
+            frame->mState = { mSurfaceWetness, mPuddleLevel, state.mIntensity,
+                static_cast<float>(std::fmod(now, 4096.0)) };
+
+            // The falling pattern repeats over a cube; its drift past the eye
+            // is integrated here in double precision, so a change of wind or
+            // speed never makes the drops jump.
+            constexpr double period = 2048;
+            const double elapsed = std::clamp(now - mRainPatternTime, 0.0, 0.25);
+            mRainPatternTime = now;
+            for (int i = 0; i < 3; ++i)
+            {
+                mRainPattern[i] += state.mVelocity[i] * elapsed;
+                mRainPattern[i] -= std::floor(mRainPattern[i] / period) * period;
+                const double offset = mRainPattern[i] - eye[i];
+                frame->mPattern[i] = static_cast<float>(offset - std::floor(offset / period) * period);
+            }
+            frame->mFall = { state.mVelocity.x(), state.mVelocity.y(), state.mVelocity.z(), static_cast<float>(period) };
+            const osg::Vec4f fog = post && post->getStateUpdater() ? post->getStateUpdater()->getFogColor()
+                                                                   : osg::Vec4f(0.5f, 0.5f, 0.5f, 1.f);
+            frame->mLight = { fog.r(), fog.g(), fog.b(), 1.f };
+            mRainFalling = falling;
+            if (falling > 0 && Settings::shaders().mVulkanRainLensDrops)
+                RainState::current().mLens = falling * (1 - mShelter);
+            mRain = std::move(frame);
+        }
+
+        // Quads for the rain's vertex stage to place (rain.glsl). Position x:
+        // the quad's number within its kind, y: kind (0 drops near, 1 drops
+        // farther away, 2 splashes, 3 distant sheets), UV: its corner.
+        Render::MeshHandle rainMesh(unsigned kind)
+        {
+            static constexpr std::array<unsigned, 4> counts{ 16000, 14000, 9000, 3 };
+            auto& slot = mRainMeshes[kind];
+            if (slot)
+                return slot->mHandle;
+            // A sheet is a cylinder of this many quads around the viewer.
+            constexpr unsigned segments = 48;
+            const unsigned quads = kind == 3 ? counts[3] * segments : counts[kind];
+            std::vector<Render::Vertex> vertices(quads * 4);
+            std::vector<std::uint32_t> indices;
+            indices.reserve(quads * 6);
+            for (unsigned quad = 0; quad < quads; ++quad)
+            {
+                for (unsigned corner = 0; corner < 4; ++corner)
+                {
+                    auto& vertex = vertices[quad * 4 + corner];
+                    const float u = corner == 1 || corner == 2 ? 1.f : 0.f;
+                    const float v = corner >= 2 ? 1.f : 0.f;
+                    if (kind == 3)
+                    {
+                        vertex.mPosition = { static_cast<float>(quad / segments), 3.f, 0.f };
+                        vertex.mUV = { (quad % segments + u) / segments, v };
+                    }
+                    else
+                    {
+                        vertex.mPosition = { static_cast<float>(quad), static_cast<float>(kind), 0.f };
+                        vertex.mUV = { u, v };
+                    }
+                }
+                const auto first = quad * 4;
+                indices.insert(indices.end(), { first, first + 1, first + 2, first, first + 2, first + 3 });
+            }
+            auto created = std::make_unique<GpuRainMesh>(backend());
+            created->mHandle = backend().createMesh(vertices, indices);
+            created->mIndices = static_cast<std::uint32_t>(indices.size());
+            slot = std::move(created);
+            return slot->mHandle;
+        }
+
+        // The rain falls in the window's scene, before the first-person depth
+        // clear: the player's hands stay in front of it.
+        void appendRain(CapturedView& view)
+        {
+            if (!mRain || !view.mProjection)
+                return;
+            osg::Matrixd rotation = mFrame.mView;
+            rotation.setTrans(0, 0, 0);
+            mRain->mClipFromRelative = matrix(rotation * *view.mProjection);
+            mRain->mDepthProjection = RenderAssets::depthCoefficients(*view.mProjection, true);
+            if (mRainFalling <= 0)
+                return;
+            std::size_t at = view.mDraws.size();
+            for (std::size_t i = 0; i < view.mDraws.size(); ++i)
+                if (view.mDraws[i].mClearDepthBefore)
+                {
+                    at = i;
+                    break;
+                }
+            Render::Draw base;
+            base.mClipFromModel = mRain->mClipFromRelative;
+            base.mViewFromModel = matrix(rotation);
+            base.mRain = true;
+            base.mBlend = Render::BlendMode::Alpha;
+            base.mDoubleSided = true;
+            base.mDepthWrite = false;
+            // For the frame's clustered lights.
+            base.mLighting = true;
+            base.mClassicFalloff = false;
+            base.mSoftParticles = true;
+            base.mCategory = Render::DrawCategory::Particles;
+            std::vector<Render::Draw> rain;
+            // Far to near.
+            for (const unsigned kind : { 3u, 1u, 2u, 0u })
+            {
+                auto& draw = rain.emplace_back(base);
+                draw.mMesh = rainMesh(kind);
+                if (kind != 3)
+                {
+                    // Lighter rain has fewer drops, not fainter ones.
+                    const auto quads = mRainMeshes[kind]->mIndices / 6;
+                    draw.mIndexCount = 6 * std::clamp(static_cast<std::uint32_t>(quads * mRainFalling), 1u, quads);
+                }
+                draw.mOpacity = mRainFalling;
+            }
+            view.mDraws.insert(view.mDraws.begin() + at, std::make_move_iterator(rain.begin()),
+                std::make_move_iterator(rain.end()));
+        }
+
+        struct GpuRainMesh
+        {
+            explicit GpuRainMesh(Render::Backend& backend)
+                : mBackend(backend)
+            {
+            }
+            ~GpuRainMesh()
+            {
+                if (mHandle)
+                    mBackend.releaseMesh(mHandle);
+            }
+            Render::Backend& mBackend;
+            Render::MeshHandle mHandle{};
+            std::uint32_t mIndices = 0;
+        };
+        std::array<std::unique_ptr<GpuRainMesh>, 4> mRainMeshes;
+        std::shared_ptr<Render::RainFrame> mRain;
+        osg::ref_ptr<osg::Texture2D> mRainCover;
+        osg::Vec3d mRainCoverEye;
+        osg::Vec3d mRainPattern;
+        double mRainPatternTime = 0;
+        float mRainFalling = 0;
+        bool mWetSurfaces = false;
+        double mWetHours = -1, mWetSeconds = 0;
+        float mSurfaceWetness = 0, mPuddleLevel = 0;
+        double mShelterTested = 0, mShelterEased = 0;
+        float mShelter = 0;
+        bool mSheltered = false;
         double mSmallCasterPixels = 0;
         double mShadowMapPixels = 1024;
 

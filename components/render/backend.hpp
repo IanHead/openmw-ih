@@ -502,6 +502,9 @@ namespace Render
         std::array<float, 4> mWaterProjection{};
         bool mSky = false;
         int mSkyPass = -1;
+        // Falling rain: the vertex stage places the mesh's quads itself
+        // (rain.glsl) from the pass's RainFrame.
+        bool mRain = false;
         // Water interprets opacity at an optical depth of 128 world units;
         // it fades continuously to clear at the shoreline and opaque at depth.
         float mOpacity = 1;
@@ -703,6 +706,38 @@ namespace Render
         TextureHandle mStormMap{};
     };
 
+    // Rain: what it reaches, how wet it has left the world and how it falls
+    // (rain.glsl, wetsurface.glsl). "Relative" positions are world axes from
+    // the eye, exact near the viewer wherever in the world that is.
+    struct RainFrame
+    {
+        // Rows of the window view's view-space to relative transform; w: the
+        // eye's world position.
+        std::array<std::array<float, 4>, 3> mWorldFromView{};
+        // The world from above (mCover): xy the eye's place on the map, z map
+        // widths per world unit, w one when the map holds anything.
+        std::array<float, 4> mCoverMap{};
+        // x: relative height of map depth zero, y: height the map's depth
+        // spans, z: relative height of the water, w: camera under cover (0-1).
+        std::array<float, 4> mCoverHeight{};
+        // x: surface wetness, y: puddle level, z: rain intensity (all 0-1),
+        // w: seconds, wrapped.
+        std::array<float, 4> mState{};
+        // xyz: velocity of the drops, w: distance their pattern repeats over.
+        std::array<float, 4> mFall{};
+        // xyz: how far the falling pattern has moved past the eye, wrapped to
+        // mFall w. w: unused.
+        std::array<float, 4> mPattern{};
+        // Ambient light on the drops (display values).
+        std::array<float, 4> mLight{};
+        TextureHandle mCover{};
+        // Relative position to the window view's clip space, and that
+        // projection's depth coefficients (RenderAssets::depthCoefficients).
+        // Zero coefficients: unknown, no screen-space reflections.
+        std::array<float, 16> mClipFromRelative = IdentityTransform;
+        std::array<float, 4> mDepthProjection{};
+    };
+
     struct SceneEnvironment
     {
         // View-space position dotted with xyz gives a world-Z displacement.
@@ -741,7 +776,7 @@ namespace Render
         // The view's lit surfaces take the ambient occlusion computed at the
         // start of their pass (Pass::mAmbientOcclusion; the window scene only).
         inline constexpr std::uint32_t AmbientOcclusion = 32;
-        // The view's PBR surfaces are wet by the frame's Pass::mWetness.
+        // The view's PBR surfaces are wet as the frame's Pass::mRain says.
         inline constexpr std::uint32_t Wetness = 64;
         // The view's sky dome and distance fog take the frame's physical sky
         // (Pass::mPhysicalSky); mFeatures z/w hold its world axes.
@@ -808,10 +843,8 @@ namespace Render
         // Nonzero: reduce this scene pass's depth to an occlusion tile grid,
         // returned later by Backend::takeOcclusionDepth with the same tag.
         std::uint64_t mOcclusionTag = 0;
-        // [Shaders] vulkan rain wetness: how wet the world's surfaces are (0 dry
-        // to 1 soaked). Frame-wide: the first scene pass with a value sets it for
-        // every view carrying SceneFeature::Wetness.
-        float mWetness = 0;
+        // The frame's rain and wet surfaces (see RainFrame); the first set wins.
+        std::shared_ptr<const RainFrame> mRain{};
         // Native ambient occlusion for this scene pass (see AmbientOcclusionFrame).
         std::shared_ptr<const AmbientOcclusionFrame> mAmbientOcclusion{};
         // The frame's physical sky (see PhysicalSkyFrame); the first set wins.
@@ -904,11 +937,11 @@ namespace Render
         // behind them is not shaded. The final image is unchanged.
         bool mTerrainOccluders = true;
         // Compile the surface shaders with native ambient occlusion
-        // (AmbientOcclusionFrame) and rain wetness (Pass::mWetness). Surface
+        // (AmbientOcclusionFrame) and rain on surfaces (RainFrame). Surface
         // pipelines are specialised on these, so that a disabled feature
         // costs nothing; enabling one takes a restart.
         bool mAmbientOcclusion = false;
-        bool mRainWetness = false;
+        bool mWetSurfaces = false;
         // Draw shadow casters that test neither alpha nor a clip plane
         // without a fragment stage (same depth, no texture work).
         bool mSolidShadowCasters = true;
@@ -1080,7 +1113,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 41;
+    inline constexpr std::uint32_t BackendAbi = 43;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

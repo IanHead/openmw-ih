@@ -256,12 +256,6 @@ vec3 wpbrShade(WareyaSurface s, InstanceData data, float shadowing)
 {
     // Screen-space occlusion joins the material's (ambient terms only).
     s.ao *= sceneAmbientOcclusion;
-    float wet = surfaceWetness(s.normal);
-    if (wet > 0.0)
-    {
-        s.albedo *= mix(1.0, 0.62, wet);
-        s.roughness = mix(s.roughness, min(s.roughness, 0.09), wet);
-    }
     vec3 ambientBias = vec3(0.0);
     vec3 olight = vec3(0.0);
     vec3 sunDir = pbrUnit(data.sunPosition.xyz);
