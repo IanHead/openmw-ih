@@ -27,6 +27,9 @@ const float CLOUD_SPRITE_TEXELS = 1024.0;
 const vec2 CLOUD_SHEET = vec2(4.0, 2.0);
 const vec3 CLOUD_LUMINANCE = vec3(0.2126, 0.7152, 0.0722);
 const float CLOUD_STORM_LIGHT = 0.55;
+// How much the haze covers the clouds at the very horizon; it is down to about
+// half where distant hills end.
+const float CLOUD_HORIZON_VEIL = 0.72;
 const int CLOUD_RAY_STEPS = 16;
 // Gaps within this angle of the sun (radians) shape the rays.
 const float CLOUD_RAY_GAPS = 0.42;
@@ -372,6 +375,13 @@ vec4 physicalSkyClouds(vec3 direction, vec3 sky, vec2 fragCoord)
 
     vec2 rays = cloudRays(light, direction, fragCoord);
     color = color * (1.0 - 0.5 * rays.y - 0.3 * rays.x) + light.direct * rays.x;
-    return vec4(cloudToDisplay(color), closed);
+    color = cloudToDisplay(color);
+    // Low clouds stand behind the farthest land: veil them with the colour that
+    // land fades to (basic.frag's fog, mixed in display colour like it). Clear
+    // sky has that haze already, and the sun's disc stays clean.
+    float rise = direction.z + pointShadows.skyFloor.w;
+    float veil = CLOUD_HORIZON_VEIL * (1.0 - smoothstep(0.0, 0.32, rise)) * smoothstep(0.0, 0.35, closed);
+    color = mix(color, physicalSkyHaze(direction), veil);
+    return vec4(color, closed);
 }
 #endif
