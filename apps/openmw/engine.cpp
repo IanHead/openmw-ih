@@ -641,8 +641,7 @@ void OMW::Engine::createWindow()
         posY = SDL_WINDOWPOS_UNDEFINED_DISPLAY(screen);
     }
 
-    if (mUseVulkan)
-    {
+    const auto createVulkanWindow = [&] {
         Uint32 nativeFlags = SDL_WINDOW_VULKAN | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
         if (windowMode == Settings::WindowMode::Fullscreen)
             nativeFlags |= SDL_WINDOW_FULLSCREEN;
@@ -719,7 +718,31 @@ void OMW::Engine::createWindow()
                              << (info.mIndirectDraws ? "enabled" : options.mIndirectDraws ? "unsupported" : "disabled");
         }
         Log(Debug::Info) << "Vulkan startup: native window and device capabilities; no OpenGL context";
-        return;
+    };
+    if (mUseVulkan)
+    {
+        osg::ref_ptr<osg::Camera> mainCamera = mViewer->getCamera();
+        const osg::ref_ptr<osg::GraphicsOperation> renderer = mainCamera->getRenderer();
+        try
+        {
+            createVulkanWindow();
+            return;
+        }
+        catch (const std::exception& error)
+        {
+            Log(Debug::Error) << "The Vulkan renderer is not available, using OpenGL instead: " << error.what();
+        }
+        // Vulkan is the default; without it the game still has to start. The
+        // setting is put back before it is saved, so the next launch tries again.
+        mFrameDriver = std::make_unique<MWRender::OpenGLFrameDriver>(mViewer);
+        mainCamera->setRenderer(renderer.get());
+        mainCamera->setGraphicsContext(nullptr);
+        if (mWindow)
+            SDL_DestroyWindow(mWindow);
+        mWindow = nullptr;
+        mUseVulkan = false;
+        mVulkanFellBack = true;
+        Settings::video().mRenderer.set("opengl");
     }
 
     Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
@@ -1361,6 +1384,8 @@ void OMW::Engine::go()
         SDL_HideWindow(mWindow);
     Log(Debug::Info) << "Shutdown: saving settings and Lua storage";
 
+    if (mVulkanFellBack)
+        Settings::video().mRenderer.set("vulkan");
     // Save user settings
     Settings::Manager::saveUser(mCfgMgr.getUserConfigPath() / "settings.cfg");
     Settings::ShaderManager::get().save();

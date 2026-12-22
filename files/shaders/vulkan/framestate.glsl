@@ -86,7 +86,8 @@ layout(std140, FRAME_STATE_BINDING) uniform PointShadowState
     // waterFromView: rows of the window view's rotation to world axes, w: the
     // eye. waterLight: height of the surface, strength, seconds,
     // clarity (basic.frag, water). waterSun: how
-    // far sunlight is carried sideways per unit of depth.
+    // far sunlight is carried sideways per unit of depth; z: strength of the
+    // waves, w: of the foam (waterwaves.glsl).
     vec4 waterFromView[3];
     vec4 waterLight;
     vec4 waterSun;

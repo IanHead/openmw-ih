@@ -282,7 +282,7 @@ Shadows Settings
    :title: point light shadows exterior
    :type: boolean
    :range: true, false
-   :default: false
+   :default: true
 
    Vulkan only. The nearest local lights cast shadows in exteriors.
 

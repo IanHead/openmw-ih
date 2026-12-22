@@ -1578,6 +1578,8 @@ namespace MWRender::Vulkan
                 mDeferredTexture.reset();
                 mStagingPages.clear();
                 mPreparedPasses.clear();
+                // Shares a water snapshot with the frames.
+                mRainHistory = {};
                 mReadback.reset();
                 // Draws and instance sets hold geometry slices too.
                 mPrepared.clear();
@@ -2176,9 +2178,7 @@ namespace MWRender::Vulkan
                     : i == 2 || i == 12                                  ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
                                                                          : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 dataBindings[i].descriptorCount = 1;
-                dataBindings[i].stageFlags = isDataStorageBinding(i) && !mOptions.mPbr
-                    ? VK_SHADER_STAGE_VERTEX_BIT
-                    : i <= 2 || i == 12 || i == 25 || i == 29 || i == 30 || isDataStorageBinding(i) ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+                dataBindings[i].stageFlags = i <= 2 || i == 12 || i == 25 || i == 29 || i == 30 || isDataStorageBinding(i) ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
                                                         : VK_SHADER_STAGE_FRAGMENT_BIT;
             }
             descriptor.bindingCount = dataBindings.size();
@@ -3612,7 +3612,7 @@ namespace MWRender::Vulkan
                     data.mWaterFromView = mWaterLight->mWorldFromView;
                     data.mWaterLight = { mWaterLight->mHeight, mWaterLight->mStrength, mWaterLight->mSeconds,
                         mWaterLight->mClarity };
-                    data.mWaterSun = { mWaterLight->mShift[0], mWaterLight->mShift[1], 0, 0 };
+                    data.mWaterSun = { mWaterLight->mShift[0], mWaterLight->mShift[1], mWaterLight->mWaves, mWaterLight->mFoam };
                     break;
                 }
             mDistantLand.mFrame.reset();
@@ -6217,6 +6217,7 @@ namespace MWRender::Vulkan
             }
             warm(MaterialShader::Water, Render::BlendMode::Alpha);
             warm(MaterialShader::Rain, Render::BlendMode::Alpha);
+            warm(MaterialShader::Rain, Render::BlendMode::Additive);
             if (mDepthPrepassEnabled && mGroupDraws && mOptions.mSortOpaqueDraws)
             {
                 warm(MaterialShader::DepthOnly, Render::BlendMode::Opaque);
@@ -6564,6 +6565,7 @@ namespace MWRender::Vulkan
                         add(target, shader, blend);
                 add(target, MaterialShader::Water, BlendMode::Alpha);
                 add(target, MaterialShader::Rain, BlendMode::Alpha);
+                add(target, MaterialShader::Rain, BlendMode::Additive);
                 // The scene's depth pre-pass, in whichever of these targets hosts it.
                 if (mDynamicRaster && mDepthPrepassEnabled && mGroupDraws && mOptions.mSortOpaqueDraws)
                 {

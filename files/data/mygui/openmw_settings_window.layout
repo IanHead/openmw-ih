@@ -1376,6 +1376,347 @@
                         </Widget>
                     </Widget>
 
+                    <!-- Sky, weather, water and light effects of the Vulkan renderer -->
+                    <Widget type="TabItem">
+                        <Property key="Caption" value=" #{OMWEngine:EffectsTab} "/>
+
+                        <Widget type="VBox" position_real="0 0 1 1" align="Stretch">
+                            <Widget type="HBox" align="Stretch">
+                                <UserString key="HStretch" value="true"/>
+                                <UserString key="VStretch" value="false"/>
+                                <UserString key="VulkanHint" value="true"/>
+                                <Widget type="AutoSizedTextBox" skin="SandText">
+                                    <Property key="Caption" value="#{OMWEngine:RendererVulkanOnlyHint}"/>
+                                </Widget>
+                                <Widget type="Spacer" />
+                            </Widget>
+
+                            <Widget type="HBox" align="Stretch">
+                                <UserString key="HStretch" value="true"/>
+                                <UserString key="VStretch" value="true"/>
+                                <Property key="Spacing" value="12"/>
+
+                                <Widget type="VBox" align="Stretch">
+                                    <UserString key="HStretch" value="true"/>
+                                    <UserString key="VStretch" value="true"/>
+                                    <UserString key="VulkanOnly" value="true"/>
+
+                                    <Widget type="HBox" align="Stretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <UserString key="VStretch" value="false"/>
+                                        <Widget type="AutoSizedButton" skin="MW_Button">
+                                            <UserString key="SettingCategory" value="Shaders"/>
+                                            <UserString key="SettingName" value="vulkan physical sky"/>
+                                            <UserString key="SettingType" value="CheckButton"/>
+                                        </Widget>
+                                        <Widget type="AutoSizedTextBox" skin="SandText">
+                                            <Property key="Caption" value="#{OMWEngine:VulkanPhysicalSky}"/>
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanPhysicalSkyTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+
+                                    <Widget type="HBox" align="Stretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <UserString key="VStretch" value="false"/>
+                                        <Widget type="AutoSizedButton" skin="MW_Button">
+                                            <UserString key="SettingCategory" value="Shaders"/>
+                                            <UserString key="SettingName" value="vulkan rain"/>
+                                            <UserString key="SettingType" value="CheckButton"/>
+                                        </Widget>
+                                        <Widget type="AutoSizedTextBox" skin="SandText">
+                                            <Property key="Caption" value="#{OMWEngine:VulkanRain}"/>
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanRainTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+
+                                    <Widget type="HBox" align="Stretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <UserString key="VStretch" value="false"/>
+                                        <Widget type="AutoSizedButton" skin="MW_Button">
+                                            <UserString key="SettingCategory" value="Shaders"/>
+                                            <UserString key="SettingName" value="vulkan rain lens drops"/>
+                                            <UserString key="SettingType" value="CheckButton"/>
+                                        </Widget>
+                                        <Widget type="AutoSizedTextBox" skin="SandText">
+                                            <Property key="Caption" value="#{OMWEngine:VulkanRainLensDrops}"/>
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanRainLensDropsTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+
+                                    <Widget type="HBox" align="Stretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <UserString key="VStretch" value="false"/>
+                                        <Widget type="AutoSizedButton" skin="MW_Button">
+                                            <UserString key="SettingCategory" value="Shaders"/>
+                                            <UserString key="SettingName" value="vulkan wet surfaces"/>
+                                            <UserString key="SettingType" value="CheckButton"/>
+                                            <UserString key="RequiresRestart" value="true"/>
+                                        </Widget>
+                                        <Widget type="AutoSizedTextBox" skin="SandText">
+                                            <Property key="Caption" value="#{OMWEngine:VulkanWetSurfaces}"/>
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanWetSurfacesTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+
+                                    <Widget type="HBox" align="Stretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <UserString key="VStretch" value="false"/>
+                                        <Widget type="AutoSizedButton" skin="MW_Button">
+                                            <UserString key="SettingCategory" value="Shaders"/>
+                                            <UserString key="SettingName" value="vulkan distant land shade"/>
+                                            <UserString key="SettingType" value="CheckButton"/>
+                                        </Widget>
+                                        <Widget type="AutoSizedTextBox" skin="SandText">
+                                            <Property key="Caption" value="#{OMWEngine:VulkanDistantLandShade}"/>
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanDistantLandShadeTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+
+                                    <Widget type="HBox" align="Stretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <UserString key="VStretch" value="false"/>
+                                        <Widget type="AutoSizedButton" skin="MW_Button">
+                                            <UserString key="SettingCategory" value="Shaders"/>
+                                            <UserString key="SettingName" value="vulkan light glow shadows"/>
+                                            <UserString key="SettingType" value="CheckButton"/>
+                                        </Widget>
+                                        <Widget type="AutoSizedTextBox" skin="SandText">
+                                            <Property key="Caption" value="#{OMWEngine:VulkanLightGlowShadows}"/>
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanLightGlowShadowsTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+
+                                    <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Widget type="AutoSizedTextBox" skin="SandText">
+                                            <Property key="Caption" value="#{OMWEngine:VulkanAmbientOcclusion}"/>
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanAmbientOcclusionTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+                                    <Widget type="HBox" align="Stretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <UserString key="VStretch" value="false"/>
+                                        <Widget type="ComboBox" skin="MW_ComboBox" position="0 0 200 24" align="Left Top" name="VulkanAmbientOcclusion">
+                                            <Property key="AddItem" value="#{Interface:Off}"/>
+                                            <Property key="AddItem" value="#{Interface:On}"/>
+                                            <UserString key="SettingType" value="ComboBox"/>
+                                            <UserString key="SettingCategory" value="Shaders"/>
+                                            <UserString key="SettingName" value="vulkan ambient occlusion"/>
+                                            <UserString key="SettingValueType" value="String"/>
+                                            <UserString key="SettingValues" value="off|native"/>
+                                            <UserString key="RequiresRestart" value="true"/>
+                                        </Widget>
+                                        <Widget type="Spacer" />
+                                    </Widget>
+
+                                    <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Widget type="TextBox" skin="SandText" position_real="0 0 1 1" align="Stretch" name="VulkanLightGlowText">
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanLightGlowTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+                                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 0 0 18" align="HStretch Top">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Property key="Range" value="41"/>
+                                        <Property key="Page" value="1"/>
+                                        <Property key="WheelPage" value="1"/>
+                                        <UserString key="SettingType" value="Slider"/>
+                                        <UserString key="SettingCategory" value="Shaders"/>
+                                        <UserString key="SettingName" value="vulkan light glow"/>
+                                        <UserString key="SettingValueType" value="Float"/>
+                                        <UserString key="SettingMin" value="0"/>
+                                        <UserString key="SettingMax" value="2"/>
+                                        <UserString key="SettingLabelWidget" value="VulkanLightGlowText"/>
+                                        <UserString key="SettingLabelCaption" value="VulkanLightGlowValue"/>
+                                    </Widget>
+
+                                    <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Widget type="TextBox" skin="SandText" position_real="0 0 1 1" align="Stretch" name="VulkanLensFlareText">
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanLensFlareTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+                                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 0 0 18" align="HStretch Top">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Property key="Range" value="41"/>
+                                        <Property key="Page" value="1"/>
+                                        <Property key="WheelPage" value="1"/>
+                                        <UserString key="SettingType" value="Slider"/>
+                                        <UserString key="SettingCategory" value="Shaders"/>
+                                        <UserString key="SettingName" value="vulkan lens flare"/>
+                                        <UserString key="SettingValueType" value="Float"/>
+                                        <UserString key="SettingMin" value="0"/>
+                                        <UserString key="SettingMax" value="2"/>
+                                        <UserString key="SettingLabelWidget" value="VulkanLensFlareText"/>
+                                        <UserString key="SettingLabelCaption" value="VulkanLensFlareValue"/>
+                                    </Widget>
+                                </Widget>
+
+                                <Widget type="VBox" align="Stretch">
+                                    <UserString key="HStretch" value="true"/>
+                                    <UserString key="VStretch" value="true"/>
+                                    <UserString key="VulkanOnly" value="true"/>
+
+                                    <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Widget type="TextBox" skin="SandText" position_real="0 0 1 1" align="Stretch" name="VulkanMistText">
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanMistTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+                                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 0 0 18" align="HStretch Top">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Property key="Range" value="41"/>
+                                        <Property key="Page" value="1"/>
+                                        <Property key="WheelPage" value="1"/>
+                                        <UserString key="SettingType" value="Slider"/>
+                                        <UserString key="SettingCategory" value="Shaders"/>
+                                        <UserString key="SettingName" value="vulkan mist"/>
+                                        <UserString key="SettingValueType" value="Float"/>
+                                        <UserString key="SettingMin" value="0"/>
+                                        <UserString key="SettingMax" value="2"/>
+                                        <UserString key="SettingLabelWidget" value="VulkanMistText"/>
+                                        <UserString key="SettingLabelCaption" value="VulkanMistValue"/>
+                                    </Widget>
+
+                                    <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Widget type="TextBox" skin="SandText" position_real="0 0 1 1" align="Stretch" name="VulkanInteriorMistText">
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanInteriorMistTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+                                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 0 0 18" align="HStretch Top">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Property key="Range" value="41"/>
+                                        <Property key="Page" value="1"/>
+                                        <Property key="WheelPage" value="1"/>
+                                        <UserString key="SettingType" value="Slider"/>
+                                        <UserString key="SettingCategory" value="Shaders"/>
+                                        <UserString key="SettingName" value="vulkan interior mist"/>
+                                        <UserString key="SettingValueType" value="Float"/>
+                                        <UserString key="SettingMin" value="0"/>
+                                        <UserString key="SettingMax" value="2"/>
+                                        <UserString key="SettingLabelWidget" value="VulkanInteriorMistText"/>
+                                        <UserString key="SettingLabelCaption" value="VulkanInteriorMistValue"/>
+                                    </Widget>
+
+                                    <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Widget type="TextBox" skin="SandText" position_real="0 0 1 1" align="Stretch" name="VulkanWaterWavesText">
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanWaterWavesTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+                                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 0 0 18" align="HStretch Top">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Property key="Range" value="21"/>
+                                        <Property key="Page" value="1"/>
+                                        <Property key="WheelPage" value="1"/>
+                                        <UserString key="SettingType" value="Slider"/>
+                                        <UserString key="SettingCategory" value="Shaders"/>
+                                        <UserString key="SettingName" value="vulkan water waves"/>
+                                        <UserString key="SettingValueType" value="Float"/>
+                                        <UserString key="SettingMin" value="0"/>
+                                        <UserString key="SettingMax" value="1"/>
+                                        <UserString key="SettingLabelWidget" value="VulkanWaterWavesText"/>
+                                        <UserString key="SettingLabelCaption" value="VulkanWaterWavesValue"/>
+                                    </Widget>
+
+                                    <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Widget type="TextBox" skin="SandText" position_real="0 0 1 1" align="Stretch" name="VulkanWaterFoamText">
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanWaterFoamTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+                                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 0 0 18" align="HStretch Top">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Property key="Range" value="21"/>
+                                        <Property key="Page" value="1"/>
+                                        <Property key="WheelPage" value="1"/>
+                                        <UserString key="SettingType" value="Slider"/>
+                                        <UserString key="SettingCategory" value="Shaders"/>
+                                        <UserString key="SettingName" value="vulkan water foam"/>
+                                        <UserString key="SettingValueType" value="Float"/>
+                                        <UserString key="SettingMin" value="0"/>
+                                        <UserString key="SettingMax" value="1"/>
+                                        <UserString key="SettingLabelWidget" value="VulkanWaterFoamText"/>
+                                        <UserString key="SettingLabelCaption" value="VulkanWaterFoamValue"/>
+                                    </Widget>
+
+                                    <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Widget type="TextBox" skin="SandText" position_real="0 0 1 1" align="Stretch" name="VulkanCausticsText">
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanCausticsTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+                                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 0 0 18" align="HStretch Top">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Property key="Range" value="31"/>
+                                        <Property key="Page" value="1"/>
+                                        <Property key="WheelPage" value="1"/>
+                                        <UserString key="SettingType" value="Slider"/>
+                                        <UserString key="SettingCategory" value="Shaders"/>
+                                        <UserString key="SettingName" value="vulkan caustics"/>
+                                        <UserString key="SettingValueType" value="Float"/>
+                                        <UserString key="SettingMin" value="0"/>
+                                        <UserString key="SettingMax" value="1.5"/>
+                                        <UserString key="SettingLabelWidget" value="VulkanCausticsText"/>
+                                        <UserString key="SettingLabelCaption" value="VulkanCausticsValue"/>
+                                    </Widget>
+
+                                    <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Widget type="TextBox" skin="SandText" position_real="0 0 1 1" align="Stretch" name="VulkanWaterClarityText">
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanWaterClarityTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+                                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 0 0 18" align="HStretch Top">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Property key="Range" value="21"/>
+                                        <Property key="Page" value="1"/>
+                                        <Property key="WheelPage" value="1"/>
+                                        <UserString key="SettingType" value="Slider"/>
+                                        <UserString key="SettingCategory" value="Shaders"/>
+                                        <UserString key="SettingName" value="vulkan water clarity"/>
+                                        <UserString key="SettingValueType" value="Float"/>
+                                        <UserString key="SettingMin" value="0"/>
+                                        <UserString key="SettingMax" value="1"/>
+                                        <UserString key="SettingLabelWidget" value="VulkanWaterClarityText"/>
+                                        <UserString key="SettingLabelCaption" value="VulkanWaterClarityValue"/>
+                                    </Widget>
+                                </Widget>
+                            </Widget>
+                        </Widget>
+                    </Widget>
+
                     <!-- Vulkan renderer options that have no natural home in the other tabs -->
                     <Widget type="TabItem">
                         <Property key="Caption" value=" #{OMWEngine:RendererTab} "/>

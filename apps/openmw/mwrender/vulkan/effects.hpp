@@ -30,6 +30,8 @@ namespace MWRender
                 std::span<const Render::Draw> distortion = {});
             // The last append kept the scene depth for a shader.
             bool needsSceneDepth() const;
+        // Skip glowflare: the scene already has its glow and flare.
+        void setNativeGlow(bool native);
             std::uint64_t shaderCompilations() const;
             void submitted();
             void stop();

@@ -2931,7 +2931,12 @@ namespace MWRender
                         node->get(position);
                     // Water uses world-space wave coordinates, not the
                     // simple-water texture coordinates on the huge grid.
-                    draw.mEmission = { position.x(), position.y(), static_cast<float>(std::fmod(time, 200.0)), 1 };
+                    draw.mEmission = { position.x(), position.y(), static_cast<float>(std::fmod(time, 200.0)),
+                        static_cast<float>(std::fmod(time, 7200.0)) };
+                    // Rafael's water brings its own normal map.
+                    if (mWaterLight && mWaterLight->mWaves > 0)
+                        if (const auto waves = texture(mWaterWaves.get(), false))
+                            draw.mTexture = waves;
                     draw.mBlend = Render::BlendMode::Alpha;
                     draw.mDepthWrite = false;
                     // The legacy shader outputs alpha=1 after its own
@@ -6091,6 +6096,14 @@ namespace MWRender
                 prepareRain(post, *camera);
                 prepareDistantLand(post, *camera);
                 prepareWaterLight(post, *camera);
+                // The glow and the flare of glowflare.omwfx, drawn in the scene.
+                mNativeGlow = post && mPbrActive && Settings::shaders().mVulkanClusteredLighting
+                    && (!mFrameExterior || Settings::shaders().mVulkanPhysicalSky);
+                if (mNativeGlow)
+                {
+                    const osg::Vec4f sun = post->getStateUpdater()->getSunColor();
+                    mSunColor = { sun.x(), sun.y(), sun.z(), 1 };
+                }
             }
             mProjections.beginFrame();
             mTransforms.beginFrame();
@@ -6183,6 +6196,7 @@ namespace MWRender
                     {
                         appendMist(mViews[i]);
                         appendRain(mViews[i]);
+                        appendGlow(mViews[i]);
                     }
                     const auto& view = mViews[i];
                     if (view.mWindow)
@@ -6297,6 +6311,7 @@ namespace MWRender
                         projection = mViews[i].mProjection.value_or(projection);
                         break;
                     }
+                mEffects->setNativeGlow(mNativeGlow);
                 mEffects->append(mPasses, *mEffectCanvas, mEffectState, projection, mFrame.mView, distortion);
                 mPrepare.mShaderCompilations = mEffects->shaderCompilations();
                 if (mEffects->needsSceneDepth() && Settings::postProcessing().mTransparentPostpass
@@ -7221,7 +7236,8 @@ namespace MWRender
             mWaterLight.reset();
             const float strength = Settings::shaders().mVulkanCaustics;
             const float clarity = Settings::shaders().mVulkanWaterClarity;
-            if (!post || (strength <= 0 && clarity <= 0) || !post->getStateUpdater()->getIsWaterEnabled())
+            const float waves = mPbrActive ? Settings::shaders().mVulkanWaterWaves.get() : 0.f;
+            if (!post || (strength <= 0 && clarity <= 0 && waves <= 0) || !post->getStateUpdater()->getIsWaterEnabled())
                 return;
             const auto& updater = *post->getStateUpdater();
             auto frame = std::make_shared<Render::WaterLightFrame>();
@@ -7241,6 +7257,15 @@ namespace MWRender
                 frame->mStrength = 0.6f;
             frame->mStrength *= strength;
             frame->mClarity = clarity;
+            frame->mWaves = waves;
+            frame->mFoam = Settings::shaders().mVulkanWaterFoam;
+            if (waves > 0 && !mWaterWaves)
+            {
+                mWaterWaves = loadSkyTexture("textures/omw/water/waves_nm.png", false);
+                mWaterWaves->setWrap(osg::Texture::WRAP_T, osg::Texture::REPEAT);
+                mWaterWaves->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR_MIPMAP_LINEAR);
+                mWaterWaves->setMaxAnisotropy(8);
+            }
             sun.normalize();
             // Water bends it towards straight down.
             const osg::Vec2f across(sun.x() / 1.333f, sun.y() / 1.333f);
@@ -7347,7 +7372,7 @@ namespace MWRender
         // farther away, 2 splashes, 3 distant sheets), UV: its corner.
         Render::MeshHandle rainMesh(unsigned kind)
         {
-            static constexpr std::array<unsigned, 4> counts{ 16000, 14000, 9000, 3 };
+            static constexpr std::array<unsigned, 4> counts{ 16000, 14000, 4500, 3 };
             auto& slot = mRainMeshes[kind];
             if (slot)
                 return slot->mHandle;
@@ -7567,7 +7592,7 @@ namespace MWRender
                 const auto crowded = [&](const osg::Vec3f& spot) {
                     return std::ranges::any_of(banks, [&](const Bank& bank) {
                         const osg::Vec3f apart = bank.mFloor - spot;
-                        const float least = std::max(150.f, 0.36f * bank.mWidth);
+                        const float least = std::max(212.f, 0.255f * bank.mWidth);
                         return std::abs(apart.z()) < 110
                             && apart.x() * apart.x() + apart.y() * apart.y() < least * least;
                     });
@@ -7604,7 +7629,7 @@ namespace MWRender
                 }
                 std::ranges::sort(free);
                 floor += open * 0.5f;
-                banks.push_back({ floor, std::clamp(1.3f * (free[3] + free[4]), 260.f, 1000.f), wet });
+                banks.push_back({ floor, std::clamp(2.6f * (free[3] + free[4]), 520.f, 2000.f), wet });
             }
             if (banks.empty())
                 return;
@@ -7618,7 +7643,7 @@ namespace MWRender
             for (std::size_t i = 0; i < banks.size(); ++i)
             {
                 const auto& bank = banks[i];
-                const float height = std::clamp(0.26f * bank.mWidth, 70.f, 170.f);
+                const float height = std::clamp(0.26f * bank.mWidth, 140.f, 340.f);
                 // Mist sinks: less of it high up in the place.
                 const float up = (bank.mFloor.z() - lowest) / std::max(highest - lowest, 600.f);
                 const float amount = strength * (bank.mWater ? 1.f : 1 - 0.55f * up);
@@ -7932,6 +7957,47 @@ namespace MWRender
                 std::make_move_iterator(rain.end()));
         }
 
+        // After all else in the window's scene but the player's hands.
+        void appendGlow(CapturedView& view)
+        {
+            if (!mNativeGlow || !view.mProjection
+                || (Settings::shaders().mVulkanLightGlow <= 0 && Settings::shaders().mVulkanLensFlare <= 0))
+                return;
+            if (!mGlowMesh)
+            {
+                constexpr unsigned columns = 48;
+                std::vector<Render::Vertex> vertices;
+                for (unsigned tile = 0; tile < columns * columns / 2; ++tile)
+                    for (unsigned corner = 0; corner < 4; ++corner)
+                    {
+                        auto& vertex = vertices.emplace_back();
+                        vertex.mPosition = { static_cast<float>(tile), 8, static_cast<float>(columns) };
+                        vertex.mUV = { corner == 1 || corner == 2 ? 1.f : 0.f, corner >= 2 ? 1.f : 0.f };
+                    }
+                mGlowMesh = quadMesh(vertices);
+            }
+            osg::Matrixd rotation = mFrame.mView;
+            rotation.setTrans(0, 0, 0);
+            Render::Draw draw;
+            draw.mMesh = mGlowMesh->mHandle;
+            draw.mClipFromModel = matrix(rotation * *view.mProjection);
+            draw.mViewFromModel = matrix(rotation);
+            draw.mRain = true;
+            draw.mBlend = Render::BlendMode::Additive;
+            draw.mDoubleSided = true;
+            draw.mDepthTest = draw.mDepthWrite = false;
+            draw.mSoftParticles = true;
+            draw.mLighting = true;
+            draw.mClassicFalloff = false;
+            draw.mCategory = Render::DrawCategory::Particles;
+            draw.mTint = { Settings::shaders().mVulkanLightGlow, mFrameUnderwater ? 0.f : Settings::shaders().mVulkanLensFlare.get(),
+                1.f, Settings::shaders().mVulkanLightGlowShadows ? 1.f : 0.f };
+            draw.mEmission = mSunColor;
+            const auto hands = std::find_if(view.mDraws.begin(), view.mDraws.end(),
+                [](const Render::Draw& other) { return other.mClearDepthBefore; });
+            view.mDraws.insert(hands, std::move(draw));
+        }
+
         struct GpuRainMesh
         {
             explicit GpuRainMesh(Render::Backend& backend)
@@ -7958,7 +8024,11 @@ namespace MWRender
         osg::ref_ptr<osg::Texture2D> mMistBillows;
         std::shared_ptr<const Render::DistantLandFrame> mDistantLand;
         std::shared_ptr<const Render::WaterLightFrame> mWaterLight;
-        osg::ref_ptr<osg::Texture2D> mCaustics;
+        osg::ref_ptr<osg::Texture2D> mCaustics, mWaterWaves;
+        // Tiles of the window for the glow of lamps and the lens flare.
+        std::unique_ptr<GpuRainMesh> mGlowMesh;
+        bool mNativeGlow = false;
+        std::array<float, 4> mSunColor{};
         osg::ref_ptr<osg::Texture2D> mDistantLandMap, mDistantCrags;
         osg::Vec3d mDistantLandEye;
         std::uint64_t mDistantLandSerial = 0;

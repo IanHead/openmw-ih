@@ -702,6 +702,7 @@ namespace MWRender
             node.mHDR = technique->getHDR();
             node.mNormals = technique->getNormals();
             node.mLights = technique->getLights();
+            node.mLightGlow = technique->getName() == "glowflare";
             node.mInternalDistortion = technique->getInternal() && technique->getName() == "internal_distortion";
             node.mInternalRainLens = technique->getInternal() && technique->getName() == "internal_rainlens";
 

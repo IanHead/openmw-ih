@@ -45,6 +45,7 @@ namespace Fx
             , mLights(other.mLights)
             , mInternalDistortion(other.mInternalDistortion)
             , mInternalRainLens(other.mInternalRainLens)
+            , mLightGlow(other.mLightGlow)
             , mRootStateSet(other.mRootStateSet)
         {
             mPasses.reserve(other.mPasses.size());
@@ -110,6 +111,8 @@ namespace Fx
         bool mInternalDistortion = false;
         // Drops on the lens (Vulkan renderer): skipped while there are none.
         bool mInternalRainLens = false;
+        // glowflare: the Vulkan renderer may draw the same in its scene.
+        bool mLightGlow = false;
 
         std::vector<SubPass> mPasses;
 

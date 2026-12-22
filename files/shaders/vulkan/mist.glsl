@@ -61,7 +61,7 @@ void mistVertex(InstanceData data)
         centre = inNormal - eye + vec3(sin(slow), cos(0.8 * slow + random.z * 6.2832), 0.0) * 0.10 * width;
         amount = inMaskUV.x * (0.72 + 0.28 * sin(1.3 * slow + 2.0));
         float range = length(centre);
-        amount *= smoothstep(0.15 * width, 0.55 * width + 40.0, range) * (1.0 - smoothstep(4500.0, 7000.0, range));
+        amount *= smoothstep(0.15 * width + 40.0, 0.55 * width + 120.0, range) * (1.0 - smoothstep(4500.0, 7000.0, range));
     }
     else if (kind == 6)
     {
@@ -74,7 +74,7 @@ void mistVertex(InstanceData data)
         // They breathe along the slope a little.
         centre.z += 0.05 * width * sin(0.7 * slow + 2.0);
         float range = length(centre);
-        amount *= smoothstep(5000.0, 13000.0, range);
+        amount *= smoothstep(7500.0, 23500.0, range);
         // On the near side, before the rocks that stand out from the slope.
         vec2 outward = vec2(cos(inMaskUV.y), sin(inMaskUV.y));
         float before = smoothstep(-0.1, 0.5, -dot(outward, centre.xy) / range);
@@ -105,7 +105,7 @@ void mistVertex(InstanceData data)
         centre = vec3(place, ground + (0.22 * shape + 0.03) * width - eye.z);
         float range = length(centre);
         float reach = 0.5 * float(side) * spacing;
-        amount *= kind == 4 ? smoothstep(1800.0, 5000.0, range) * (1.0 - smoothstep(0.6 * reach, 0.95 * reach, range))
+        amount *= kind == 4 ? smoothstep(2700.0, 9100.0, range) * (1.0 - smoothstep(0.6 * reach, 0.95 * reach, range))
                             : smoothstep(8000.0, 13000.0, range) * (1.0 - smoothstep(0.75 * reach, 0.97 * reach, range));
         lit = smoothstep(-300.0, 300.0, centre.z + eye.z + 0.1 * width - land.x);
         if (land.w <= -1e5)
@@ -181,7 +181,7 @@ vec4 mistFragment()
     if (indoors)
     {
         // Thins out before the eye passes through it.
-        alpha *= 0.85 * smoothstep(40.0, 230.0, length(viewPosition));
+        alpha *= 0.85 * smoothstep(100.0, 520.0, length(viewPosition));
         if (alpha <= 0.004)
             return vec4(0.0);
         vec3 light = specularColor * (0.45 + 0.75 * thick + 0.12 * p.y);

@@ -138,6 +138,7 @@ namespace OMW
     {
         SDL_Window* mWindow;
         bool mUseVulkan = false;
+        bool mVulkanFellBack = false;
         std::unique_ptr<VFS::Manager> mVFS;
         std::unique_ptr<Resource::ResourceSystem> mResourceSystem;
         std::shared_ptr<SceneUtil::WorkQueue> mWorkQueue;

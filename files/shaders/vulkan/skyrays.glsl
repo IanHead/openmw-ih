@@ -8,7 +8,8 @@
 // The table: across, the direction around the sun; up, the distance from it up
 // to CLOUD_RAY_GAPS. Each texel is how open the sky is on average between the
 // sun and there. One more row holds the colour of the sky overhead (its first
-// texel; physicalSkyZenith).
+// texel; physicalSkyZenith) and how much of the sun shows between the clouds
+// (its second; glowflare.glsl).
 const ivec2 SKY_RAY_TABLE = ivec2(256, 32);
 const int CLOUD_RAY_STEPS = 24;
 // Gaps within this angle of the sun (radians) shape the rays.
@@ -63,14 +64,13 @@ vec4 cloudSpriteTexel(float cell, vec2 uv, float lod)
     return textureLod(skyCloudSprites, (vec2(mod(index, 4.0), floor(index / 4.0)) + uv) / CLOUD_SHEET, lod);
 }
 
-// How much sky is open in a direction, softly (for the rays).
-float cloudOpenness(vec3 direction)
+// How much sky is open in a direction, as softly as lod says.
+float cloudOpenness(vec3 direction, float lod)
 {
     if (direction.z < 0.0)
         return 0.0;
     vec4 amount = pointShadows.skyClouds;
     float open = 1.0;
-    const float lod = 5.0;
     if (amount.x + amount.y > 0.0)
     {
         vec4 maps = textureLod(skyCloudMapA, cloudMapUV(direction, pointShadows.skyCloudMotion.x), lod);
@@ -122,9 +122,27 @@ float skyRayOpenness(ivec2 texel)
     for (int i = 0; i < CLOUD_RAY_STEPS; ++i)
     {
         float angle = reach * (float(i) + 0.5) / float(CLOUD_RAY_STEPS);
-        open += cloudOpenness(sun * cos(angle) + axis * sin(angle));
+        open += cloudOpenness(sun * cos(angle) + axis * sin(angle), 5.0);
     }
     return open / float(CLOUD_RAY_STEPS);
+}
+
+// How much of the sun itself shows: finer than the rays need.
+float skySunOpenness()
+{
+    vec3 sun = normalize(pointShadows.skySun.xyz);
+    if (pointShadows.skyCloudMotion.w <= 0.0 || sun.z < -0.06)
+        return 0.0;
+    vec3 right, up;
+    skyRayAxes(sun, right, up);
+    float open = 0.0;
+    for (int i = 0; i < 9; ++i)
+    {
+        float around = float(i) * 0.7854;
+        vec3 aside = i == 8 ? vec3(0.0) : (right * cos(around) + up * sin(around)) * ((i & 1) == 0 ? 0.012 : 0.024);
+        open += cloudOpenness(normalize(sun + aside), 1.0);
+    }
+    return open / 9.0 * (1.0 - pointShadows.skyClouds.z);
 }
 
 // Where the table holds a direction, away radians from the sun.

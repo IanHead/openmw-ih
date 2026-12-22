@@ -328,6 +328,8 @@ void main()
     specularColor = vec3(0.0);
     sunDiffuseColor = vec3(0.0);
     sunSpecularColor = vec3(0.0);
+    if (surfaceShader == 1u)
+        sunDiffuseColor = data.sunDiffuse.rgb; // Lights its foam.
     screenPosition = gl_Position;
     if (surfaceShader == 4u)
     {

@@ -46,6 +46,7 @@ layout(set = 3, binding = 0) uniform sampler2D opaqueWaterDepth;
 layout(set = 3, binding = 1) uniform sampler2D waterSceneColor;
 #include "waterssr.glsl"
 #include "rainripples.glsl"
+#include "waterwaves.glsl"
 #endif
 
 // Opaque scene depth snapshot captured before transparent/particle draws.
@@ -541,13 +542,18 @@ void main()
     if (surfaceShader != 4u && surfaceShader != 5u && clipDistance < 0.0)
         discard;
     bool waterSurface = surfaceShader == 1u;
-    vec4 sampled = texture(diffuseMap, waterSurface ? uv * 3.75 + skyMoon.z * vec2(-.015, -.005) : uv);
+    // Waves and foam ported from Rafael's water, on its own normal map.
+    bool wavyWater = waterSurface && (fog.features.x & 512u) != 0u && pointShadows.waterSun.z > 0.0;
+    vec4 sampled = wavyWater ? vec4(0.0)
+                             : texture(diffuseMap, waterSurface ? uv * 3.75 + skyMoon.z * vec2(-.015, -.005) : uv);
     if (surfaceShader == 0u || surfaceShader == 5u)
         applyLegacyClassicMaps(sampled, color.a);
     vec4 result = sampled * color;
     // Light already fogged by its own draws (refracted scene behind water),
     // added after this draw's fog.
     vec3 prefogged = vec3(0.0);
+    // The share of the pixel that is not such light, and still needs fog.
+    float unfogged = 1.0;
     vec3 surfaceNormal = vec3(0.0, 0.0, 1.0);
     if (surfaceShader == 1u || (writeNormals && surfaceShader != 2u && surfaceShader != 4u))
         surfaceNormal = viewNormal * inversesqrt(max(dot(viewNormal, viewNormal), 1e-12));
@@ -557,8 +563,8 @@ void main()
         // camera target and is projected from the current clip coordinates.
         float time = skyMoon.z;
         vec3 a = sampled.xyz * 2.0 - 1.0;
-        vec3 b = texture(diffuseMap, uv * 18.75 + time * vec2(-.04, -.03) + a.xy * .05).xyz * 2.0 - 1.0;
-        vec3 c = texture(diffuseMap, uv * 75.0 + time * vec2(-.02, .1) + b.xy * .05).xyz * 2.0 - 1.0;
+        vec3 b = wavyWater ? vec3(0.0) : texture(diffuseMap, uv * 18.75 + time * vec2(-.04, -.03) + a.xy * .05).xyz * 2.0 - 1.0;
+        vec3 c = wavyWater ? vec3(0.0) : texture(diffuseMap, uv * 75.0 + time * vec2(-.02, .1) + b.xy * .05).xyz * 2.0 - 1.0;
         // Rain ripples (OpenGL water.frag): ring normals added to the waves,
         // rougher waves while it rains, and a highlight on the rings.
         float rainIntensity = float((mapData.w >> 8) & 255u) / 255.0;
@@ -567,6 +573,7 @@ void main()
             rainRipple = rainCombined(uv * (8192.0 * 5.0 / 3.0) / 1000.0, time, (mapData.w >> 1) & 3u) * rainIntensity;
         vec3 waves = a + b + c + rainRipple.xyz * 30.0;
         vec3 field = normalize(vec3(-waves.xy * mix(.5, 1.5, rainIntensity), max(waves.z, .01)));
+        bool underwater = dot(viewNormal, -viewPosition) < 0.0;
         vec3 dx = dFdx(viewPosition), dy = dFdy(viewPosition);
         vec2 tx = dFdx(uv), ty = dFdy(uv);
         // Screen mapping for reflection tracing; derivatives need uniform control flow.
@@ -577,7 +584,6 @@ void main()
         tangent *= orientation * inversesqrt(max(dot(tangent, tangent), 1e-20));
         bitangent *= orientation * inversesqrt(max(dot(bitangent, bitangent), 1e-20));
         vec3 flatNormal = surfaceNormal;
-        surfaceNormal = normalize(tangent * field.x + bitangent * field.y + surfaceNormal * field.z);
         vec3 eyeDirection = -viewPosition * inversesqrt(max(dot(viewPosition, viewPosition), 1e-12));
         // Read the opaque depth snapshot at the exact framebuffer pixel. This
         // also handles negative-height window viewports without an extra Y flip.
@@ -593,6 +599,25 @@ void main()
             // optical distance along this pixel's viewing ray.
             thickness = max(bottomDistance - abs(viewPosition.z), 0.0) / max(abs(eyeDirection.z), 1e-6);
         }
+        WaterRegion region = WaterRegion(vec4(0.0), 0.0, 0.0, 0.0, 0.0, 0.0);
+        WaterWaves wavy = WaterWaves(vec3(0.0, 0.0, 1.0), vec3(0.0), 0.0, 0.0);
+        float deep = 1e4;
+        if (wavyWater)
+        {
+            float range = length(viewPosition);
+            vec3 along = vec3(dot(pointShadows.waterFromView[0].xyz, viewPosition),
+                dot(pointShadows.waterFromView[1].xyz, viewPosition), dot(pointShadows.waterFromView[2].xyz, viewPosition));
+            vec2 place = along.xy + vec2(pointShadows.waterFromView[0].w, pointShadows.waterFromView[1].w);
+            along /= max(range, 1e-3);
+            bool interior = (fog.features.x & 1u) != 0u;
+            region = waterRegion(place, interior);
+            bool bed = hasBottom && !underwater;
+            deep = bed ? thickness * abs(along.z) : 1e4;
+            wavy = waterWaves(place, along, range, deep, bed, skyMoon.w, rainIntensity, region,
+                pointShadows.waterSun.z, underwater ? 0.0 : pointShadows.waterSun.w);
+            field = normalize(vec3(wavy.field.xy / wavy.field.z - rainRipple.xy * mix(5.0, 15.0, rainIntensity), 1.0));
+        }
+        surfaceNormal = normalize(tangent * field.x + bitangent * field.y + flatNormal * field.z);
         // The vertex stage calibrates log2 extinction to Water_World_Alpha.
         // Default .75 opacity transmits .25 at 128 units and .0625 at 256,
         // rather than leaving an actor-height column about 90% transparent.
@@ -601,9 +626,9 @@ void main()
         // Clear water takes the red out of light first ([Shaders] vulkan water
         // clarity): shallows show their bed, and turn blue-green with depth.
         if (hasBottom && (fog.features.x & 512u) != 0u)
-            transmission = mix(transmission, exp2(-thickness * opacity * vec3(0.78, 0.40, 0.42)),
+            transmission = mix(transmission, exp2(-thickness * opacity * (wavyWater ? region.color.a / 0.0036 : 1.0)
+                    * mix(vec3(0.78, 0.40, 0.42), vec3(0.45, 0.55, 0.95), region.murk)),
                 pointShadows.waterLight.w);
-        bool underwater = dot(viewNormal, -viewPosition) < 0.0;
         if (underwater)
             transmission = vec3(1.0); // Underwater fog is applied by the scene path.
         // materialKind: 2, +.25 with a planar reflection texture, +.5 with
@@ -638,7 +663,21 @@ void main()
         }
         float facing = clamp(abs(dot(surfaceNormal, eyeDirection)), 0.0, 1.0);
         float fresnel = .02037 + .97963 * pow(1.0 - facing, 5.0);
-        vec3 bodyColor = vec3(.090195, .115685, .12745) * length(skyDiffuse.rgb);
+        vec3 bodyColor = (wavyWater ? max(region.color.rgb * 1.35 + wavy.body * 0.6, vec3(0.0))
+                                    : vec3(.090195, .115685, .12745)) * length(skyDiffuse.rgb);
+        if (wavyWater && !underwater && region.scatter > 0.0 && physicalSkyView())
+        {
+            // Sunlight shining through the waves, brightest towards the sun.
+            vec3 sun = pointShadows.skySun.xyz;
+            float lit = smoothstep(0.0, 0.15, sun.z) * clamp(1.0 - 1.5 * pointShadows.skyClouds2.w, 0.0, 1.0);
+            vec3 sunView = pointShadows.waterFromView[0].xyz * sun.x + pointShadows.waterFromView[1].xyz * sun.y
+                + pointShadows.waterFromView[2].xyz * sun.z;
+            float through = exp(2.3441 * (clamp(-dot(sunView, eyeDirection), 0.0, 1.0) - 1.0)) * (1.0 - facing)
+                * pow(abs(dot(surfaceNormal, sunView)) * 0.9 + 0.1, 0.125);
+            bodyColor += vec3(0.02, 0.23, 0.25)
+                * (through * lit * region.scatter * pointShadows.waterSun.z * smoothstep(0.0, 500.0, deep));
+        }
+        vec3 clearBed = vec3(0.0);
         ivec2 sceneSize = textureSize(waterSceneColor, 0);
         if ((mapData.w & 1u) != 0u && sceneSize.x > 1)
         {
@@ -673,6 +712,9 @@ void main()
             vec3 bodyWeight = (1.0 - fresnel) * (1.0 - transmission);
             result = vec4((reflected * fresnel + bodyColor * bodyWeight) * color.rgb, 1.0);
             prefogged = refracted * ((1.0 - fresnel) * transmission);
+            clearBed = refracted;
+            if (!underwater)
+                unfogged = 1.0 - (1.0 - fresnel) * transmission.g;
         }
         else
         {
@@ -706,6 +748,29 @@ void main()
                 result.rgb = cloudToDisplay(cloudToLinear(result.rgb)
                     + cloudToLinear(pointShadows.skyCloudSun.rgb) * glint);
             }
+        }
+        if (wavy.foam > 0.0)
+        {
+            vec3 lit = min(skyDiffuse.rgb + sunDiffuseColor * 0.5, vec3(1.15)) * 0.68;
+            result = vec4(mix(result.rgb, lit, wavy.foam), mix(result.a, 1.0, wavy.foam));
+            prefogged *= 1.0 - wavy.foam;
+            unfogged = mix(unfogged, 1.0, wavy.foam);
+        }
+        if (wavyWater && deep < 100.0)
+        {
+            // Lapping shores: the edge of the water wanders with its ripples.
+            float range = length(viewPosition);
+            float edge = (deep - wavy.wobble * 8.0) * min(1.0, 60.0 / max(range, 1.0));
+            edge = clamp(mix(edge, 1.0, clamp(range / 6200.0, 0.0, 1.0)), 0.0, 1.0)
+                * smoothstep(0.0, 9.0 + 5.0 * wavy.wobble, deep);
+            if ((mapData.w & 1u) != 0u && sceneSize.x > 1)
+            {
+                result.rgb *= edge;
+                unfogged *= edge;
+                prefogged = mix(clearBed, prefogged, edge);
+            }
+            else
+                result.a *= edge;
         }
         // Ring highlight, subdued where the surface is see-through.
         vec3 rainSpecular = abs(rainRipple.w) * .5 * mix(vec3(length(skyDiffuse.rgb)), vec3(1.0), .05)
@@ -880,6 +945,9 @@ void main()
         // Additive emitters attenuate without injecting fog light. Terrain
         // retains weighted fog; premultiplied surfaces use alpha coverage.
         float coverage = fog.range.w > 0.0 ? result.a : 1.0;
+#ifndef NATIVE_PBR
+        coverage *= unfogged;
+#endif
         // With the physical sky, distance fog turns into the sky behind the
         // surface, so the horizon has no seam.
         // Below the horizon, the sky just above it (as the sky pass draws it).

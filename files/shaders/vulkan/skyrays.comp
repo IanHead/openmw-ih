@@ -19,6 +19,11 @@ void main()
     ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(texel, SKY_RAY_TABLE + ivec2(0, 1))))
         return;
+    if (texel == ivec2(1, SKY_RAY_TABLE.y))
+    {
+        imageStore(skyRayTable, texel, vec4(skySunOpenness()));
+        return;
+    }
     vec4 value = texel.y == SKY_RAY_TABLE.y ? vec4(physicalSkyBackground(vec3(0.0, 0.0, 1.0), 1.0), 1.0)
                                             : vec4(skyRayOpenness(texel));
     imageStore(skyRayTable, texel, value);

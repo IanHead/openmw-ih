@@ -227,6 +227,7 @@ namespace MWRender::Vulkan
         std::map<std::pair<std::string, std::string>, std::shared_ptr<Program>> mCode;
         std::uint64_t mSerial = 0, mCompilations = 0;
         bool mNeedsSceneDepth = false;
+        bool mNativeGlow = false;
         struct Prepared
         {
             const Fx::DispatchNode* node = nullptr;
@@ -724,6 +725,9 @@ void main() {
             mInitialized.clear();
             mResolve.clear();
             Fx::updateExecutionPlan(mPlan, canvas.getPasses(), canvas.getMask(), canvas.getPostProcessing());
+            // The scene draws these itself (Shaders, vulkan light glow).
+            if (mNativeGlow)
+                std::erase_if(mPlan.mNodes, [&](const auto index) { return canvas.getPasses()[index].mLightGlow; });
             const auto& plan = mPlan;
             mInverseProjection = osg::Matrixf::inverse(osg::Matrixf(projection));
             if (plan.mNodes.empty())
@@ -1261,6 +1265,11 @@ void main(){ outputColor=vec4(textureLod(sceneDepth,uv,0.0).r,0,0,1); }
                 Log(Debug::Warning) << "Vulkan OMWFX: " << error.what();
         }
     }
+    void Effects::setNativeGlow(bool native)
+    {
+        mImpl->mNativeGlow = native;
+    }
+
     bool Effects::needsSceneDepth() const
     {
         return mImpl->mNeedsSceneDepth;

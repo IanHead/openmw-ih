@@ -31,9 +31,15 @@ vec3 rainLamps(InstanceData data, vec3 viewPos, uvec4 range, uint most)
 }
 
 #include "mist.glsl"
+#include "glowflare.glsl"
 
 void rainVertex(InstanceData data)
 {
+    if (inPosition.y > 7.5)
+    {
+        glowVertex(data);
+        return;
+    }
     if (inPosition.y > 3.5)
     {
         mistVertex(data);
@@ -51,6 +57,7 @@ void rainVertex(InstanceData data)
     vec3 tint = vec3(1.0);
     float extra = 0.0;
     vec2 pattern = vec2(0.0);
+    float fromAbove = 0.0;
 
     if (kind <= 1u)
     {
@@ -96,22 +103,25 @@ void rainVertex(InstanceData data)
         float slope = abs(rainTopHeight(place + vec2(6.0, 0.0)) - ground)
             + abs(rainTopHeight(place + vec2(0.0, 6.0)) - ground);
         float size = mix(5.0, 11.0, random.z * random.z);
-        // Every other one is the ring the drop beats flat on the ground.
-        bool flatRing = (number & 1u) == 1u;
         vec3 centre = vec3(place, ground);
         float distance = length(centre);
-        vec3 right = normalize(vec3(-centre.y, centre.x, 0.0) + vec3(1e-4, 0.0, 0.0));
-        if (flatRing)
-            relative = centre + vec3((inUV - 0.5) * 1.5 * size, 1.5);
-        else
-            relative = centre + right * (inUV.x - 0.5) * 2.0 * size + vec3(0.0, 0.0, inUV.y * size * 1.5);
-        // Towards the viewer, clear of uneven ground.
-        relative *= 1.0 - min(3.0 / max(distance, 1.0), 0.05);
-        alpha = (flatRing ? 0.5 : 0.9) * (1.0 - smoothstep(0.38 * reach, 0.5 * reach, distance)) * smoothstep(0.7, 2.5, size / (pixel * distance));
+        // Facing the eye from any side: seen from above, the crown lies around
+        // the spot instead of standing on it.
+        vec3 towards = centre / max(distance, 1.0);
+        mat3 view = mat3(data.viewFromModel);
+        vec3 up = vec3(view[0][1], view[1][1], view[2][1]);
+        up = normalize(up - towards * dot(up, towards) + vec3(0.0, 0.0, 1e-4));
+        vec3 right = cross(towards, up);
+        float above = smoothstep(0.35, 0.95, abs(towards.z));
+        relative = centre + right * (inUV.x - 0.5) * 2.0 * size + up * (inUV.y - 0.5 * above) * size * mix(1.5, 2.0, above);
+        fromAbove = above;
+        // Towards the viewer, clear of the ground it would sink into.
+        relative *= 1.0 - min((3.0 + above * size) / max(distance, 1.0), 0.25);
+        alpha = 0.9 * (1.0 - smoothstep(0.38 * reach, 0.5 * reach, distance)) * smoothstep(0.7, 2.5, size / (pixel * distance));
         alpha *= smoothstep(30.0, 90.0, distance);
         if (ground < pointShadows.rainCoverHeight.z + 1.0 || ground < -5000.0 || slope > 14.0)
             alpha = 0.0;
-        extra = flatRing ? -age - 0.001 : age;
+        extra = age;
         pattern = random.xz;
     }
     else
@@ -142,7 +152,7 @@ void rainVertex(InstanceData data)
     materialKind = 0.0;
     specularColor = vec3(0.0);
     skyDiffuse = skyMoon = skyAtmosphere = vec4(0.0);
-    opacity = data.parameters.z;
+    opacity = kind == 2u ? fromAbove : data.parameters.z;
     screenPosition = gl_Position;
     sunDiffuseColor = sunSpecularColor = vec3(0.0);
     mapData = data.mapData;
@@ -151,6 +161,7 @@ void rainVertex(InstanceData data)
 #else
 #include "raincover.glsl"
 #include "mist.glsl"
+#include "glowflare.glsl"
 
 float rainValueNoise(vec2 p, uint seed, uint wrap)
 {
@@ -170,6 +181,8 @@ float rainValueNoise(vec2 p, uint seed, uint wrap)
 vec4 rainFragment()
 {
     int kind = int(maskUV.x + 0.5);
+    if (kind > 7)
+        return glowFragment();
     if (kind > 3)
         return mistFragment();
     vec3 direction = normalize(rainRelative(viewPosition));
@@ -183,18 +196,13 @@ vec4 rainFragment()
         float along = uv.y * (1.0 - uv.y) * 4.0;
         alpha *= across * smoothstep(0.0, 0.7, along) * 0.55;
     }
-    else if (kind == 2 && maskUV.y < 0.0)
-    {
-        float age = -maskUV.y;
-        float reach = length(uv - 0.5) * 2.0;
-        float ring = (reach - 0.95 * sqrt(age)) / 0.16;
-        alpha *= (exp(-ring * ring) + 0.35 * exp(-reach * reach * 9.0) * (1.0 - age)) * (1.0 - age);
-    }
     else if (kind == 2)
     {
         // A crown of droplets thrown up and falling back, over a puff of mist.
         float age = maskUV.y;
         vec2 p = vec2(uv.x * 2.0 - 1.0, uv.y * 1.5);
+        if (opacity > 0.5)
+            p.y = uv.y * 2.0 - 1.0;
         float drops = 0.0;
         for (uint i = 0u; i < 6u; ++i)
         {
@@ -202,11 +210,17 @@ vec4 rainFragment()
             float spread = (float(i) + random.x) / 6.0 * 2.0 - 1.0;
             vec2 thrown = vec2(spread * 0.95, mix(1.6, 3.1, random.y) * (1.0 - 0.45 * abs(spread)));
             vec2 centre = vec2(thrown.x * age, thrown.y * age - 3.4 * age * age);
+            if (opacity > 0.5)
+            {
+                // Seen from above they fly outwards all around.
+                float around = (float(i) + random.x) / 6.0 * 6.2832;
+                centre = vec2(cos(around), sin(around)) * (0.25 + 0.6 * random.y) * sqrt(age);
+            }
             float radius = mix(0.08, 0.17, random.z);
             drops = max(drops, 1.0 - smoothstep(0.4 * radius, radius, length(p - centre)));
         }
-        float mist = (1.0 - smoothstep(0.0, 0.30 + 0.5 * age, length(p * vec2(0.9, 1.7)))) * (1.0 - age) * 0.55;
-        alpha *= max(drops * (1.0 - age * age), mist) * smoothstep(0.0, 0.05, uv.y + 0.05);
+        float mist = (1.0 - smoothstep(0.0, 0.30 + 0.5 * age, length(p * vec2(0.9, opacity > 0.5 ? 0.9 : 1.7)))) * (1.0 - age) * 0.55;
+        alpha *= max(drops * (1.0 - age * age), mist);
     }
     else
     {

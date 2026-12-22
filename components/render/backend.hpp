@@ -795,6 +795,8 @@ namespace Render
         // Rows of the view-space to world rotation, w: the eye.
         std::array<std::array<float, 4>, 3> mWorldFromView{};
         float mHeight = 0, mStrength = 0, mSeconds = 0, mClarity = 0;
+        // Strength of the waves and the foam (waterwaves.glsl).
+        float mWaves = 0, mFoam = 0;
         // Sideways shift of the refracted sunlight per unit of depth.
         std::array<float, 2> mShift{};
     };
@@ -1180,7 +1182,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 49;
+    inline constexpr std::uint32_t BackendAbi = 50;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

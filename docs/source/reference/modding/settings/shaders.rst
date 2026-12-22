@@ -326,7 +326,7 @@ Shaders Settings
    :title: vulkan ambient occlusion
    :type: string
    :range: off, native
-   :default: off
+   :default: native
 
    Vulkan renderer only. ``native`` computes ambient occlusion at half
    resolution and applies it in the surface shaders, to ambient and indirect
@@ -335,8 +335,7 @@ Shaders Settings
    and then shades the scene with it, so the occlusion belongs to the frame it
    is shown in: it does not trail behind the camera or appear late on newly
    revealed surfaces. Alpha-tested surfaces (foliage, fences), groundcover and
-   transparent surfaces cast no occlusion; they take the occlusion of the
-   solid scene directly behind them. It costs far less than screen-space
+   transparent surfaces cast no occlusion and take none. It costs far less than screen-space
    ambient occlusion post-processing shaders, which it is meant to replace:
    remove those (HBAO and similar) from the post-processing chain when
    enabling it, or surfaces are darkened twice.
@@ -433,6 +432,50 @@ Shaders Settings
    place is built of. Zero turns it off. Takes effect on the next frame.
 
 .. omw-setting::
+   :title: vulkan water waves
+   :type: float32
+   :range: 0 to 1
+   :default: 1.0
+
+   Vulkan renderer with native PBR only. Rolling waves, ripples, lapping shores and
+   regional water colours, after Rafael's Shader Pack. Zero is OpenMW's own water.
+
+.. omw-setting::
+   :title: vulkan water foam
+   :type: float32
+   :range: 0 to 1
+   :default: 1.0
+
+   Vulkan renderer only. Foam on steep waves and along shores. Needs the waves.
+
+.. omw-setting::
+   :title: vulkan light glow
+   :type: float32
+   :range: 0 to 2
+   :default: 0.35
+
+   Vulkan renderer with native PBR and clustered lighting only. Glow of the air around
+   lamps, drawn in the scene. It and the lens flare replace the glowflare
+   post-processing shader, which is skipped even at zero, except outdoors without the
+   physical sky.
+
+.. omw-setting::
+   :title: vulkan light glow shadows
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Lamps that cast shadows cast them through their glow as well.
+
+.. omw-setting::
+   :title: vulkan lens flare
+   :type: float32
+   :range: 0 to 2
+   :default: 0.6
+
+   Vulkan renderer with the physical sky only. Reflections of the sun in the lens.
+
+.. omw-setting::
    :title: vulkan distant land shade
    :type: boolean
    :range: true, false
@@ -466,7 +509,7 @@ Shaders Settings
    :title: vulkan clustered lighting
    :type: boolean
    :range: true, false
-   :default: false
+   :default: true
 
    Vulkan renderer only. Shades the main view's point lights the way
    ``clustered lighting`` does for OpenGL: every visible point light is
