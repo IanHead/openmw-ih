@@ -10,14 +10,12 @@ const uint RainMaterial = 21u;
 
 #ifdef RAIN_VERTEX
 #include "raincover.glsl"
-#include "mist.glsl"
 
 // Lamps, torches and spells near the drop, from every side: drops scatter.
-vec3 rainLamps(InstanceData data, vec3 viewPos)
+vec3 rainLamps(InstanceData data, vec3 viewPos, uvec4 range, uint most)
 {
     vec3 light = vec3(0.0);
-    uvec4 range = pointLightRange(data.lighting, viewPos);
-    for (uint i = 0u; i < min(range.y, 24u); ++i)
+    for (uint i = 0u; i < min(range.y, most); ++i)
     {
         uint index = pointLightIndex(range, i);
         float radius = lights[index].attenuation.w;
@@ -31,6 +29,8 @@ vec3 rainLamps(InstanceData data, vec3 viewPos)
     }
     return light;
 }
+
+#include "mist.glsl"
 
 void rainVertex(InstanceData data)
 {
@@ -134,7 +134,7 @@ void rainVertex(InstanceData data)
     uv = inUV;
     maskUV = vec2(float(kind), extra);
     uv2 = pattern;
-    color = vec4(kind == 3u ? vec3(0.0) : rainLamps(data, viewPos), alpha);
+    color = vec4(kind == 3u ? vec3(0.0) : rainLamps(data, viewPos, pointLightRange(data.lighting, viewPos), 24u), alpha);
     viewPosition = viewPos;
     viewNormal = vec3(0.0, 0.0, 1.0);
     clipDistance = 1.0;

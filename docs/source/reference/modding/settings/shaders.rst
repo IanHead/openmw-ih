@@ -422,6 +422,17 @@ Shaders Settings
    it off. Takes effect on the next frame.
 
 .. omw-setting::
+   :title: vulkan interior mist
+   :type: float32
+   :range: 0 to 2
+   :default: 1.0
+
+   Vulkan renderer with native PBR only. How much mist lies on the floors of
+   caves, tombs, sewers and ruins, lit by the lamps around it. Homes, shops and
+   other lived-in places have none; which is which is told from the pieces a
+   place is built of. Zero turns it off. Takes effect on the next frame.
+
+.. omw-setting::
    :title: vulkan distant land shade
    :type: boolean
    :range: true, false

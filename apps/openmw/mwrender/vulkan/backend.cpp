@@ -3617,7 +3617,17 @@ namespace MWRender::Vulkan
                 }
             mDistantLand.mFrame.reset();
             for (const auto& pass : passes)
-                if (pass.mDistantLand)
+                if (pass.mDistantLand && pass.mDistantLand->mIndoors)
+                {
+                    mDistantLand.mFrame = pass.mDistantLand;
+                    mDistantLand.mWeights = {};
+                    const auto& eye = pass.mDistantLand->mEye;
+                    data.mDistantEye = { static_cast<float>(eye[0]), static_cast<float>(eye[1]),
+                        static_cast<float>(eye[2]), 0 };
+                    data.mMistState = { 0, 0, pass.mDistantLand->mMistSeconds, 0 };
+                    break;
+                }
+                else if (pass.mDistantLand)
                 {
                     if (!ensureDistantLand())
                         break;
@@ -8199,7 +8209,7 @@ namespace MWRender::Vulkan
             }
             if (mSky.mFrame)
                 recordPhysicalSky(frame);
-            if (mDistantLand.mFrame)
+            if (mDistantLand.mFrame && !mDistantLand.mFrame->mIndoors)
                 recordDistantLand(frame);
             initializeSnapshots(frame);
             bool windowWritten = mSwapchainInitialized[imageIndex];

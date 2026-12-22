@@ -783,6 +783,9 @@ namespace Render
         std::array<float, 2> mMistAmount{};
         std::array<float, 2> mMistDrift{};
         float mMistSeconds = 0;
+        // Indoors only the eye and the mist's texture and seconds count:
+        // there is no map from above.
+        bool mIndoors = false;
     };
 
     // Sunlight under water, seen from the window (caustics.glsl).
@@ -1177,7 +1180,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 48;
+    inline constexpr std::uint32_t BackendAbi = 49;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

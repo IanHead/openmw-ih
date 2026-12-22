@@ -8,9 +8,12 @@
 //   6     cloud at a mountain (VulkanFrameDriver::peakMesh); inNormal: its
 //         middle in the world, inPosition x: width, z: a number of its own,
 //         inMaskUV: how much of it there is, its bearing from the summit.
+//   7     bank on the floor of a cave or ruin (VulkanFrameDriver::
+//         findIndoorMist); as 6, but inMaskUV y: height over width.
 // Interpolated to the fragment stage: uv corner, maskUV x kind, y height over
 // width; uv2 place in the texture; color x opacity, y sunlit, z haze.
-// specularColor: the sun along the quad's right, up and towards the viewer.
+// specularColor: the sun along the quad's right, up and towards the viewer;
+// indoors, the light of the lamps.
 #include "framestate.glsl"
 
 #ifdef RAIN_VERTEX
@@ -48,7 +51,19 @@ void mistVertex(InstanceData data)
     vec3 centre;
     vec3 random;
     float width, shape, amount, lit = 1.0;
-    if (kind == 6)
+    if (kind == 7)
+    {
+        random = rainRandom(uvec3(uint(inPosition.z), 9u, 301u));
+        width = inPosition.x;
+        shape = inMaskUV.y;
+        float slow = pointShadows.mistState.z * mix(0.05, 0.11, random.x) + random.y * 6.2832;
+        // They wander about their place, form and thin out.
+        centre = inNormal - eye + vec3(sin(slow), cos(0.8 * slow + random.z * 6.2832), 0.0) * 0.10 * width;
+        amount = inMaskUV.x * (0.72 + 0.28 * sin(1.3 * slow + 2.0));
+        float range = length(centre);
+        amount *= smoothstep(0.15 * width, 0.55 * width + 40.0, range) * (1.0 - smoothstep(4500.0, 7000.0, range));
+    }
+    else if (kind == 6)
     {
         centre = inNormal - eye;
         width = inPosition.x;
@@ -108,13 +123,24 @@ void mistVertex(InstanceData data)
     uv = inUV;
     maskUV = vec2(float(kind), shape);
     uv2 = random.xy * 7.0;
-    color = vec4(amount, lit, mistHaze(centre), 0.16 * width);
+    color = vec4(amount, lit, kind == 7 ? 0.0 : mistHaze(centre), 0.16 * width);
     viewPosition = viewPos;
     viewNormal = vec3(0.0, 0.0, 1.0);
     clipDistance = 1.0;
     alphaPolicy = vec3(0.0);
     materialKind = 0.0;
     specularColor = vec3(dot(sun, right), dot(sun, up), -dot(sun, towards));
+    if (kind == 7 && amount > 0.004)
+    {
+        // Every lamp of the frame: corners off the screen lie in no cluster.
+        uvec4 range = uvec4(data.lighting.x, data.lighting.y, 0u, 0u);
+        if ((data.lighting.z & ClusteredLightsFlag) != 0u)
+            range = uvec4(0u, clusterLights.z, clusterLights.x, 0u);
+        vec3 lamps = 1.4 * rainLamps(data, viewPos, range, 192u);
+        // Banks right by a lamp would outshine the walls behind them.
+        lamps /= 1.0 + 3.0 * max(lamps.r, max(lamps.g, lamps.b));
+        specularColor = data.sunAmbient.rgb + lamps;
+    }
     skyDiffuse = skyMoon = skyAtmosphere = vec4(0.0);
     opacity = 1.0;
     screenPosition = gl_Position;
@@ -129,7 +155,8 @@ layout(set = 2, binding = 32) uniform sampler2D mistBillows;
 vec4 mistFragment()
 {
     float time = pointShadows.mistState.z;
-    bool peak = maskUV.x > 5.5;
+    bool indoors = maskUV.x > 6.5;
+    bool peak = maskUV.x > 5.5 && !indoors;
     vec2 p = uv * 2.0 - 1.0;
     // Fuller below than above.
     float body = 1.0 - length(vec2(p.x, p.y > 0.0 ? p.y : p.y * 0.9));
@@ -137,7 +164,7 @@ vec4 mistFragment()
         return vec4(0.0);
     // Two layers sliding past each other: the billows roll.
     vec2 at = vec2(uv.x, uv.y * maskUV.y * 1.5) * (peak ? 0.75 : 0.6) + uv2;
-    float speed = peak ? 0.0035 : 0.007;
+    float speed = peak ? 0.0035 : indoors ? 0.012 : 0.007;
     vec4 broad = texture(mistBillows, at + time * vec2(-speed, 0.25 * speed));
     vec4 fine = texture(mistBillows, at * 2.3 + uv2.yx + time * vec2(-1.9 * speed, -0.7 * speed));
     float thick = 0.62 * broad.r + 0.38 * fine.g;
@@ -150,6 +177,15 @@ vec4 mistFragment()
         ivec2 size = textureSize(opaqueSceneDepth, 0);
         float raw = texelFetch(opaqueSceneDepth, clamp(ivec2(gl_FragCoord.xy), ivec2(0), size - 1), 0).r;
         alpha *= smoothstep(0.0, 1.0, (softSceneDistance(raw) + viewPosition.z) / max(color.w, 1.0));
+    }
+    if (indoors)
+    {
+        // Thins out before the eye passes through it.
+        alpha *= 0.85 * smoothstep(40.0, 230.0, length(viewPosition));
+        if (alpha <= 0.004)
+            return vec4(0.0);
+        vec3 light = specularColor * (0.45 + 0.75 * thick + 0.12 * p.y);
+        return vec4(min(mix(light, fog.color.rgb, 0.12), vec3(1.0)), alpha);
     }
     float height = dot(pointShadows.distantFromView[2].xyz, viewPosition) + pointShadows.distantState.x;
     alpha *= smoothstep(0.0, 0.25 * color.w, height - pointShadows.distantState.z);

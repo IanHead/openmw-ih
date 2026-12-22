@@ -8,6 +8,7 @@
 #include "../../mwbase/world.hpp"
 #include "../../mwphysics/collisiontype.hpp"
 #include "../../mwphysics/raycasting.hpp"
+#include "../../mwworld/cellstore.hpp"
 #include "../../mwworld/esmstore.hpp"
 #include "../../mwworld/timestamp.hpp"
 #include "clusteredlights.hpp"
@@ -17,8 +18,11 @@
 
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/loadland.hpp>
+#include <components/esm3/loadpgrd.hpp>
+#include <components/esm3/loadstat.hpp>
 #include <components/fallback/fallback.hpp>
 #include <components/misc/constants.hpp>
+#include <components/misc/strings/lower.hpp>
 #include <components/myguiplatform/myguirendermanager.hpp>
 #include <components/nifosg/particle.hpp>
 #include <components/render/cachesweep.hpp>
@@ -7170,6 +7174,11 @@ namespace MWRender
         void prepareDistantLand(PostProcessor* post, const osg::Camera& camera)
         {
             mDistantLand.reset();
+            if (post && !mFrameExterior)
+            {
+                prepareIndoorMist(camera);
+                return;
+            }
             if (!post || !mFrameExterior || mFrameUnderwater || !mPbrActive || !mDistantLandMap
                 || !DistantLandMap::wanted())
                 return;
@@ -7405,13 +7414,7 @@ namespace MWRender
             };
             // Under closed cloud the hour matters little.
             const float open = blend(Table{ 1, 0.7f, 0, 0, 0, 0, 0, 0, 0, 0 });
-            if (!mMistBillows)
-            {
-                mMistBillows = loadSkyTexture("textures/omw/land/mist.png", false);
-                mMistBillows->setWrap(osg::Texture::WRAP_T, osg::Texture::REPEAT);
-                mMistBillows->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR_MIPMAP_LINEAR);
-            }
-            frame.mMist = texture(mMistBillows.get(), false);
+            frame.mMist = mistBillows();
             if (!frame.mMist)
                 return;
             frame.mMistAmount = { strength * blend(valleys) * (1 + (left - 1) * open), strength * blend(peaks) };
@@ -7421,6 +7424,218 @@ namespace MWRender
             frame.mMistDrift = { static_cast<float>(std::fmod(seconds * 26, period)),
                 static_cast<float>(std::fmod(seconds * 35, period)) };
             frame.mMistSeconds = static_cast<float>(std::fmod(seconds, 86400.0));
+        }
+
+        Render::TextureHandle mistBillows()
+        {
+            if (!mMistBillows)
+            {
+                mMistBillows = loadSkyTexture("textures/omw/land/mist.png", false);
+                mMistBillows->setWrap(osg::Texture::WRAP_T, osg::Texture::REPEAT);
+                mMistBillows->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR_MIPMAP_LINEAR);
+            }
+            return texture(mMistBillows.get(), false);
+        }
+
+        // Mist on the floors of caves, tombs and ruins (mist.glsl, kind 7).
+        void prepareIndoorMist(const osg::Camera& camera)
+        {
+            if (mFrameUnderwater || !mPbrActive || Settings::shaders().mVulkanInteriorMist <= 0)
+                return;
+            const auto player = MWBase::Environment::get().getWorld()->getPlayerPtr();
+            if (player.isEmpty() || !player.isInCell() || player.getCell()->isExterior())
+                return;
+            const auto& store = *player.getCell();
+            const float strength = Settings::shaders().mVulkanInteriorMist;
+            if (mIndoorMistCell != store.getCell()->getId() || mIndoorMistStrength != strength)
+            {
+                mIndoorMistCell = store.getCell()->getId();
+                mIndoorMistStrength = strength;
+                mIndoorMistMesh.reset();
+                if (mistyInterior(store))
+                    findIndoorMist(store, strength);
+            }
+            if (!mIndoorMistMesh)
+                return;
+            auto frame = std::make_shared<Render::DistantLandFrame>();
+            frame->mIndoors = true;
+            frame->mMist = mistBillows();
+            if (!frame->mMist)
+                return;
+            osg::Matrixd inverse;
+            inverse.invert(camera.getViewMatrix());
+            const osg::Vec3d eye = inverse.getTrans();
+            frame->mEye = { eye.x(), eye.y(), eye.z() };
+            frame->mMistSeconds
+                = static_cast<float>(std::fmod(mViewer.getFrameStamp()->getSimulationTime(), 86400.0));
+            mDistantLand = std::move(frame);
+        }
+
+        // Caves, tombs, sewers and ruins, as told by the pieces they are built
+        // of; not homes, shops and the like, where mist would pass for smoke.
+        static bool mistyInterior(const MWWorld::CellStore& store)
+        {
+            const auto& cell = *store.getCell();
+            if (cell.isQuasiExterior())
+                return false;
+            const auto any = [](std::string_view name, std::span<const std::string_view> parts) {
+                return std::ranges::any_of(
+                    parts, [&](std::string_view part) { return name.find(part) != std::string_view::npos; });
+            };
+            static constexpr std::string_view names[] = { "tomb", "catacomb", "sewer", "crypt", "barrow", "cavern",
+                "grotto", "burial", "underworks" };
+            static constexpr std::string_view wild[] = { "cave", "cavern", "grotto", "_mold", "_mud", "_py", "dae_",
+                "dwrv", "_dwe", "strongruin", "sewer", "_sw_", "_swl_", "_swr", "_bm_", "_om_", "barr", "crypt",
+                "crpt", "tomb", "burial", "altar", "ashpit", "_rock", "_stal_", "boulder", "bldr", "_cvr_", "_cvn_",
+                "_ice", "kwama" };
+            static constexpr std::string_view lived[] = { "hlaalu", "redoran", "_de_", "in_t_", "nord_", "common",
+                "_com_", "ashl", "in_r_", "in_c_", "_mh_", "house", "imp", "_v_", "velothi", "shack" };
+            if (any(Misc::StringUtils::lowerCase(cell.getNameId()), names))
+                return true;
+            int ruins = 0, homes = 0, others = 0;
+            for (const auto& ref : store.getReadOnlyStatics().mList)
+            {
+                const std::string_view model = ref.mBase->mModel.getNormalized().value();
+                const std::string_view file = model.substr(model.rfind('/') + 1);
+                // Black squares behind windows and doors, not lava.
+                if (file.starts_with("in_lava") && file.find("cave") == std::string_view::npos)
+                    continue;
+                if (any(file, wild))
+                    ++ruins;
+                else if (file.find("in_") != std::string_view::npos && any(file, lived))
+                    ++homes;
+                else
+                    ++others;
+            }
+            // Nobody may sleep in towns; there it takes more to be a ruin.
+            if (cell.noSleep())
+                return ruins >= 4 && ruins > homes && ruins * 3 > homes + others;
+            return ruins >= 4 && ruins * 8 > homes;
+        }
+
+        // Lays banks along the paths people walk by and between the pieces of the
+        // place, as wide as the room there.
+        void findIndoorMist(const MWWorld::CellStore& store, float strength)
+        {
+            const auto* rays = MWBase::Environment::get().getWorld()->getRayCasting();
+            if (!rays)
+                return;
+            constexpr int walls = MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap;
+            const auto started = std::chrono::steady_clock::now();
+            std::vector<osg::Vec3f> places;
+            const auto* paths = MWBase::Environment::get().getESMStore()->get<ESM::Pathgrid>().search(*store.getCell());
+            if (paths && paths->mPoints.size() > 3)
+            {
+                const auto at = [&](std::size_t i) {
+                    const auto& point = paths->mPoints[i];
+                    return osg::Vec3f(point.mX, point.mY, point.mZ);
+                };
+                for (std::size_t i = 0; i < paths->mPoints.size(); ++i)
+                    places.push_back(at(i));
+                for (const auto& edge : paths->mEdges)
+                {
+                    if (edge.mV0 >= edge.mV1 || edge.mV1 >= paths->mPoints.size())
+                        continue;
+                    const osg::Vec3f from = at(edge.mV0), way = at(edge.mV1) - from;
+                    const int steps = std::min(static_cast<int>(way.length() / 260), 12);
+                    for (int i = 1; i < steps; ++i)
+                        places.push_back(from + way * (static_cast<float>(i) / steps));
+                }
+            }
+            const std::size_t walked = places.size();
+            // Then wherever a piece of the place stands on a floor.
+            for (const auto& ref : store.getReadOnlyStatics().mList)
+            {
+                const auto& position = ref.mData.getPosition().pos;
+                places.emplace_back(position[0], position[1], position[2] + 40);
+            }
+
+            struct Bank
+            {
+                osg::Vec3f mFloor;
+                float mWidth;
+                bool mWater;
+            };
+            std::vector<Bank> banks;
+            const bool water = store.getCell()->hasWater();
+            for (std::size_t number = 0; number < places.size(); ++number)
+            {
+                const osg::Vec3f& place = places[number];
+                constexpr std::size_t most = 600;
+                if (banks.size() >= most)
+                    break;
+                const auto crowded = [&](const osg::Vec3f& spot) {
+                    return std::ranges::any_of(banks, [&](const Bank& bank) {
+                        const osg::Vec3f apart = bank.mFloor - spot;
+                        const float least = std::max(150.f, 0.36f * bank.mWidth);
+                        return std::abs(apart.z()) < 110
+                            && apart.x() * apart.x() + apart.y() * apart.y() < least * least;
+                    });
+                };
+                if (crowded(place))
+                    continue;
+                const auto down = rays->castRay(place + osg::Vec3f(0, 0, 50), place - osg::Vec3f(0, 0, 500), walls);
+                if (!down.mHit || down.mHitNormal.z() < 0.5f)
+                    continue;
+                osg::Vec3f floor = down.mHitPos;
+                const bool wet = water && floor.z() < store.getWaterLevel();
+                if (wet)
+                    floor.z() = store.getWaterLevel();
+                // Not on ledges and roofs: at the height of a path close by.
+                else if (walked > 0 && number >= walked
+                    && std::none_of(places.begin(), places.begin() + walked, [&](const osg::Vec3f& path) {
+                           const osg::Vec3f apart = path - floor;
+                           return std::abs(apart.z()) < 130
+                               && apart.x() * apart.x() + apart.y() * apart.y() < 900.f * 900.f;
+                       }))
+                    continue;
+                // How far the walls are, and which way there is more room.
+                const osg::Vec3f from = floor + osg::Vec3f(0, 0, 45);
+                std::array<float, 8> free{};
+                osg::Vec3f open;
+                for (std::size_t i = 0; i < free.size(); ++i)
+                {
+                    constexpr float reach = 520;
+                    const float angle = i * osg::PIf / 4;
+                    const osg::Vec3f way(std::cos(angle), std::sin(angle), 0);
+                    const auto wall = rays->castRay(from, from + way * reach, walls);
+                    free[i] = wall.mHit ? (wall.mHitPos - from).length() : reach;
+                    open += way * (free[i] / free.size());
+                }
+                std::ranges::sort(free);
+                floor += open * 0.5f;
+                banks.push_back({ floor, std::clamp(1.3f * (free[3] + free[4]), 260.f, 1000.f), wet });
+            }
+            if (banks.empty())
+                return;
+            float lowest = banks[0].mFloor.z(), highest = lowest;
+            for (const auto& bank : banks)
+            {
+                lowest = std::min(lowest, bank.mFloor.z());
+                highest = std::max(highest, bank.mFloor.z());
+            }
+            std::vector<Render::Vertex> vertices;
+            for (std::size_t i = 0; i < banks.size(); ++i)
+            {
+                const auto& bank = banks[i];
+                const float height = std::clamp(0.26f * bank.mWidth, 70.f, 170.f);
+                // Mist sinks: less of it high up in the place.
+                const float up = (bank.mFloor.z() - lowest) / std::max(highest - lowest, 600.f);
+                const float amount = strength * (bank.mWater ? 1.f : 1 - 0.55f * up);
+                for (unsigned corner = 0; corner < 4; ++corner)
+                {
+                    auto& vertex = vertices.emplace_back();
+                    vertex.mPosition = { bank.mWidth, 7, static_cast<float>(i) };
+                    vertex.mUV = { corner == 1 || corner == 2 ? 1.f : 0.f, corner >= 2 ? 1.f : 0.f };
+                    vertex.mMaskUV = { amount, height / bank.mWidth };
+                    vertex.mNormal = { bank.mFloor.x(), bank.mFloor.y(), bank.mFloor.z() + 0.3f * height };
+                }
+            }
+            mIndoorMistMesh = quadMesh(vertices);
+            Log(Debug::Info) << "Interior mist: " << banks.size() << " banks from " << places.size() << " places in "
+                             << std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started)
+                                    .count()
+                             << " ms";
         }
 
         // Banks of mist for the vertex stage to place around the viewer.
@@ -7619,7 +7834,7 @@ namespace MWRender
         {
             if (!mDistantLand || !mDistantLand->mMist || !view.mProjection)
                 return;
-            if (!mPeaksFound)
+            if (!mPeaksFound && !mDistantLand->mIndoors)
             {
                 mPeaksFound = true;
                 findPeaks();
@@ -7644,6 +7859,21 @@ namespace MWRender
             base.mCategory = Render::DrawCategory::Particles;
             std::vector<Render::Draw> mist;
             const auto& amount = mDistantLand->mMistAmount;
+            if (mDistantLand->mIndoors)
+            {
+                // For the frame's clustered lights and the room's own light.
+                base.mLighting = true;
+                base.mClassicFalloff = false;
+                for (const auto& draw : view.mDraws)
+                    if (draw.mLighting)
+                    {
+                        base.mSunAmbient = draw.mSunAmbient;
+                        for (int i = 0; i < 3; ++i)
+                            base.mSunAmbient[i] += 0.3f * draw.mSunDiffuse[i];
+                        break;
+                    }
+                mist.emplace_back(base).mMesh = mIndoorMistMesh->mHandle;
+            }
             if (amount[1] > 0 && mMistMeshes[2] && MWBase::Environment::get().getWorld()->isCellExterior())
                 mist.emplace_back(base).mMesh = mMistMeshes[2]->mHandle;
             if (amount[0] > 0)
@@ -7721,6 +7951,10 @@ namespace MWRender
         // Banks near and far, clouds around mountains.
         std::array<std::unique_ptr<GpuRainMesh>, 3> mMistMeshes;
         bool mPeaksFound = false;
+        // Banks on the floors of the interior mIndoorMistCell, if it has any.
+        std::unique_ptr<GpuRainMesh> mIndoorMistMesh;
+        ESM::RefId mIndoorMistCell;
+        float mIndoorMistStrength = 0;
         osg::ref_ptr<osg::Texture2D> mMistBillows;
         std::shared_ptr<const Render::DistantLandFrame> mDistantLand;
         std::shared_ptr<const Render::WaterLightFrame> mWaterLight;

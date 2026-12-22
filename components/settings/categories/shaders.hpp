@@ -64,6 +64,8 @@ namespace Settings
         SettingValue<bool> mVulkanRainLensDrops{ mIndex, "Shaders", "vulkan rain lens drops" };
         SettingValue<bool> mVulkanDistantLandShade{ mIndex, "Shaders", "vulkan distant land shade" };
         SettingValue<float> mVulkanMist{ mIndex, "Shaders", "vulkan mist", makeClampSanitizerFloat(0, 2) };
+        SettingValue<float> mVulkanInteriorMist{ mIndex, "Shaders", "vulkan interior mist",
+            makeClampSanitizerFloat(0, 2) };
         SettingValue<float> mVulkanCaustics{ mIndex, "Shaders", "vulkan caustics", makeClampSanitizerFloat(0, 1.5f) };
         SettingValue<float> mVulkanWaterClarity{ mIndex, "Shaders", "vulkan water clarity",
             makeClampSanitizerFloat(0, 1) };

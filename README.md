@@ -109,6 +109,8 @@ since then has made it faster outdoors. The physical sky and rain came later sti
 - **Mist** drifts through valleys and over water in the distance, and clouds gather around mountains. It hides how simple
   distant land is and adds depth. Soft sprites rather than ray marching, placed by a map of the world from above.
   Mountains are found by how far they rise above the land around them, so small and large ones both work.
+- **Mist indoors** lies on the floors of caves, tombs, sewers and ruins, lit by nearby lamps. The fork tells these places
+  from homes and shops by the pieces they are built of, so it works with new places from mods too, but it can guess wrong.
 
 ### Distant land
 
