@@ -82,6 +82,14 @@ layout(std140, FRAME_STATE_BINDING) uniform PointShadowState
     // mountains, seconds. mistWind: how far it has drifted.
     vec4 mistState;
     vec4 mistWind;
+    // Light under water (Render::WaterLightFrame, caustics.glsl).
+    // waterFromView: rows of the window view's rotation to world axes, w: the
+    // eye. waterLight: height of the surface, strength, seconds,
+    // clarity (basic.frag, water). waterSun: how
+    // far sunlight is carried sideways per unit of depth.
+    vec4 waterFromView[3];
+    vec4 waterLight;
+    vec4 waterSun;
 }
 pointShadows;
 #endif

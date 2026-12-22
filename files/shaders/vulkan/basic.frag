@@ -234,6 +234,7 @@ float sampleCascade(uint index, vec3 position, vec2 plane)
 }
 
 #include "distantland.glsl"
+#include "caustics.glsl"
 // Set once per fragment by main().
 DistantLand sceneDistantLand = DistantLand(1.0, 1.0);
 
@@ -596,10 +597,15 @@ void main()
         // Default .75 opacity transmits .25 at 128 units and .0625 at 256,
         // rather than leaving an actor-height column about 90% transparent.
         // Zero optical thickness remains clear, without a hard shoreline edge.
-        float transmission = hasBottom ? exp2(-thickness * opacity) : 0.0;
+        vec3 transmission = hasBottom ? vec3(exp2(-thickness * opacity)) : vec3(0.0);
+        // Clear water takes the red out of light first ([Shaders] vulkan water
+        // clarity): shallows show their bed, and turn blue-green with depth.
+        if (hasBottom && (fog.features.x & 512u) != 0u)
+            transmission = mix(transmission, exp2(-thickness * opacity * vec3(0.78, 0.40, 0.42)),
+                pointShadows.waterLight.w);
         bool underwater = dot(viewNormal, -viewPosition) < 0.0;
         if (underwater)
-            transmission = 1.0; // Underwater fog is applied by the scene path.
+            transmission = vec3(1.0); // Underwater fog is applied by the scene path.
         // materialKind: 2, +.25 with a planar reflection texture, +.5 with
         // screen-space reflections (falling back to the planar texture or fog).
         float reflectionKind = materialKind - 2.0;
@@ -664,18 +670,42 @@ void main()
             vec3 refracted = texelFetch(waterSceneColor, bentPixel, 0).rgb;
             if (underwater)
                 refracted = min(refracted * 1.5, vec3(1.0)); // OpenGL brightens the view out.
-            float bodyWeight = (1.0 - fresnel) * (1.0 - transmission);
+            vec3 bodyWeight = (1.0 - fresnel) * (1.0 - transmission);
             result = vec4((reflected * fresnel + bodyColor * bodyWeight) * color.rgb, 1.0);
             prefogged = refracted * ((1.0 - fresnel) * transmission);
         }
         else
         {
-            float bodyWeight = (1.0 - fresnel) * (1.0 - transmission);
+            float bodyWeight = (1.0 - fresnel) * (1.0 - transmission.g);
             float alpha = fresnel + bodyWeight;
             // Straight-alpha blending reproduces reflection + body absorption +
             // transmitted framebuffer color, without copying the scene color.
             result = vec4((reflected * fresnel + bodyColor * bodyWeight) / max(alpha, 1e-6), alpha);
             result.rgb *= color.rgb;
+        }
+        // The sun glittering on the waves.
+        if (!underwater && (fog.features.x & 512u) != 0u && physicalSkyView())
+        {
+            vec3 sun = pointShadows.skySun.xyz;
+            float shining = smoothstep(-0.02, 0.05, sun.z) * clamp(1.0 - 3.0 * pointShadows.skyClouds2.w, 0.0, 1.0);
+            vec3 sunView = pointShadows.waterFromView[0].xyz * sun.x + pointShadows.waterFromView[1].xyz * sun.y
+                + pointShadows.waterFromView[2].xyz * sun.z;
+            // Where the water mirrors land, trees or ships, they hide the sun.
+            const vec3 weights = vec3(0.2126, 0.7152, 0.0722);
+            float sky = dot(physicalSkyHaze(physicalSkyAboveHorizon(normalize(vec3(sun.xy, 0.05)))), weights);
+            shining *= smoothstep(0.35, 0.7, dot(reflected, weights) / max(sky, 0.02));
+            if (shining > 0.0)
+            {
+                vec3 between = normalize(sunView + eyeDirection);
+                float wide = mix(0.07, 0.2, smoothstep(300.0, 9000.0, length(viewPosition)));
+                float square = wide * wide;
+                float slope = clamp(dot(surfaceNormal, between), 0.0, 1.0);
+                float lobe = slope * slope * (square - 1.0) + 1.0;
+                float mirror = .02037 + .97963 * pow(1.0 - clamp(dot(eyeDirection, between), 0.0, 1.0), 5.0);
+                float glint = min(square / (3.14159 * lobe * lobe) * mirror * 0.5, 3.0) * shining;
+                result.rgb = cloudToDisplay(cloudToLinear(result.rgb)
+                    + cloudToLinear(pointShadows.skyCloudSun.rgb) * glint);
+            }
         }
         // Ring highlight, subdued where the surface is see-through.
         vec3 rainSpecular = abs(rainRipple.w) * .5 * mix(vec3(length(skyDiffuse.rgb)), vec3(1.0), .05)
@@ -818,6 +848,9 @@ void main()
         result.rgb = max(result.rgb - sunlight, vec3(0.0)) * screenAmbientOcclusion(viewPosition, occlusionSlope)
             + min(sunlight, result.rgb);
     }
+    if (receivesShadows)
+        result.rgb = max(result.rgb + (sampled.rgb * sunDiffuseColor + sunSpecularColor)
+            * (waterCaustics(viewPosition) - 1.0), vec3(0.0));
     // Vertices facing away from the sun carry no sunlight to shadow.
     if (receivesShadows && shadows.flags.x > 0u
         && (any(notEqual(sunDiffuseColor, vec3(0.0))) || any(notEqual(sunSpecularColor, vec3(0.0)))))

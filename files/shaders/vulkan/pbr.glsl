@@ -297,6 +297,8 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, mat2 t
             shadowing *= wpbrSelfShadow(pbrNormal, pbrSurfaceUV, sunDirection);
     }
 
+    data.sunDiffuse.rgb *= waterCaustics(viewPosition);
+
     WetLayer wet = wetSurface(s, geometric, data.sunAmbient.rgb, (flags & PbrFlagFoliage) != 0u);
     vec3 result = wpbrShade(s, data, shadowing) * (1.0 - wet.held) + wet.reflected;
     // Emission is modulated by albedo, as in the original.

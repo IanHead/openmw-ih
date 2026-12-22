@@ -540,8 +540,8 @@ namespace MWRender::Vulkan
         // 15-16: clustered lighting grid and index list (clusteredlighting.hpp).
         // 18-21: physical sky view table, star map, Masser and Secunda.
         // 28: the sun's rays between the clouds (skyrays.comp).
-        // 29-30: shade on distant land (distantland.comp), 31 its relief, 32 mist.
-        constexpr unsigned DataBindingCount = 33;
+        // 29-30: shade on distant land (distantland.comp), 31 its relief, 32 mist, 33 caustics.
+        constexpr unsigned DataBindingCount = 34;
         constexpr bool isDataStorageBinding(unsigned binding)
         {
             return binding < 2 || binding == 15 || binding == 16;
@@ -1265,6 +1265,7 @@ namespace MWRender::Vulkan
                 std::array<float, 2> mWeights{};
                 std::shared_ptr<const Render::DistantLandFrame> mFrame;
             } mDistantLand;
+            std::shared_ptr<const Render::WaterLightFrame> mWaterLight;
             bool ensureDistantLand();
             void destroyDistantLand() noexcept;
             void planDistantLand();
@@ -2166,7 +2167,7 @@ namespace MWRender::Vulkan
             // 25 rain cover map (the rain's vertex stage reads 12 and 25 too),
             // 26-27 the previous frame's depth and colour for wet ground,
             // 28 the sun's rays between the clouds, 29-31 distant land (mist's
-            // vertex stage reads its maps), 32 mist.
+            // vertex stage reads its maps), 32 mist, 33 caustics.
             std::array<VkDescriptorSetLayoutBinding, DataBindingCount> dataBindings{};
             for (unsigned i = 0; i < dataBindings.size(); ++i)
             {
@@ -3569,12 +3570,16 @@ namespace MWRender::Vulkan
                 std::array<float, 4> mDistantEye{};
                 std::array<float, 4> mMistState{};
                 std::array<float, 4> mMistWind{};
+                // Light under water (Render::WaterLightFrame).
+                std::array<std::array<float, 4>, 3> mWaterFromView{};
+                std::array<float, 4> mWaterLight{};
+                std::array<float, 4> mWaterSun{};
             } data;
             static_assert(Render::PointShadowSet::MaxLights % 4 == 0);
             static_assert(sizeof(PointShadowData)
                 == 16 * Render::PointShadowSet::MaxLights + 64 + 16 + 16 + 4 * Render::PointShadowSet::MaxLights + 16
                     + 7 * 16 + 9 * 16 + 64 + 3 * 16 + 3 * 16 + 3 * 16 * Render::PhysicalSkyFrame::MaxSprites
-                    + 9 * 16);
+                    + 14 * 16);
             mSky.mFrame.reset();
             for (const auto& pass : passes)
                 if (pass.mPhysicalSky)
@@ -3597,6 +3602,17 @@ namespace MWRender::Vulkan
                         data.mSkySprites = sky.mSprites;
                         data.mSkySpriteBounds = sky.mSpriteBounds;
                     }
+                    break;
+                }
+            mWaterLight.reset();
+            for (const auto& pass : passes)
+                if (pass.mWaterLight)
+                {
+                    mWaterLight = pass.mWaterLight;
+                    data.mWaterFromView = mWaterLight->mWorldFromView;
+                    data.mWaterLight = { mWaterLight->mHeight, mWaterLight->mStrength, mWaterLight->mSeconds,
+                        mWaterLight->mClarity };
+                    data.mWaterSun = { mWaterLight->mShift[0], mWaterLight->mShift[1], 0, 0 };
                     break;
                 }
             mDistantLand.mFrame.reset();
@@ -5604,6 +5620,9 @@ namespace MWRender::Vulkan
                         mDistantLand.mFrame && mDistantLand.mFrame->mCrags
                             ? mTextures.get(mDistantLand.mFrame->mCrags)
                             : nullptr);
+                else if (i == 33)
+                    write.pImageInfo = bindImage(
+                        i, mWaterLight && mWaterLight->mCaustics ? mTextures.get(mWaterLight->mCaustics) : nullptr);
                 else if (i == 32)
                     write.pImageInfo = bindImage(i,
                         mDistantLand.mFrame && mDistantLand.mFrame->mMist ? mTextures.get(mDistantLand.mFrame->mMist)

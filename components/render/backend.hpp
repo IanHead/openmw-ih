@@ -785,6 +785,17 @@ namespace Render
         float mMistSeconds = 0;
     };
 
+    // Sunlight under water, seen from the window (caustics.glsl).
+    struct WaterLightFrame
+    {
+        TextureHandle mCaustics{};
+        // Rows of the view-space to world rotation, w: the eye.
+        std::array<std::array<float, 4>, 3> mWorldFromView{};
+        float mHeight = 0, mStrength = 0, mSeconds = 0, mClarity = 0;
+        // Sideways shift of the refracted sunlight per unit of depth.
+        std::array<float, 2> mShift{};
+    };
+
     struct SceneEnvironment
     {
         // View-space position dotted with xyz gives a world-Z displacement.
@@ -830,6 +841,8 @@ namespace Render
         inline constexpr std::uint32_t PhysicalSky = 128;
         // The view's distant surfaces take the frame's Pass::mDistantLand.
         inline constexpr std::uint32_t DistantLand = 256;
+        // Sunlight under water takes the frame's Pass::mWaterLight.
+        inline constexpr std::uint32_t Caustics = 512;
         // Developer diagnostics (OPENMW_VULKAN_FEATURE_CYCLE): skip sun shadow
         // sampling; shade lit surfaces as plain albedo.
         inline constexpr std::uint32_t DebugNoSunShadows = 1u << 30;
@@ -899,6 +912,7 @@ namespace Render
         // The frame's physical sky (see PhysicalSkyFrame); the first set wins.
         std::shared_ptr<const PhysicalSkyFrame> mPhysicalSky{};
         std::shared_ptr<const DistantLandFrame> mDistantLand{};
+        std::shared_ptr<const WaterLightFrame> mWaterLight{};
         // Clustered point lighting for this pass's lit draws. The first set in
         // the frame is used; passes carrying it share one grid. Other passes
         // keep per-draw light lists.
@@ -1163,7 +1177,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 47;
+    inline constexpr std::uint32_t BackendAbi = 48;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

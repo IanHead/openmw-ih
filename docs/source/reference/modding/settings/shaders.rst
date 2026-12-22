@@ -389,6 +389,27 @@ Shaders Settings
    run VAIO's sky in the post-processing chain.
 
 .. omw-setting::
+   :title: vulkan water clarity
+   :type: float32
+   :range: 0 to 1
+   :default: 1.0
+
+   Vulkan renderer only. At 0, water dims everything below it alike. At 1, it
+   takes out red light first, so that shallows show their bed and turn blue-green
+   with depth. Takes effect on the next frame.
+
+.. omw-setting::
+   :title: vulkan caustics
+   :type: float32
+   :range: 0 to 1.5
+   :default: 1.0
+
+   Vulkan renderer only. How bright the moving lines of light are that waves cast
+   on the bed and on everything else under water. They are part of the sunlight,
+   so they follow the sun and keep out of shadows. Zero turns them off. Takes
+   effect on the next frame.
+
+.. omw-setting::
    :title: vulkan mist
    :type: float32
    :range: 0 to 2

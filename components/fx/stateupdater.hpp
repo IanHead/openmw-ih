@@ -106,6 +106,7 @@ namespace Fx
         float getWaterHeight() const { return mData.get<WaterHeight>(); }
 
         void setIsWaterEnabled(bool enabled) { mData.get<IsWaterEnabled>() = enabled; }
+        bool getIsWaterEnabled() const { return mData.get<IsWaterEnabled>(); }
 
         void setSimulationTime(float time) { mData.get<SimulationTime>() = time; }
 

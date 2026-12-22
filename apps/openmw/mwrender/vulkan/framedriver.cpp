@@ -6086,6 +6086,7 @@ namespace MWRender
                 preparePhysicalSky(post);
                 prepareRain(post, *camera);
                 prepareDistantLand(post, *camera);
+                prepareWaterLight(post, *camera);
             }
             mProjections.beginFrame();
             mTransforms.beginFrame();
@@ -6212,6 +6213,11 @@ namespace MWRender
                         mPasses.back().mDistantLand = mDistantLand;
                         if (Settings::shaders().mVulkanDistantLandShade)
                             mPasses.back().mEnvironment.mFeatures[0] |= Render::SceneFeature::DistantLand;
+                    }
+                    if (mWaterLight && view.mWindow)
+                    {
+                        mPasses.back().mWaterLight = mWaterLight;
+                        mPasses.back().mEnvironment.mFeatures[0] |= Render::SceneFeature::Caustics;
                     }
                     if (mRain && view.mWindow)
                     {
@@ -7201,6 +7207,56 @@ namespace MWRender
             mDistantLand = std::move(frame);
         }
 
+        void prepareWaterLight(PostProcessor* post, const osg::Camera& camera)
+        {
+            mWaterLight.reset();
+            const float strength = Settings::shaders().mVulkanCaustics;
+            const float clarity = Settings::shaders().mVulkanWaterClarity;
+            if (!post || (strength <= 0 && clarity <= 0) || !post->getStateUpdater()->getIsWaterEnabled())
+                return;
+            const auto& updater = *post->getStateUpdater();
+            auto frame = std::make_shared<Render::WaterLightFrame>();
+            osg::Vec3f sun(0, 0, 1);
+            if (mFrameExterior)
+            {
+                const osg::Vec4f direction = updater.getSunPos();
+                sun.set(direction.x(), direction.y(), std::abs(direction.z()));
+                // Clouds spread the light; by night there is hardly any.
+                static constexpr std::array<float, 10> clear{ 1, 0.8f, 0.12f, 0.2f, 0.12f, 0.1f, 0.15f, 0.12f, 0.25f,
+                    0.1f };
+                frame->mStrength = skyWeatherBlend(clear, updater.getWeatherId(), updater.getNextWeatherId(),
+                                       std::clamp(updater.getWeatherTransition(), 0.f, 1.f))
+                    * (0.25f + 0.75f * std::clamp(direction.z() * 4, 0.f, 1.f));
+            }
+            else
+                frame->mStrength = 0.6f;
+            frame->mStrength *= strength;
+            frame->mClarity = clarity;
+            sun.normalize();
+            // Water bends it towards straight down.
+            const osg::Vec2f across(sun.x() / 1.333f, sun.y() / 1.333f);
+            const float down = std::sqrt(std::max(1 - across.length2(), 0.1f));
+            frame->mShift = { across.x() / down, across.y() / down };
+            if (!mCaustics)
+            {
+                mCaustics = loadSkyTexture("textures/omw/water/caustics.png", false);
+                mCaustics->setWrap(osg::Texture::WRAP_T, osg::Texture::REPEAT);
+                mCaustics->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR_MIPMAP_LINEAR);
+            }
+            frame->mCaustics = texture(mCaustics.get(), false);
+            if (!frame->mCaustics)
+                return;
+            osg::Matrixd inverse;
+            inverse.invert(camera.getViewMatrix());
+            for (int row = 0; row < 3; ++row)
+                frame->mWorldFromView[row] = { static_cast<float>(inverse(0, row)), static_cast<float>(inverse(1, row)),
+                    static_cast<float>(inverse(2, row)), static_cast<float>(inverse(3, row)) };
+            frame->mHeight = updater.getWaterHeight();
+            frame->mSeconds
+                = static_cast<float>(std::fmod(mViewer.getFrameStamp()->getSimulationTime(), 1000.0));
+            mWaterLight = std::move(frame);
+        }
+
         void prepareRain(PostProcessor* post, const osg::Camera& camera)
         {
             mRain.reset();
@@ -7667,6 +7723,8 @@ namespace MWRender
         bool mPeaksFound = false;
         osg::ref_ptr<osg::Texture2D> mMistBillows;
         std::shared_ptr<const Render::DistantLandFrame> mDistantLand;
+        std::shared_ptr<const Render::WaterLightFrame> mWaterLight;
+        osg::ref_ptr<osg::Texture2D> mCaustics;
         osg::ref_ptr<osg::Texture2D> mDistantLandMap, mDistantCrags;
         osg::Vec3d mDistantLandEye;
         std::uint64_t mDistantLandSerial = 0;

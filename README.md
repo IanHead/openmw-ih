@@ -106,6 +106,19 @@ since then has made it faster outdoors. The physical sky and rain came later sti
 - **Rain** drawn by the renderer in place of the original particles, which fell through roofs. A map of the world from
   above keeps sheltered places dry. Outdoor surfaces darken, gather puddles and dry out again.
 
+- **Mist** drifts through valleys and over water in the distance, and clouds gather around mountains. It hides how simple
+  distant land is and adds depth. Soft sprites rather than ray marching, placed by a map of the world from above.
+  Mountains are found by how far they rise above the land around them, so small and large ones both work.
+
+### Distant land
+
+Past the reach of the shadow maps, Morrowind's hills look like smooth clay, most of all at dawn and dusk.
+
+- **Shade and shadows** come from a map of the world drawn from above. It is updated a little each frame, so it costs one
+  lookup per pixel and stays still when the camera turns, unlike screen-space shadows.
+- **Relief** from a simulated eroded landscape is laid over distant ground and rocks at two sizes. It isn't the true
+  shape of the land, only a believable one. Beaches are left smooth, and it fades out close by.
+
 Whole-frame times for the sky, on the same machine and resolution as above, on 22 December 2026. "Original" is Vulkan
 with the game's own sky:
 
@@ -123,6 +136,11 @@ Wet ground costs more as well: about 2 ms over land at dusk after rain. `vulkan 
 
 Reflections can be planar (the scene drawn twice), screen-space, or a mix of the two, which is the default. A mix avoids
 most of the cost of the second drawing while still reflecting what is off screen.
+
+- **Caustics** are part of the sunlight instead of an effect on the surface. They keep out of shadows, fall on swimmers
+  as well as the bed, and show from above and below. The pattern was baked from light refracted through waves. The idea
+  came from Rafael's Shader Pack; the method and the texture are this fork's own.
+- **Clearer water** absorbs red light first, so shallows show their bed and turn blue-green with depth.
 
 ### Feel
 
