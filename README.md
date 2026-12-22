@@ -1,148 +1,114 @@
-OpenMW
-======
+# openmw-ih
 
-OpenMW is an open-source open-world RPG game engine that supports playing Morrowind by Bethesda Softworks. You need to own the game for OpenMW to play Morrowind.
+A personal fork of [OpenMW](https://openmw.org), the open-source engine for *The Elder Scrolls III: Morrowind*, focused
+on Vulkan rendering performance. It makes trade-offs to get there, so it probably won't suit everyone. If you want
+something stable and widely tested, use [OpenMW](https://openmw.org) itself.
 
-OpenMW also comes with OpenMW-CS, a replacement for Bethesda's Construction Set.
+It builds on [OpenMW Enhanced](https://github.com/acidpointer/openmw-enhanced) by acidpointer, which adds occlusion
+culling, packaging and a LuaJIT with better garbage collection to OpenMW 0.53. The Vulkan renderer is experimental and
+has to be switched on; the OpenGL renderer is still the default.
 
-* Version: 0.53.0
-* License: GPLv3 (see [LICENSE](https://gitlab.com/OpenMW/openmw/-/raw/master/LICENSE) for more information)
-* Website: https://www.openmw.org
-* IRC: [#openmw on irc.libera.chat](https://web.libera.chat/#openmw)
-* Discord: [official server](https://discord.com/servers/openmw-260439894298460160)
-* Matrix #openmw-space:openmw.org
-* _Note_: IRC, Discord, and Matrix are bridged to each other.
+> This project is unofficial. Please report problems with this fork here, not to the OpenMW team.
+> You need your own copy of Morrowind to play.
 
-OpenMW Enhanced Notes
----------------------
+![Sunset over Balmora, with rays of sun between the clouds](enhanced/docs/images/sky-sunset.jpg)
 
-This fork carries AppImage/build infrastructure in `enhanced/` and selected
-engine patchsets on top of upstream OpenMW. The occlusion-culling patchset was
-split from `https://github.com/sableeyed/openmwocclusion-linux.git`, which is
-used only as an external reference/source and is not vendored as a Git
-repository.
+| Fair weather | Thunderstorm |
+|---|---|
+| ![Clouds over the hills at noon](enhanced/docs/images/sky-noon.jpg) | ![Rain under heavy cloud](enhanced/docs/images/sky-storm.jpg) |
 
-Occlusion culling is enabled by default in this fork. To verify it at runtime,
-set `occlusion debug messages = true` under `[Occlusion]` in
-`~/.config/openmw/openmw-enhanced.cfg`; the log should periodically print
-`OcclusionCull` statistics while in exterior cells.
+## What the Vulkan renderer adds
 
-The Arch package and Linux AppImage ship sandboxed LuaJIT with Good GC by
-default. This is an adoption of OwnlyMe’s third-party patchset. OpenMW Enhanced
-maintainer acidpointer integrated it and claims no original authorship.
-[OwnlyMe’s `openmw-lua-unleashed` repository](https://github.com/ownlyme/openmw-lua-unleashed) ·
-[Exact patch provenance](enhanced/patches/catalog/luajit-good-gc.toml).
+**Performance**
+- Bindless textures, merged draw calls, characters animated on the GPU, and skipping objects whose shadows nobody can see.
+- Optimised meshes and compiled shaders, cached on disk.
+- AMD FSR 3.1 upscaling and frame generation (optional).
 
-Font Licenses:
-* DejaVuLGCSansMono.ttf: custom (see [files/data/fonts/DejaVuFontLicense.txt](https://gitlab.com/OpenMW/openmw/-/raw/master/files/data/fonts/DejaVuFontLicense.txt) for more information)
-* DemonicLetters.ttf: SIL Open Font License (see [files/data/fonts/DemonicLettersFontLicense.txt](https://gitlab.com/OpenMW/openmw/-/raw/master/files/data/fonts/DemonicLettersFontLicense.txt) for more information)
-* MysticCards.ttf: SIL Open Font License (see [files/data/fonts/MysticCardsFontLicense.txt](https://gitlab.com/OpenMW/openmw/-/raw/master/files/data/fonts/MysticCardsFontLicense.txt) for more information)
+**Sky and weather**
+- A physically based atmosphere through the day and night, with stars, Masser and Secunda.
+- Clouds made from photographs and lit again by the game's own sun, sky and moons: wispy cirrus, drifting
+  fair-weather clouds, broken decks, overcast and storm towers. No ray marching.
+- Crepuscular rays between the clouds, and fog that takes the colour of the sky behind it.
+- Rain drawn by the renderer: lit streaks, splashes and distant sheets, with nothing falling under roofs. Surfaces
+  darken, turn glossy and gather puddles, then dry.
 
-Current Status
---------------
+**Light and materials**
+- Physically based shading for every lit surface, a port of
+  [OpenMW-PBR](https://github.com/wareya/OpenMW-PBR) by wareya, with parallax occlusion mapping.
+- Sun shadows that are crisp near what casts them and soften with distance, and shadows from up to 16 lamps and fires.
+- Flames that move, and make their light and shadows waver.
+- Optional ambient occlusion and clustered lighting.
+- Objects that blend into the terrain they stand on.
+- Planar, screen-space or hybrid water reflections.
 
-The main quests in Morrowind, Tribunal and Bloodmoon are all completable. Some issues with side quests are to be expected (but rare). Check the [bug tracker](https://gitlab.com/OpenMW/openmw/-/issues/?milestone_title=openmw-1.0) for a list of issues we need to resolve before the "1.0" release. Even before the "1.0" release, however, OpenMW boasts some new [features](https://wiki.openmw.org/index.php?title=Features), such as improved graphics and user interfaces.
+**With either renderer**
+- Smoother transitions between animations.
 
-Pre-existing modifications created for the original Morrowind engine can be hit-and-miss. The OpenMW script compiler performs more thorough error-checking than Morrowind does, meaning that a mod created for Morrowind may not necessarily run in OpenMW. Some mods also rely on quirky behaviour or engine bugs in order to work. We are considering such compatibility issues on a case-by-case basis - in some cases adding a workaround to OpenMW may be feasible, in other cases fixing the mod will be the only option. If you know of any mods that work or don't work, feel free to add them to the [Mod status](https://wiki.openmw.org/index.php?title=Mod_status) wiki page.
+## Trade-offs
 
-Platform Support
-------------------
+- **Narrow testing.** It is developed and played on Linux with a Radeon RX 6700 XT. Other graphics cards and systems
+  have had far less testing.
+- **Vulkan first.** New graphics features are written for Vulkan only. OpenGL keeps its original sky, rain and lighting.
+- **Some shaders overlap.** Don't add a sky or ambient occlusion post-processing shader on top of the built-in ones.
+- **Its own look.** The sky, rain and materials are not meant to match the original game's.
+- **Things change.** Settings and defaults follow one person's taste. Keep backups of your saves.
 
-The officially supported platforms at this time are:
+## Using it
 
-- Windows 10 or later
-- macOS 14.8 or later
-- Linux
+Turn on the Vulkan renderer in `settings.cfg` (on Linux, `~/.config/openmw/settings.cfg`) and restart:
 
-We do not support 32-bit platforms.
+```ini
+[Video]
+renderer = vulkan
+```
 
-We welcome efforts to add more supported platforms!
+The first start compiles shaders and prepares meshes, so it takes longer. Some options, such as FSR and
+physically based materials, are in the in-game settings window. The rest go in `settings.cfg`:
+[`files/settings-default.cfg`](files/settings-default.cfg) describes them all, with the sky and rain ones under
+`[Shaders]`.
 
-Getting Started
----------------
+## Building on Linux
 
-* [Installation instructions](https://openmw.readthedocs.io/en/latest/manuals/installation/index.html)
-* [Build from source](https://wiki.openmw.org/index.php?title=Development_Environment_Setup)
-* [Report a bug](https://gitlab.com/OpenMW/openmw/issues) - read the [guidelines](https://wiki.openmw.org/index.php?title=Bug_Reporting_Guidelines) before submitting your first bug!
-* [Known issues](https://gitlab.com/OpenMW/openmw/issues?label_name%5B%5D=Bug)
+```sh
+./enhanced/scripts/build-host-deps.sh       # once: OpenSceneGraph, Bullet, Recast, linuxdeploy
+./enhanced/scripts/build-appimage-host.sh   # .build/native/dist/OpenMW-Enhanced-x86_64.AppImage
+```
 
-Contributing
----------
+This AppImage needs the glibc of the machine it was built on, or newer.
+[`enhanced/README.md`](enhanced/README.md) covers portable and Arch Linux builds.
 
-Not sure what to do with all your free time? OpenMW is always looking for new contributions. [See here for how to contribute.](./CONTRIBUTING.md)
+Where things are:
 
-The data path
--------------
+| Path | Contents |
+|---|---|
+| `apps/openmw/mwrender/vulkan/` | the Vulkan backend and frame driver |
+| `components/render/` | the interface between the engine and a renderer |
+| `files/shaders/vulkan/` | its shaders |
+| `enhanced/tools/cloudbake/` | tools that turn photographs into the sky's cloud textures |
+| `enhanced/` | build and packaging scripts, patches |
 
-The data path tells OpenMW where to find your Morrowind files. If you run the launcher, OpenMW should be able to pick up the location of these files on its own, if both Morrowind and OpenMW are installed properly (installing Morrowind under WINE is considered a proper install).
+## Credits
 
-Command line options
---------------------
+- The [OpenMW team](AUTHORS.md), for the engine.
+- [acidpointer](https://github.com/acidpointer/openmw-enhanced), for OpenMW Enhanced, and
+  [sableeyed](https://github.com/sableeyed/openmwocclusion-linux), for the occlusion culling it started from.
+- [OwnlyMe](https://github.com/ownlyme/openmw-lua-unleashed), for the LuaJIT Good GC patch
+  ([provenance](enhanced/patches/catalog/luajit-good-gc.toml)).
+- [wareya](https://github.com/wareya/OpenMW-PBR), for OpenMW-PBR ([details](files/shaders/vulkan/PBR-CREDITS.md)).
+- Rafael's Shader Pack, whose VAIO shader the atmosphere, fog, star map and moons are ported from.
+- [Poly Haven](https://polyhaven.com) and photographers on Wikimedia Commons, for the clouds
+  ([full list](files/data/textures/omw/sky/CREDITS.md)).
+- AMD, for [FidelityFX](extern/fidelityfx/PATCHES.md), and Arseny Kapoulkine, for meshoptimizer.
 
-    Syntax: openmw <options>
-    Allowed options:
-      --config arg                          additional config directories
-      --replace arg                         settings where the values from the
-                                            current source should replace those
-                                            from lower-priority sources instead of
-                                            being appended
-      --user-data arg                       set user data directory (used for
-                                            saves, screenshots, etc)
-      --resources arg (=resources)          set resources directory
-      --help                                print help message
-      --version                             print version information and quit
-      --data arg (=data)                    set data directories (later directories
-                                            have higher priority)
-      --data-local arg                      set local data directory (highest
-                                            priority)
-      --fallback-archive arg (=fallback-archive)
-                                            set fallback BSA archives (later
-                                            archives have higher priority)
-      --start arg                           set initial cell
-      --content arg                         content file(s): esm/esp, or
-                                            omwgame/omwaddon/omwscripts
-      --groundcover arg                     groundcover content file(s): esm/esp,
-                                            or omwgame/omwaddon
-      --no-sound [=arg(=1)] (=0)            disable all sounds
-      --script-all [=arg(=1)] (=0)          compile all scripts (excluding dialogue
-                                            scripts) at startup
-      --script-all-dialogue [=arg(=1)] (=0) compile all dialogue scripts at startup
-      --script-console [=arg(=1)] (=0)      enable console-only script
-                                            functionality
-      --script-run arg                      select a file containing a list of
-                                            console commands that is executed on
-                                            startup
-      --script-warn [=arg(=1)] (=1)         handling of warnings when compiling
-                                            scripts
-                                            0 - ignore warnings
-                                            1 - show warnings but consider script as
-                                            correctly compiled anyway
-                                            2 - treat warnings as errors
-      --load-savegame arg                   load a save game file on game startup
-                                            (specify an absolute filename or a
-                                            filename relative to the current
-                                            working directory)
-      --skip-menu [=arg(=1)] (=0)           skip main menu on game startup
-      --new-game [=arg(=1)] (=0)            run new game sequence (ignored if
-                                            skip-menu=0)
-      --encoding arg (=win1252)             Character encoding used in OpenMW game
-                                            messages:
+Much of this fork's code was written with Claude, an AI assistant.
 
-                                            win1250 - Central and Eastern European
-                                            such as Polish, Czech, Slovak,
-                                            Hungarian, Slovene, Bosnian, Croatian,
-                                            Serbian (Latin script), Romanian and
-                                            Albanian languages
+## Licence
 
-                                            win1251 - Cyrillic alphabet such as
-                                            Russian, Bulgarian, Serbian Cyrillic
-                                            and other languages
+GPLv3, like OpenMW; see [LICENSE](LICENSE). Some files carry their own compatible licences:
 
-                                            win1252 - Western European (Latin)
-                                            alphabet, used by default
-      --fallback arg                        fallback values
-      --no-grab [=arg(=1)] (=0)             Don't grab mouse cursor
-      --export-fonts [=arg(=1)] (=0)        Export Morrowind .fnt fonts to PNG
-                                            image and XML file in current directory
-      --activate-dist arg (=-1)             activation distance override
-      --random-seed arg (=<impl defined>)   seed value for random number generator
+- `extern/fidelityfx/` and `extern/meshoptimizer/`: MIT.
+- `files/data/textures/omw/sky/cloud_sprites.png`: CC BY-SA 4.0
+  ([credits](files/data/textures/omw/sky/CREDITS.md)).
+- Fonts: [DejaVu](files/data/fonts/DejaVuFontLicense.txt),
+  [Demonic Letters](files/data/fonts/DemonicLettersFontLicense.txt) and
+  [Mystic Cards](files/data/fonts/MysticCardsFontLicense.txt).
