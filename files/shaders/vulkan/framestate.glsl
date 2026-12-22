@@ -68,6 +68,16 @@ layout(std140, FRAME_STATE_BINDING) uniform PointShadowState
     vec4 skyCloudSun;
     vec4 skySprites[48];
     vec4 skySpriteBounds[24];
+    // Shade on distant land (Render::DistantLandFrame, distantland.glsl).
+    // distantFromView: rows of the window view's rotation to world axes.
+    // distantMap: the eye's place on each of two maps, map widths per world
+    // unit, weight. distantState: eye height, distance the shade begins at,
+    // height of the water, strength of the ambient shade.
+    vec4 distantFromView[3];
+    vec4 distantMap[2];
+    // distantEye: the eye's place in the world; w: strength of the crags.
+    vec4 distantState;
+    vec4 distantEye;
 }
 pointShadows;
 #endif

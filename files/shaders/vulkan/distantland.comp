@@ -1,0 +1,79 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Distant land (Render::DistantLandFrame): what the sun and the sky reach, for
+// every place on a map of the world seen from above. Worked out a few rows a
+// frame, and only when the sun or the map has moved; distantland.glsl reads it.
+layout(local_size_x = 8, local_size_y = 8) in;
+// R: height above which the sun shines. G: half the height over which its edge
+// is soft. B, A: mean height close by and farther around. World units.
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 1) uniform sampler2D overheadDepth;
+layout(push_constant) uniform Parameters
+{
+    vec4 sun; // xy: unit direction towards it on the map, z: its slope, w: units per texel
+    vec4 map; // x: height of depth zero, y: height spanned, z: first row
+}
+parameters;
+
+float heightAt(ivec2 texel)
+{
+    texel = clamp(texel, ivec2(0), textureSize(overheadDepth, 0) - 1);
+    return parameters.map.x - texelFetch(overheadDepth, texel, 0).r * parameters.map.y;
+}
+
+float smoothHeightAt(vec2 place)
+{
+    vec2 base = floor(place - 0.5);
+    vec2 blend = place - 0.5 - base;
+    ivec2 texel = ivec2(base);
+    return mix(mix(heightAt(texel), heightAt(texel + ivec2(1, 0)), blend.x),
+        mix(heightAt(texel + ivec2(0, 1)), heightAt(texel + ivec2(1, 1)), blend.x), blend.y);
+}
+
+float meanHeight(vec2 place, float radius, int count, float own)
+{
+    float sum = 0.0;
+    for (int i = 0; i < count; ++i)
+    {
+        float angle = float(i) * 2.39996323;
+        vec2 offset = vec2(cos(angle), sin(angle)) * sqrt((float(i) + 0.5) / float(count)) * radius;
+        // One spire or pit must not outweigh all the rest.
+        sum += clamp(heightAt(ivec2(floor(place + offset))) - own, -1.5 * radius * parameters.sun.w,
+            1.5 * radius * parameters.sun.w);
+    }
+    return own + sum / float(count);
+}
+
+void main()
+{
+    ivec2 texel = ivec2(gl_GlobalInvocationID.xy) + ivec2(0, int(parameters.map.z));
+    if (any(greaterThanEqual(texel, imageSize(result))))
+        return;
+    vec2 place = vec2(texel) + 0.5;
+    float own = heightAt(texel);
+    float unit = parameters.sun.w;
+    float rise = parameters.sun.z * unit;
+
+    // Towards the sun, in steps that grow with distance.
+    float lit = -1e4;
+    float softness = 1.0;
+    const int steps = 88;
+    for (int i = 1; i <= steps; ++i)
+    {
+        float t = float(i) * (1.0 + 0.022 * float(i));
+        vec2 at = place + parameters.sun.xy * t;
+        if (any(lessThan(at, vec2(0.0))) || any(greaterThanEqual(at, vec2(textureSize(overheadDepth, 0)))))
+            break;
+        float edge = (i <= 24 ? smoothHeightAt(at) : heightAt(ivec2(at))) - t * rise;
+        if (edge > lit)
+        {
+            lit = edge;
+            softness = t;
+        }
+    }
+    // The sun's edge blurs with distance (much wider than its true half
+    // degree: the map is coarse, and hard edges far away look wrong).
+    float penumbra = 0.4 * unit * max(parameters.sun.z, 0.3) + softness * unit * 0.03;
+    imageStore(result, texel,
+        vec4(lit, penumbra, meanHeight(place, 420.0 / unit, 20, own), meanHeight(place, 2200.0 / unit, 32, own)));
+}

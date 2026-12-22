@@ -4,6 +4,7 @@
 #include <osg/Camera>
 #include <osg/Texture2D>
 
+#include <array>
 #include <chrono>
 
 namespace MWRender
@@ -27,28 +28,40 @@ namespace MWRender
         static bool nativeCover();
     };
 
-    // The world seen from straight above, as a depth map around the camera:
-    // what lies below its surface is sheltered from the rain. Vulkan only (the
-    // frame driver finds the camera by name). It is redrawn when the viewer
-    // has moved on, and now and then for objects that have loaded since.
-    class RainOcclusion
+    // The world seen from straight above, as a depth map around the camera.
+    // Vulkan only (the frame driver finds the camera by name). It is redrawn
+    // when the viewer has moved on, and now and then for objects that have
+    // loaded since.
+    class OverheadMap
     {
     public:
-        static constexpr const char* CameraName = "Rain cover";
-        static constexpr int Resolution = 2048;
-        // World units across the map, and above and below the viewer.
-        static constexpr double Extent = 8192;
-        static constexpr double Reach = 8192;
+        struct Spec
+        {
+            const char* mName;
+            int mResolution;
+            // World units across the map, and that it moves by.
+            double mExtent;
+            double mStep;
+            // Heights it spans: around the viewer, or fixed in the world.
+            double mAbove;
+            double mBelow;
+            bool mFollowHeight;
+            // Objects smaller than this many texels are left out.
+            float mSmallest;
+            // Milliseconds between redraws after a move: at first, then, at last.
+            std::array<int, 3> mPatience;
+        };
 
-        RainOcclusion(osg::Group* sceneNode, osg::Group* rootNode, osg::Camera* sceneCamera);
-        ~RainOcclusion();
-        RainOcclusion(const RainOcclusion&) = delete;
-        RainOcclusion& operator=(const RainOcclusion&) = delete;
+        OverheadMap(const Spec& spec, osg::Group* sceneNode, osg::Group* rootNode, osg::Camera* sceneCamera);
+        ~OverheadMap();
+        OverheadMap(const OverheadMap&) = delete;
+        OverheadMap& operator=(const OverheadMap&) = delete;
 
         // Before the frame's cull traversal.
         void update(bool wanted);
 
     private:
+        const Spec& mSpec;
         osg::Group* mRootNode;
         osg::Camera* mSceneCamera;
         osg::ref_ptr<osg::Camera> mCamera;
@@ -56,6 +69,29 @@ namespace MWRender
         std::chrono::steady_clock::time_point mDrawn{};
         unsigned mSettled = 0;
         bool mValid = false;
+    };
+
+    // What lies below this map's surface is sheltered from the rain.
+    struct RainOcclusion
+    {
+        static constexpr const char* CameraName = "Rain cover";
+        static constexpr double Extent = 8192;
+        static constexpr double Reach = 8192;
+        static constexpr OverheadMap::Spec Map{ CameraName, 2048, Extent, Extent / 16, Reach, Reach, true, 4,
+            { 700, 3000, 10000 } };
+    };
+
+    // Land and rocks far around, for the shade on them (distantland.comp).
+    struct DistantLandMap
+    {
+        static constexpr const char* CameraName = "Distant land map";
+        static constexpr double Extent = 98304;
+        static constexpr double Top = 48000;
+        static constexpr double Bottom = -8000;
+        static constexpr OverheadMap::Spec Map{ CameraName, 2048, Extent, 4096, Top, -Bottom, false, 3,
+            { 1500, 5000, 20000 } };
+
+        static bool wanted();
     };
 }
 

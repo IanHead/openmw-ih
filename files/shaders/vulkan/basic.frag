@@ -233,6 +233,10 @@ float sampleCascade(uint index, vec3 position, vec2 plane)
     return 1.0;
 }
 
+#include "distantland.glsl"
+// Set once per fragment by main().
+DistantLand sceneDistantLand = DistantLand(1.0, 1.0);
+
 float sunVisibility()
 {
     // Developer diagnostics (Render::SceneFeature::DebugNoSunShadows).
@@ -242,8 +246,10 @@ float sunVisibility()
     float fade = shadows.parameters.x > 0.0
         ? clamp((distance - shadows.parameters.y) / max(shadows.parameters.x - shadows.parameters.y, 1e-5), 0.0, 1.0)
         : 0.0;
+    // flags.w carries the weather shadow strength as float bits.
+    float strength = clamp(uintBitsToFloat(shadows.flags.w), 0.0, 1.0);
     if (fade >= 1.0)
-        return 1.0;
+        return 1.0 - strength * (1.0 - sceneDistantLand.sun);
     vec3 receiverNormal = viewNormal * inversesqrt(max(dot(viewNormal, viewNormal), 1e-12));
     vec4 position = vec4(viewPosition + receiverNormal * shadows.parameters.z, 1.0);
     float result = 1.0;
@@ -273,9 +279,7 @@ float sunVisibility()
                 break;
         }
     }
-    // flags.w carries the weather shadow strength as float bits.
-    float strength = clamp(uintBitsToFloat(shadows.flags.w), 0.0, 1.0);
-    return 1.0 - strength * (1.0 - mix(result, 1.0, fade));
+    return 1.0 - strength * (1.0 - mix(result, sceneDistantLand.sun, fade));
 }
 
 #ifdef NATIVE_PBR
@@ -787,10 +791,11 @@ void main()
     if (!debugUnlit)
     {
         sceneAmbientOcclusion = screenAmbientOcclusion(viewPosition, occlusionSlope);
+        sceneDistantLand = distantLand(viewPosition);
         // Render::SceneFeature::DebugAmbientOcclusion: the occlusion alone.
         if ((fog.features.x & 0x10000000u) != 0u)
         {
-            outColor = vec4(vec3(sceneAmbientOcclusion), result.a);
+            outColor = vec4(vec3(sceneAmbientOcclusion * sceneDistantLand.open), result.a);
             if (writeNormals)
                 outNormals = vec4(surfaceNormal * 0.5 + 0.5, result.a);
             return;

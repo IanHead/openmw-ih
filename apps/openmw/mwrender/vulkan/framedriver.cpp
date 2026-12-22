@@ -1166,6 +1166,20 @@ namespace MWRender
             return record.mTexture->mHandle;
         }
 
+        // What a depth-only target (a shadow map or OverheadMap) holds. Solid
+        // casters write no colour, so its colour image says nothing.
+        Render::TextureHandle shadowDepth(const osg::Texture2D& source)
+        {
+            const auto shadowTarget = target(source);
+            auto& record = mTargets.at(&source);
+            if (!record.mShadowDepth)
+            {
+                record.mShadowDepth = std::make_unique<GpuTexture>(backend());
+                record.mShadowDepth->mHandle = backend().depthTexture(shadowTarget);
+            }
+            return record.mShadowDepth->mHandle;
+        }
+
         Render::TextureHandle texture(const osg::Texture2D* source, bool gui, bool allowPreview = false)
         {
             if (!source)
@@ -1301,6 +1315,19 @@ namespace MWRender
             // Legacy secondary stages: dark, detail, decal, emissive.
             std::array<std::optional<unsigned>, 4> mLegacy;
         };
+
+        // Rocks and cliffs, by the names Morrowind and its mods give their
+        // textures (tx_ac_rock_01, tx_bm_rock_snow_02, ...).
+        static bool rockTexture(std::string_view path)
+        {
+            const auto name = path.substr(path.find_last_of("/\\") + 1);
+            const auto has = [&](std::string_view word) {
+                return std::search(name.begin(), name.end(), word.begin(), word.end(), [](char a, char b) {
+                    return std::tolower(static_cast<unsigned char>(a)) == b;
+                }) != name.end();
+            };
+            return (has("rock") || has("cliff") || has("boulder")) && !has("ingred") && !has("atronach");
+        }
 
         template <class StateSet>
         static MaterialTextures resolveMaterialTextures(const StateSet& resolved)
@@ -2260,14 +2287,7 @@ namespace MWRender
                 osg::Matrixf matrix;
                 if (!transform->get(matrix))
                     break;
-                const auto shadowTarget = target(*image);
-                auto& record = mTargets.at(image);
-                if (!record.mShadowDepth)
-                {
-                    record.mShadowDepth = std::make_unique<GpuTexture>(backend());
-                    record.mShadowDepth->mHandle = backend().depthTexture(shadowTarget);
-                }
-                result.mTextures[i] = record.mShadowDepth->mHandle;
+                result.mTextures[i] = shadowDepth(*image);
                 std::copy_n(matrix.ptr(), 16, result.mViewToShadow[i].begin());
                 if (const auto* region = state.getUniform(bindings[i][2]); region && region->get(matrix))
                 {
@@ -2894,6 +2914,7 @@ namespace MWRender
                 auto* image = dynamic_cast<const osg::Texture2D*>(
                     resolved.getTextureAttribute(*diffuseUnit, osg::StateAttribute::TEXTURE));
                 draw.mTexture = texture(image, false, mStreamMaterialTextures && !water);
+                draw.mCraggy = image && image->getImage() && rockTexture(image->getImage()->getFileName());
                 cached.mUVUnit = *diffuseUnit;
                 draw.mUVTransform = RenderAssets::textureTransform(resolved, cached.mUVUnit);
                 if (water)
@@ -3462,6 +3483,7 @@ namespace MWRender
                 auto& draw = draws.back();
                 Emit emit{ draws };
                 draw.mTerrainLayer = terrain != nullptr;
+                draw.mCraggy |= terrain != nullptr;
                 if (mCategoryTimings || viewStatsEnabled())
                     draw.mCategory = terrain ? Render::DrawCategory::Terrain
                         : particleSystem     ? Render::DrawCategory::Particles
@@ -4012,6 +4034,8 @@ namespace MWRender
             bool mReversedDepth = true;
             // The map of what the rain reaches (RainOcclusion).
             bool mRainCover = false;
+            // Any map of the world from above (OverheadMap).
+            bool mOverhead = false;
             bool mPbrComposite = false;
             bool mStreamTextures = false;
             bool mWindow = false;
@@ -4614,6 +4638,8 @@ namespace MWRender
                 view.mColor = { color.r(), color.g(), color.b(), color.a() };
                 view.mReversedDepth = !shadow;
                 view.mRainCover = shadow && camera->getName() == RainOcclusion::CameraName;
+                const bool distantLand = shadow && camera->getName() == DistantLandMap::CameraName;
+                view.mOverhead = view.mRainCover || distantLand;
                 view.mClear = shadow || (stage.getClearMask() & GL_COLOR_BUFFER_BIT) != 0;
                 if (shadow)
                     view.mColor = { 1, 1, 1, 1 };
@@ -4632,15 +4658,22 @@ namespace MWRender
                     mRainCover = colorTarget;
                     mRainCoverEye = camera->getInverseViewMatrix().getTrans();
                 }
+                if (distantLand)
+                {
+                    mDistantLandMap = colorTarget;
+                    mDistantLandEye = camera->getInverseViewMatrix().getTrans();
+                    ++mDistantLandSerial;
+                }
                 view.mReflection = camera && camera->getName() == Constants::WaterReflectionCamera;
                 view.mStreamTextures = window || view.mReflection;
                 static constexpr const char* sunShadowLabels[] = { "Sun shadows 0", "Sun shadows 1",
                     "Sun shadows 2", "Sun shadows 3", "Sun shadows 4+" };
                 std::size_t shadowIndex = 0;
                 for (std::size_t i = 0; i + 1 < mViewCount; ++i)
-                    shadowIndex += !mViews[i].mReversedDepth && !mViews[i].mWindow && !mViews[i].mRainCover ? 1 : 0;
+                    shadowIndex += !mViews[i].mReversedDepth && !mViews[i].mWindow && !mViews[i].mOverhead ? 1 : 0;
                 view.mLabel = window ? ""
                     : view.mRainCover ? RainOcclusion::CameraName
+                    : distantLand    ? DistantLandMap::CameraName
                     : shadow         ? sunShadowLabels[std::min<std::size_t>(shadowIndex, 4)]
                     : view.mReflection ? "Water reflection"
                                        : "Render target view";
@@ -4990,7 +5023,7 @@ namespace MWRender
             for (std::size_t i = 0; i < mViewCount; ++i)
             {
                 const auto& view = mViews[i];
-                if (!view.mStage || view.mRainCover || !(view.mWindow || !view.mReversedDepth))
+                if (!view.mStage || view.mOverhead || !(view.mWindow || !view.mReversedDepth))
                     continue;
                 const auto* viewMatrix
                     = const_cast<osgUtil::RenderStage*>(view.mStage)->getInitialViewMatrix();
@@ -6050,6 +6083,7 @@ namespace MWRender
                     | mFeatures.mDebug;
                 preparePhysicalSky(post);
                 prepareRain(post, *camera);
+                prepareDistantLand(post, *camera);
             }
             mProjections.beginFrame();
             mTransforms.beginFrame();
@@ -6168,6 +6202,11 @@ namespace MWRender
                     if (view.mProjection)
                         mPasses.back().mEnvironment.mDepthProjection
                             = RenderAssets::depthCoefficients(*view.mProjection, true);
+                    if (mDistantLand && view.mWindow)
+                    {
+                        mPasses.back().mDistantLand = mDistantLand;
+                        mPasses.back().mEnvironment.mFeatures[0] |= Render::SceneFeature::DistantLand;
+                    }
                     if (mRain && view.mWindow)
                     {
                         mPasses.back().mRain = mRain;
@@ -7104,6 +7143,55 @@ namespace MWRender
             mShelter = std::clamp(target, mShelter - step, mShelter + step);
         }
 
+        // Developer aid: OPENMW_VULKAN_CRAGS=<strength>.
+        static float cragStrength()
+        {
+            static const float strength = [] {
+                const char* value = std::getenv("OPENMW_VULKAN_CRAGS");
+                return value && *value ? std::clamp(std::strtof(value, nullptr), 0.f, 4.f) : 1.f;
+            }();
+            return strength;
+        }
+
+        // Runs before this frame's views are captured: the map described here
+        // is the one earlier frames have drawn.
+        void prepareDistantLand(PostProcessor* post, const osg::Camera& camera)
+        {
+            mDistantLand.reset();
+            if (!post || !mFrameExterior || mFrameUnderwater || !mPbrActive || !mDistantLandMap
+                || !DistantLandMap::wanted())
+                return;
+            auto frame = std::make_shared<Render::DistantLandFrame>();
+            frame->mOverhead = shadowDepth(*mDistantLandMap);
+            frame->mExtent = DistantLandMap::Extent;
+            frame->mCentre = { mDistantLandEye.x(), mDistantLandEye.y() };
+            frame->mTop = static_cast<float>(DistantLandMap::Top);
+            frame->mSpan = static_cast<float>(DistantLandMap::Top - DistantLandMap::Bottom);
+            frame->mSerial = mDistantLandSerial;
+            const osg::Vec4f sun = post->getStateUpdater()->getSunPos();
+            frame->mSun = { sun.x(), sun.y(), sun.z() };
+            osg::Matrixd inverse;
+            inverse.invert(camera.getViewMatrix());
+            const osg::Vec3d eye = inverse.getTrans();
+            frame->mEye = { eye.x(), eye.y(), eye.z() };
+            for (int row = 0; row < 3; ++row)
+                frame->mWorldFromView[row] = { static_cast<float>(inverse(0, row)), static_cast<float>(inverse(1, row)),
+                    static_cast<float>(inverse(2, row)), 0 };
+            frame->mStart = 1500;
+            frame->mWaterHeight = static_cast<float>(post->getStateUpdater()->getWaterHeight());
+            if (!mDistantCrags)
+            {
+                mDistantCrags = loadSkyTexture("textures/omw/land/crags.png", false);
+                mDistantCrags->setWrap(osg::Texture::WRAP_T, osg::Texture::REPEAT);
+                mDistantCrags->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR_MIPMAP_LINEAR);
+                mDistantCrags->setMaxAnisotropy(8);
+            }
+            frame->mCrags = texture(mDistantCrags.get(), false);
+            frame->mCragStrength = frame->mCrags ? cragStrength() : 0.f;
+            frame->mSeconds = mViewer.getFrameStamp()->getReferenceTime();
+            mDistantLand = std::move(frame);
+        }
+
         void prepareRain(PostProcessor* post, const osg::Camera& camera)
         {
             mRain.reset();
@@ -7146,7 +7234,7 @@ namespace MWRender
                 mShelter = 0;
             if (mRainCover)
             {
-                frame->mCover = target(*mRainCover);
+                frame->mCover = shadowDepth(*mRainCover);
                 // Depth zero lies at the map camera, Reach above its centre.
                 frame->mCoverMap = { static_cast<float>((eye.x() - mRainCoverEye.x()) / RainOcclusion::Extent + 0.5),
                     static_cast<float>((eye.y() - mRainCoverEye.y()) / RainOcclusion::Extent + 0.5),
@@ -7288,6 +7376,10 @@ namespace MWRender
             std::uint32_t mIndices = 0;
         };
         std::array<std::unique_ptr<GpuRainMesh>, 4> mRainMeshes;
+        std::shared_ptr<const Render::DistantLandFrame> mDistantLand;
+        osg::ref_ptr<osg::Texture2D> mDistantLandMap, mDistantCrags;
+        osg::Vec3d mDistantLandEye;
+        std::uint64_t mDistantLandSerial = 0;
         std::shared_ptr<Render::RainFrame> mRain;
         osg::ref_ptr<osg::Texture2D> mRainCover;
         osg::Vec3d mRainCoverEye;

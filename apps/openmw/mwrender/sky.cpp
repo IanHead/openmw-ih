@@ -284,7 +284,10 @@ namespace MWRender
         mPrecipitationOcclusion = Settings::shaders().mWeatherParticleOcclusion;
         mPrecipitationOccluder = std::make_unique<PrecipitationOccluder>(mSkyRootNode, parentNode, rootNode, camera);
         if (Settings::video().mRenderer.get() == "vulkan")
-            mRainOcclusion = std::make_unique<RainOcclusion>(parentNode, rootNode, camera);
+        {
+            mRainOcclusion = std::make_unique<OverheadMap>(RainOcclusion::Map, parentNode, rootNode, camera);
+            mDistantLand = std::make_unique<OverheadMap>(DistantLandMap::Map, parentNode, rootNode, camera);
+        }
     }
 
     void SkyManager::create()
@@ -576,6 +579,8 @@ namespace MWRender
     {
         if (mRainOcclusion)
             mRainOcclusion->update(mEnabled && mRainCoverTime > 0 && RainState::nativeCover());
+        if (mDistantLand)
+            mDistantLand->update(mEnabled && DistantLandMap::wanted());
     }
 
     void SkyManager::setEnabled(bool enabled)

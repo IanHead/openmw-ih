@@ -389,6 +389,18 @@ Shaders Settings
    run VAIO's sky in the post-processing chain.
 
 .. omw-setting::
+   :title: vulkan distant land shade
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan renderer with native PBR only. Hills and rocks beyond
+   ``maximum shadow map distance`` still throw shadows, and hollows between
+   them are darker. Both are read from maps of the world seen from above, which
+   are updated a little each frame as the sun moves. Takes effect on the next
+   frame.
+
+.. omw-setting::
    :title: vulkan ambient occlusion radius
    :type: float32
    :range: 8 to 512

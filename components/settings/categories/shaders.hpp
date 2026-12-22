@@ -62,6 +62,7 @@ namespace Settings
         SettingValue<bool> mVulkanWetSurfaces{ mIndex, "Shaders", "vulkan wet surfaces" };
         SettingValue<bool> mVulkanRain{ mIndex, "Shaders", "vulkan rain" };
         SettingValue<bool> mVulkanRainLensDrops{ mIndex, "Shaders", "vulkan rain lens drops" };
+        SettingValue<bool> mVulkanDistantLandShade{ mIndex, "Shaders", "vulkan distant land shade" };
         SettingValue<bool> mVulkanPhysicalSky{ mIndex, "Shaders", "vulkan physical sky" };
         SettingValue<std::string> mVulkanAmbientOcclusion{ mIndex, "Shaders", "vulkan ambient occlusion",
             makeEnumSanitizerString({ "off", "native" }) };

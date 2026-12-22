@@ -564,6 +564,8 @@ namespace Render
         bool mNormalXY = false;
         bool mTerrainSpecularAlpha = false;
         bool mPbrBakedTerrain = false;
+        // Ground or rock, which has relief far away (Pass::mDistantLand).
+        bool mCraggy = false;
         // The normal map carries a height field in alpha (parallax occlusion).
         bool mParallax = false;
         // Static surface that fades into the terrain snapshot near the ground.
@@ -749,6 +751,33 @@ namespace Render
         std::array<float, 4> mDepthProjection{};
     };
 
+    // Shade on land beyond the sun's shadow maps (distantland.glsl). The
+    // backend turns a depth map of the world from above into maps of what the
+    // sun and the sky reach, a few rows a frame, when it or the sun has moved.
+    struct DistantLandFrame
+    {
+        // The depth map: its width in world units, the world place of its
+        // middle, the heights of depth zero and of the span below it.
+        TextureHandle mOverhead{};
+        double mExtent = 0;
+        std::array<double, 2> mCentre{};
+        float mTop = 0, mSpan = 1;
+        // Changes whenever the depth map has been drawn again.
+        std::uint64_t mSerial = 0;
+        // Unit world direction towards the light.
+        std::array<float, 3> mSun{ 0, 0, 1 };
+        std::array<double, 3> mEye{};
+        // Rows of the window view's view-space to world rotation.
+        std::array<std::array<float, 4>, 3> mWorldFromView{};
+        // Distance the shade begins at, and its strength on ambient light.
+        float mStart = 0, mStrength = 1;
+        double mSeconds = 0;
+        // Relief laid over distant ground and rocks, and its strength.
+        TextureHandle mCrags{};
+        float mCragStrength = 1;
+        float mWaterHeight = 0;
+    };
+
     struct SceneEnvironment
     {
         // View-space position dotted with xyz gives a world-Z displacement.
@@ -792,6 +821,8 @@ namespace Render
         // The view's sky dome and distance fog take the frame's physical sky
         // (Pass::mPhysicalSky); mFeatures z/w hold its world axes.
         inline constexpr std::uint32_t PhysicalSky = 128;
+        // The view's distant surfaces take the frame's Pass::mDistantLand.
+        inline constexpr std::uint32_t DistantLand = 256;
         // Developer diagnostics (OPENMW_VULKAN_FEATURE_CYCLE): skip sun shadow
         // sampling; shade lit surfaces as plain albedo.
         inline constexpr std::uint32_t DebugNoSunShadows = 1u << 30;
@@ -860,6 +891,7 @@ namespace Render
         std::shared_ptr<const AmbientOcclusionFrame> mAmbientOcclusion{};
         // The frame's physical sky (see PhysicalSkyFrame); the first set wins.
         std::shared_ptr<const PhysicalSkyFrame> mPhysicalSky{};
+        std::shared_ptr<const DistantLandFrame> mDistantLand{};
         // Clustered point lighting for this pass's lit draws. The first set in
         // the frame is used; passes carrying it share one grid. Other passes
         // keep per-draw light lists.
@@ -1124,7 +1156,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 45;
+    inline constexpr std::uint32_t BackendAbi = 46;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

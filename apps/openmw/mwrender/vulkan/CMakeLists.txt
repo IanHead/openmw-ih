@@ -61,6 +61,7 @@ foreach(shader basic.vert basic.frag pbr.vert pbr.frag
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/pbrwareya.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/pointshadows.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/framestate.glsl"
+            "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/distantland.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/ambientocclusion.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/pbrenvironment.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/srgb.glsl"
@@ -80,7 +81,7 @@ endforeach()
 # Compute passes: FSR input preparation, GPU occlusion depth reduction, skinning,
 # clustered light binning, ambient occlusion and the physical sky's tables.
 foreach(compute fsrprepare occlusiondepth skinning clusterlights ambientocclusion ambientocclusionfilter
-        skytransmittance skyview skyrays)
+        skytransmittance skyview skyrays distantland)
     set(compute_output "${vulkan_resource_root}/resources/shaders/vulkan/${compute}.comp.spv")
     add_custom_command(OUTPUT "${compute_output}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${vulkan_resource_root}/resources/shaders/vulkan"

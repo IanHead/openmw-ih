@@ -112,6 +112,8 @@ const uint PbrFlagFoliage = 33554432u;
 // The draw's blending weights colour and alpha by source alpha: a fragment
 // with zero alpha contributes exactly what an all-zero output does.
 const uint PbrFlagSkipTransparent = 67108864u;
+// Ground or rock: far away, it takes the relief of distantland.glsl.
+const uint PbrFlagCraggy = 134217728u;
 
 // Terrain-only colour and depth captured by the backend before blended statics.
 layout(set = 2, binding = 13) uniform sampler2D terrainSnapshotColor;
@@ -266,6 +268,10 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, mat2 t
         }
     }
 
+    if ((flags & PbrFlagCraggy) != 0u)
+        sceneDistantLand.open *= distantCragRelief(viewPosition, dx, dy, normal, s.roughness);
+    sceneAmbientOcclusion *= sceneDistantLand.open;
+
     s.albedo = albedo;
     s.vertexColor = color.rgb;
     s.ambientColor = sunDiffuseColor * data.tint.rgb;
@@ -284,6 +290,9 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, mat2 t
     {
         if (receivesShadows && shadows.flags.x > 0u)
             shadowing = sunVisibility();
+        // Not physical, but land lit from the front has little ambient light
+        // to shade: without this its rocks and hills run together.
+        shadowing *= mix(1.0, sceneDistantLand.open, 0.7);
         if (shadowing > 0.0 && (flags & PbrFlagParallax) != 0u && (flags & 32u) != 0u)
             shadowing *= wpbrSelfShadow(pbrNormal, pbrSurfaceUV, sunDirection);
     }

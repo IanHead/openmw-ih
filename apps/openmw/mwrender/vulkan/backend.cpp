@@ -540,7 +540,8 @@ namespace MWRender::Vulkan
         // 15-16: clustered lighting grid and index list (clusteredlighting.hpp).
         // 18-21: physical sky view table, star map, Masser and Secunda.
         // 28: the sun's rays between the clouds (skyrays.comp).
-        constexpr unsigned DataBindingCount = 29;
+        // 29-30: shade on distant land (distantland.comp), 31 its relief.
+        constexpr unsigned DataBindingCount = 32;
         constexpr bool isDataStorageBinding(unsigned binding)
         {
             return binding < 2 || binding == 15 || binding == 16;
@@ -720,6 +721,8 @@ namespace MWRender::Vulkan
         // it is, or writes zeros whatever its colour: the shader then skips
         // shading it (terrain texture layers outside their blend map).
         constexpr std::uint32_t PbrFlagSkipTransparent = 67108864u;
+        // Ground or rock (distantland.glsl).
+        constexpr std::uint32_t PbrFlagCraggy = 134217728u;
 
         // Per-draw data of a hardware-instanced draw; must match the
         // INSTANCED inputs of basic.vert. An instanced draw cannot find its
@@ -1223,6 +1226,49 @@ namespace MWRender::Vulkan
                 std::array<float, 4> mWindow{};
             } mRainHistory;
             bool mRainHistoryUsed = false;
+            // Shade on distant land (Render::DistantLandFrame): one map in
+            // use, the other being worked out for a later sun or place.
+            struct DistantLandState
+            {
+                static constexpr std::uint32_t Size = 2048;
+                struct Map
+                {
+                    std::array<double, 2> mCentre{};
+                    double mExtent = 1;
+                    std::array<float, 3> mSun{};
+                    std::uint64_t mSerial = 0;
+                };
+                // What changes from frame to frame; planned while the frame's
+                // state is filled in, kept once its commands are recorded.
+                struct Progress
+                {
+                    std::array<Map, 2> mMaps;
+                    unsigned mFront = 0;
+                    bool mValid = false;
+                    bool mWorking = false;
+                    bool mFading = false;
+                    double mFadeStart = 0;
+                    std::uint32_t mRow = 0;
+                };
+                VkDescriptorSetLayout mLayout = VK_NULL_HANDLE;
+                VkPipelineLayout mPipelineLayout = VK_NULL_HANDLE;
+                VkPipeline mPipeline = VK_NULL_HANDLE;
+                VkDescriptorPool mPool = VK_NULL_HANDLE;
+                std::array<VkDescriptorSet, FramesInFlight> mSets{};
+                std::array<std::shared_ptr<Image>, 2> mImages;
+                std::array<bool, 2> mWritten{};
+                bool mFailed = false;
+                Progress mNow, mNext;
+                // This frame's work: rows of one of the maps.
+                std::uint32_t mFirstRow = 0, mRows = 0;
+                unsigned mTarget = 0;
+                std::array<float, 2> mWeights{};
+                std::shared_ptr<const Render::DistantLandFrame> mFrame;
+            } mDistantLand;
+            bool ensureDistantLand();
+            void destroyDistantLand() noexcept;
+            void planDistantLand();
+            void recordDistantLand(Frame& frame);
             bool ensurePhysicalSky();
             void destroyPhysicalSky() noexcept;
             void recordPhysicalSky(Frame& frame);
@@ -1489,6 +1535,7 @@ namespace MWRender::Vulkan
 #endif
                 destroyOcclusionPipeline();
                 destroyAmbientOcclusion();
+                destroyDistantLand();
                 destroyPhysicalSky();
                 mClusterPipeline.reset();
                 savePipelineCache();
@@ -2118,7 +2165,7 @@ namespace MWRender::Vulkan
             // 15-16 light clusters, 17 ambient occlusion, 18-24 physical sky,
             // 25 rain cover map (the rain's vertex stage reads 12 and 25 too),
             // 26-27 the previous frame's depth and colour for wet ground,
-            // 28 the sun's rays between the clouds.
+            // 28 the sun's rays between the clouds, 29-31 distant land.
             std::array<VkDescriptorSetLayoutBinding, DataBindingCount> dataBindings{};
             for (unsigned i = 0; i < dataBindings.size(); ++i)
             {
@@ -2137,7 +2184,7 @@ namespace MWRender::Vulkan
             check(vkCreateDescriptorSetLayout(mDevice, &descriptor, nullptr, &mDataLayout), "Create frame data layout");
             const std::array dataSizes{ VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * FramesInFlight },
                 VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 * FramesInFlight },
-                VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 24 * FramesInFlight } };
+                VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (DataBindingCount - 6) * FramesInFlight } };
             auto pool = vkInfo<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
             pool.maxSets = FramesInFlight;
             pool.poolSizeCount = dataSizes.size();
@@ -3514,11 +3561,17 @@ namespace MWRender::Vulkan
                 std::array<float, 4> mSkyCloudSun{};
                 std::array<std::array<float, 4>, 2 * Render::PhysicalSkyFrame::MaxSprites> mSkySprites{};
                 std::array<std::array<float, 4>, Render::PhysicalSkyFrame::MaxSprites> mSkySpriteBounds{};
+                // Distant land (Render::DistantLandFrame): zero weights without.
+                std::array<std::array<float, 4>, 3> mDistantFromView{};
+                std::array<std::array<float, 4>, 2> mDistantMap{};
+                std::array<float, 4> mDistantState{};
+                std::array<float, 4> mDistantEye{};
             } data;
             static_assert(Render::PointShadowSet::MaxLights % 4 == 0);
             static_assert(sizeof(PointShadowData)
                 == 16 * Render::PointShadowSet::MaxLights + 64 + 16 + 16 + 4 * Render::PointShadowSet::MaxLights + 16
-                    + 7 * 16 + 9 * 16 + 64 + 3 * 16 + 3 * 16 + 3 * 16 * Render::PhysicalSkyFrame::MaxSprites);
+                    + 7 * 16 + 9 * 16 + 64 + 3 * 16 + 3 * 16 + 3 * 16 * Render::PhysicalSkyFrame::MaxSprites
+                    + 7 * 16);
             mSky.mFrame.reset();
             for (const auto& pass : passes)
                 if (pass.mPhysicalSky)
@@ -3541,6 +3594,30 @@ namespace MWRender::Vulkan
                         data.mSkySprites = sky.mSprites;
                         data.mSkySpriteBounds = sky.mSpriteBounds;
                     }
+                    break;
+                }
+            mDistantLand.mFrame.reset();
+            for (const auto& pass : passes)
+                if (pass.mDistantLand)
+                {
+                    if (!ensureDistantLand())
+                        break;
+                    mDistantLand.mFrame = pass.mDistantLand;
+                    planDistantLand();
+                    const auto& land = *mDistantLand.mFrame;
+                    data.mDistantFromView = land.mWorldFromView;
+                    for (unsigned i = 0; i < 2; ++i)
+                    {
+                        const auto& map = mDistantLand.mNext.mMaps[i];
+                        data.mDistantMap[i]
+                            = { static_cast<float>((land.mEye[0] - map.mCentre[0]) / map.mExtent + 0.5),
+                                  static_cast<float>((land.mEye[1] - map.mCentre[1]) / map.mExtent + 0.5),
+                                  static_cast<float>(1 / map.mExtent), mDistantLand.mWeights[i] };
+                    }
+                    data.mDistantState = { static_cast<float>(land.mEye[2]), land.mStart, land.mWaterHeight,
+                        land.mStrength };
+                    data.mDistantEye = { static_cast<float>(land.mEye[0]), static_cast<float>(land.mEye[1]),
+                        static_cast<float>(land.mEye[2]), land.mCragStrength };
                     break;
                 }
             // The pass that computes this frame's occlusion (renderFrame chose it).
@@ -4472,6 +4549,234 @@ namespace MWRender::Vulkan
             a.mSampled = false;
         }
 
+        bool VulkanBackend::ensureDistantLand()
+        {
+            auto& k = mDistantLand;
+            if (k.mFailed)
+                return false;
+            if (k.mPipeline)
+                return true;
+            try
+            {
+                std::array<VkDescriptorSetLayoutBinding, 2> bindings{};
+                for (std::uint32_t i = 0; i < bindings.size(); ++i)
+                    bindings[i] = { i,
+                        i == 0 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+                        VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+                auto layoutInfo
+                    = vkInfo<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
+                layoutInfo.bindingCount = bindings.size();
+                layoutInfo.pBindings = bindings.data();
+                check(vkCreateDescriptorSetLayout(mDevice, &layoutInfo, nullptr, &k.mLayout),
+                    "Create distant land layout");
+                const VkPushConstantRange push{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 32 };
+                auto pipelineLayout
+                    = vkInfo<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
+                pipelineLayout.setLayoutCount = 1;
+                pipelineLayout.pSetLayouts = &k.mLayout;
+                pipelineLayout.pushConstantRangeCount = 1;
+                pipelineLayout.pPushConstantRanges = &push;
+                check(vkCreatePipelineLayout(mDevice, &pipelineLayout, nullptr, &k.mPipelineLayout),
+                    "Create distant land pipeline layout");
+                const std::array sizes{
+                    VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, FramesInFlight },
+                    VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, FramesInFlight },
+                };
+                auto pool = vkInfo<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
+                pool.maxSets = FramesInFlight;
+                pool.poolSizeCount = sizes.size();
+                pool.pPoolSizes = sizes.data();
+                check(vkCreateDescriptorPool(mDevice, &pool, nullptr, &k.mPool), "Create distant land descriptor pool");
+                std::array<VkDescriptorSetLayout, FramesInFlight> layouts;
+                layouts.fill(k.mLayout);
+                auto allocate = vkInfo<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
+                allocate.descriptorPool = k.mPool;
+                allocate.descriptorSetCount = layouts.size();
+                allocate.pSetLayouts = layouts.data();
+                check(vkAllocateDescriptorSets(mDevice, &allocate, k.mSets.data()), "Allocate distant land sets");
+                Render::SamplerState clamp;
+                clamp.mWrapS = clamp.mWrapT = Render::TextureWrap::Clamp;
+                clamp.mMinFilter = clamp.mMagFilter = Render::TextureFilter::Linear;
+                clamp.mUseMipmaps = false;
+                for (auto& image : k.mImages)
+                {
+                    image = createImage(DistantLandState::Size, DistantLandState::Size, VK_FORMAT_R16G16B16A16_SFLOAT,
+                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+                    image->mSampler = sampler(clamp);
+                }
+                const auto words = readShader(mOptions.mShaderPath / "distantland.comp.spv");
+                auto moduleInfo = vkInfo<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
+                moduleInfo.codeSize = words.size() * sizeof(std::uint32_t);
+                moduleInfo.pCode = words.data();
+                VkShaderModule module = VK_NULL_HANDLE;
+                check(vkCreateShaderModule(mDevice, &moduleInfo, nullptr, &module), "Create distant land shader");
+                auto compute = vkInfo<VkComputePipelineCreateInfo>(VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO);
+                compute.stage
+                    = vkInfo<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
+                compute.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+                compute.stage.module = module;
+                compute.stage.pName = "main";
+                compute.layout = k.mPipelineLayout;
+                // Last: a non-null pipeline marks the state complete.
+                const auto created
+                    = vkCreateComputePipelines(mDevice, mPipelineCache, 1, &compute, nullptr, &k.mPipeline);
+                vkDestroyShaderModule(mDevice, module, nullptr);
+                check(created, "Create distant land pipeline");
+                return true;
+            }
+            catch (const std::exception& error)
+            {
+                std::fprintf(stderr, "Vulkan distant land shade disabled: %s\n", error.what());
+                destroyDistantLand();
+                k.mFailed = true;
+                return false;
+            }
+        }
+
+        void VulkanBackend::destroyDistantLand() noexcept
+        {
+            auto& k = mDistantLand;
+            vkDestroyPipeline(mDevice, k.mPipeline, nullptr);
+            vkDestroyPipelineLayout(mDevice, k.mPipelineLayout, nullptr);
+            vkDestroyDescriptorPool(mDevice, k.mPool, nullptr);
+            vkDestroyDescriptorSetLayout(mDevice, k.mLayout, nullptr);
+            k = {};
+        }
+
+        void VulkanBackend::planDistantLand()
+        {
+            auto& k = mDistantLand;
+            const auto& land = *k.mFrame;
+            auto next = k.mNow;
+            k.mRows = 0;
+            constexpr double fade = 1.0;
+            if (next.mFading && (land.mSeconds < next.mFadeStart || land.mSeconds - next.mFadeStart >= fade))
+            {
+                next.mFront ^= 1;
+                next.mFading = false;
+            }
+            if (!next.mFading)
+            {
+                const unsigned back = next.mFront ^ 1;
+                // Drawn again meanwhile: what is done so far no longer fits.
+                if (next.mWorking && next.mMaps[back].mSerial != land.mSerial)
+                    next.mWorking = false;
+                const auto& front = next.mMaps[next.mFront];
+                const auto angle = [&](const std::array<float, 3>& sun) {
+                    return std::hypot(sun[0] - land.mSun[0], sun[1] - land.mSun[1], sun[2] - land.mSun[2]);
+                };
+                const auto moved = next.mValid ? angle(front.mSun) : 2.f;
+                // At once after a load, a teleport or a jump in time.
+                const bool jump = moved > 0.06f
+                    || std::hypot(front.mCentre[0] - land.mCentre[0], front.mCentre[1] - land.mCentre[1])
+                        > land.mExtent / 4;
+                if (!next.mWorking)
+                {
+                    // Low light moves shadows farther.
+                    const float patience = std::clamp(0.03f * std::abs(land.mSun[2]), 0.002f, 0.006f);
+                    if (jump || front.mSerial != land.mSerial || moved > patience)
+                    {
+                        next.mWorking = true;
+                        next.mRow = 0;
+                        next.mMaps[back] = { land.mCentre, land.mExtent, land.mSun, land.mSerial };
+                    }
+                }
+                if (next.mWorking)
+                {
+                    if (jump && angle(next.mMaps[back].mSun) > 0.06f)
+                    {
+                        next.mRow = 0;
+                        next.mMaps[back].mSun = land.mSun;
+                    }
+                    constexpr std::uint32_t slice = 64;
+                    k.mTarget = back;
+                    k.mFirstRow = next.mRow;
+                    k.mRows = jump ? DistantLandState::Size - next.mRow
+                                   : std::min(slice, DistantLandState::Size - next.mRow);
+                    next.mRow += k.mRows;
+                    if (next.mRow >= DistantLandState::Size)
+                    {
+                        next.mWorking = false;
+                        if (jump)
+                            next.mFront = back;
+                        else
+                        {
+                            next.mFading = true;
+                            next.mFadeStart = land.mSeconds;
+                        }
+                        next.mValid = true;
+                    }
+                }
+            }
+            const float blend
+                = next.mFading ? static_cast<float>(std::clamp((land.mSeconds - next.mFadeStart) / fade, 0.0, 1.0)) : 0.f;
+            k.mWeights = {};
+            if (next.mValid)
+            {
+                k.mWeights[next.mFront] = 1 - blend;
+                k.mWeights[next.mFront ^ 1] = blend;
+            }
+            k.mNext = next;
+        }
+
+        void VulkanBackend::recordDistantLand(Frame& frame)
+        {
+            auto& k = mDistantLand;
+            const auto& land = *k.mFrame;
+            for (auto& image : k.mImages)
+                if (image->mLastSubmission != mSubmission)
+                {
+                    frame.mResources.push_back(image);
+                    image->mLastSubmission = mSubmission;
+                }
+            k.mNow = k.mNext;
+            if (!k.mRows)
+                return;
+            const auto commands = frame.mCommands;
+            const auto timing = beginTiming(frame, "Distant land");
+            constexpr VkPipelineStageFlags compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+            const auto& overhead = mTextures.get(land.mOverhead);
+            sampleImage(frame, *overhead, compute);
+            const auto& image = *k.mImages[k.mTarget];
+            bool& written = k.mWritten[k.mTarget];
+            transition(commands, image.mImage, VK_IMAGE_ASPECT_COLOR_BIT,
+                written ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                written ? VK_ACCESS_SHADER_READ_BIT : 0, VK_ACCESS_SHADER_WRITE_BIT,
+                written ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | compute : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, compute);
+            const auto set = k.mSets[mFrameIndex];
+            const VkDescriptorImageInfo output{ VK_NULL_HANDLE, image.mView, VK_IMAGE_LAYOUT_GENERAL };
+            const VkDescriptorImageInfo input{ overhead->mSampler, overhead->mView,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            std::array<VkWriteDescriptorSet, 2> writes{};
+            for (std::uint32_t i = 0; i < writes.size(); ++i)
+            {
+                writes[i] = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+                writes[i].dstSet = set;
+                writes[i].dstBinding = i;
+                writes[i].descriptorCount = 1;
+                writes[i].descriptorType
+                    = i == 0 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                writes[i].pImageInfo = i == 0 ? &output : &input;
+            }
+            vkUpdateDescriptorSets(mDevice, writes.size(), writes.data(), 0, nullptr);
+            const auto& map = k.mNext.mMaps[k.mTarget];
+            const float across = std::max(std::hypot(map.mSun[0], map.mSun[1]), 1e-4f);
+            const std::array<float, 8> parameters{ map.mSun[0] / across, map.mSun[1] / across,
+                std::clamp(map.mSun[2] / across, 0.04f, 50.f), static_cast<float>(map.mExtent / DistantLandState::Size),
+                land.mTop, land.mSpan, static_cast<float>(k.mFirstRow), 0 };
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, k.mPipeline);
+            vkCmdBindDescriptorSets(
+                commands, VK_PIPELINE_BIND_POINT_COMPUTE, k.mPipelineLayout, 0, 1, &set, 0, nullptr);
+            vkCmdPushConstants(
+                commands, k.mPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(parameters), &parameters);
+            vkCmdDispatch(commands, (DistantLandState::Size + 7) / 8, (k.mRows + 7) / 8, 1);
+            transition(commands, image.mImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, compute,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | compute);
+            written = true;
+            endTiming(frame, timing);
+        }
+
         bool VulkanBackend::ensurePhysicalSky()
         {
             auto& k = mSky;
@@ -5287,6 +5592,15 @@ namespace MWRender::Vulkan
                     write.pImageInfo = bindImage(i, mSky.mFrame ? mSky.mViewLut : nullptr);
                 else if (i == 28)
                     write.pImageInfo = bindImage(i, mSky.mFrame ? mSky.mRaysTable : nullptr);
+                else if (i == 31)
+                    write.pImageInfo = bindImage(i,
+                        mDistantLand.mFrame && mDistantLand.mFrame->mCrags
+                            ? mTextures.get(mDistantLand.mFrame->mCrags)
+                            : nullptr);
+                else if (i == 29 || i == 30)
+                    write.pImageInfo = bindImage(i,
+                        mDistantLand.mFrame && mDistantLand.mWeights[i - 29] > 0 ? mDistantLand.mImages[i - 29]
+                                                                                : nullptr);
                 else if (i == 25)
                     write.pImageInfo = bindImage(
                         i, mRainFrame && mRainFrame->mCover ? mTextures.get(mRainFrame->mCover) : nullptr);
@@ -7512,6 +7826,8 @@ namespace MWRender::Vulkan
                         flags |= 262144u;
                     if (draw.mParallax)
                         flags |= PbrFlagParallax;
+                    if (draw.mCraggy)
+                        flags |= PbrFlagCraggy;
                     // Colour and alpha are both weighted by source alpha.
                     if (draw.mBlend == Render::BlendMode::Alpha || draw.mBlend == Render::BlendMode::Additive
                         || draw.mBlend == Render::BlendMode::WeightedReplace)
@@ -7853,6 +8169,8 @@ namespace MWRender::Vulkan
             }
             if (mSky.mFrame)
                 recordPhysicalSky(frame);
+            if (mDistantLand.mFrame)
+                recordDistantLand(frame);
             initializeSnapshots(frame);
             bool windowWritten = mSwapchainInitialized[imageIndex];
             // The window depth image is left sampled once a compute pass reads it.

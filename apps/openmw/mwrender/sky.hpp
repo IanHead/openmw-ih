@@ -157,7 +157,8 @@ namespace MWRender
 
         std::unique_ptr<PrecipitationOccluder> mPrecipitationOccluder;
         // Vulkan only (null otherwise).
-        std::unique_ptr<RainOcclusion> mRainOcclusion;
+        std::unique_ptr<OverheadMap> mRainOcclusion;
+        std::unique_ptr<OverheadMap> mDistantLand;
         // Seconds the native renderer still wants to know what rain reaches.
         float mRainCoverTime = 0;
         bool mNativeRain = false;
