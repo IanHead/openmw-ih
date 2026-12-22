@@ -180,7 +180,7 @@ float filteredShadow(sampler2D map, vec3 position, uint index, vec2 plane)
         {
             vec2 offset = vogelDisc(i, 8, rotation) * search;
             vec4 depths = textureGather(map, position.xy + offset, 0);
-            vec4 occluding = vec4(lessThan(depths, vec4(position.z + dot(plane, offset) - slack)));
+            vec4 occluding = vec4(lessThan(depths, vec4(min(position.z + dot(plane, offset) - slack, 1.0))));
             blockerSum += dot(depths, occluding);
             blockers += dot(occluding, vec4(1.0));
         }
@@ -254,11 +254,14 @@ float sunVisibility()
         if (projected.w <= 0.0)
             continue;
         vec3 uv = projected.xyz / projected.w;
+        // Behind everything the map holds. OpenGL's fixed-point maps clamp the
+        // compared depth; without that, all beyond the far plane is in shadow.
+        vec3 lookup = vec3(uv.xy, min(uv.z, 1.0));
         if (all(greaterThan(uv.xy, vec2(0.0))) && all(lessThan(uv.xy, vec2(1.0))))
         {
             // Only contact-hardening shadows search for blockers.
             vec2 plane = shadows.flags.y == 2u ? receiverPlane(i, projected, receiverNormal) : vec2(0.0);
-            result = min(result, sampleCascade(i, uv, plane));
+            result = min(result, sampleCascade(i, lookup, plane));
             bool validRegion = true;
             if ((shadows.flags.z & (1u << i)) != 0u)
             {
