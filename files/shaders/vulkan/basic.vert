@@ -176,30 +176,6 @@ float diffuseTerm(vec3 normal, vec3 toLight, vec3 position)
     return max(lambert, 0.0);
 }
 
-// World vector (z up) of a view-space vector; physicalsky.glsl's
-// physicalSkyWorldDirection (the axes are Render::packAxis-packed).
-vec3 unpackSkyAxis(uint packed)
-{
-    int bits = int(packed);
-    return vec3(bitfieldExtract(bits, 0, 10), bitfieldExtract(bits, 10, 10), bitfieldExtract(bits, 20, 10)) / 511.0;
-}
-vec3 skyWorldVector(vec3 v)
-{
-    return vec3(dot(v, unpackSkyAxis(fog.features.z)), dot(v, unpackSkyAxis(fog.features.w)), dot(v, fog.viewUp.xyz));
-}
-
-// The sky's cloud pass (skyclouds.glsl) reuses outputs the sky leaves unused:
-// the cloud mesh's x and y axes in world space (it turns with the wind) and
-// the texture scroll.
-void skyCloudFrame(InstanceData data)
-{
-    if (surfaceShader != 2u || int(data.parameters.w) != 6)
-        return;
-    sunDiffuseColor = safeNormal(skyWorldVector(mat3(data.viewFromModel)[0]));
-    sunSpecularColor = safeNormal(skyWorldVector(mat3(data.viewFromModel)[1]));
-    uv2 = vec2(data.uvRow0.z, data.uvRow1.z);
-}
-
 #if !defined(NATIVE_PBR) && !defined(INSTANCED)
 #define RAIN_VERTEX
 #include "rain.glsl"
@@ -386,7 +362,6 @@ void main()
     sunSpecularColor = emission;
     specularColor = specular;
 #else
-    skyCloudFrame(data);
     if (surfaceShader == 1u || surfaceShader == 2u || (data.lighting.z & 1u) == 0u)
         return;
 

@@ -689,21 +689,29 @@ namespace Render
         // x: dither amplitude; y: VAIO fog adjustment factor; z: atmospheric
         // fog density; w: eye height in world units.
         std::array<float, 4> mExtra{};
-        // Cloud layers (skyclouds.glsl). mClouds: x/y the horizon band's
-        // formation rows for the current and the next weather, z the blend
-        // between them, w the band's strength. mClouds2: x band drift (turns),
-        // y cirrus strength, z storm layer strength, w overcast dimming of the
-        // sky and haze.
+        // Clouds (skyclouds.glsl). mClouds: how much of the cumulus, broken,
+        // overcast and storm decks shows. mClouds2: y cirrus, z number of
+        // sprites, w overcast dimming of the sky and haze. mCloudMotion: turns
+        // of the decks and of the cirrus, phase of the decks' drift, strength
+        // of the sun's rays.
         std::array<float, 4> mClouds{};
         std::array<float, 4> mClouds2{};
+        std::array<float, 4> mCloudMotion{};
+        // The weather's cloud and sun colours.
+        std::array<float, 4> mCloudTint{};
+        std::array<float, 4> mCloudSun{};
+        // Single clouds, far to near: place (km east, north and up of the
+        // base) and width; cell (8 and up: storm clouds), mirroring (1 or -1),
+        // opacity, whether it can shape the sun's rays.
+        static constexpr std::size_t MaxSprites = 24;
+        std::array<std::array<float, 4>, 2 * MaxSprites> mSprites{};
         TextureHandle mStarMap{};
         TextureHandle mMasser{};
         TextureHandle mSecunda{};
-        // The horizon band's baked light atlases (one strip per formation).
-        TextureHandle mBandA{};
-        TextureHandle mBandB{};
-        // The storm layer's cell map (tower top, core density, anvil).
-        TextureHandle mStormMap{};
+        // Clouds from photographs: two whole-sky maps and the sprite sheet.
+        TextureHandle mCloudMapA{};
+        TextureHandle mCloudMapB{};
+        TextureHandle mCloudSprites{};
     };
 
     // Rain: what it reaches, how wet it has left the world and how it falls
@@ -1113,7 +1121,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 43;
+    inline constexpr std::uint32_t BackendAbi = 44;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

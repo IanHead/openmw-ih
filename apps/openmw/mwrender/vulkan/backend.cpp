@@ -3500,11 +3500,15 @@ namespace MWRender::Vulkan
                 std::array<float, 4> mRainHistoryWindow{};
                 std::array<float, 4> mRainHistoryDepth{};
                 std::array<float, 4> mRainHistoryEye{};
+                std::array<float, 4> mSkyCloudMotion{};
+                std::array<float, 4> mSkyCloudTint{};
+                std::array<float, 4> mSkyCloudSun{};
+                std::array<std::array<float, 4>, 2 * Render::PhysicalSkyFrame::MaxSprites> mSkySprites{};
             } data;
             static_assert(Render::PointShadowSet::MaxLights % 4 == 0);
             static_assert(sizeof(PointShadowData)
                 == 16 * Render::PointShadowSet::MaxLights + 64 + 16 + 16 + 4 * Render::PointShadowSet::MaxLights + 16
-                    + 7 * 16 + 9 * 16 + 64 + 3 * 16);
+                    + 7 * 16 + 9 * 16 + 64 + 3 * 16 + 3 * 16 + 2 * 16 * Render::PhysicalSkyFrame::MaxSprites);
             mSky.mFrame.reset();
             for (const auto& pass : passes)
                 if (pass.mPhysicalSky)
@@ -3521,6 +3525,10 @@ namespace MWRender::Vulkan
                         data.mSkyExtra = sky.mExtra;
                         data.mSkyClouds = sky.mClouds;
                         data.mSkyClouds2 = sky.mClouds2;
+                        data.mSkyCloudMotion = sky.mCloudMotion;
+                        data.mSkyCloudTint = sky.mCloudTint;
+                        data.mSkyCloudSun = sky.mCloudSun;
+                        data.mSkySprites = sky.mSprites;
                     }
                     break;
                 }
@@ -5208,9 +5216,9 @@ namespace MWRender::Vulkan
                         texture = i == 19 ? mSky.mFrame->mStarMap
                             : i == 20     ? mSky.mFrame->mMasser
                             : i == 21     ? mSky.mFrame->mSecunda
-                            : i == 22     ? mSky.mFrame->mBandA
-                            : i == 23     ? mSky.mFrame->mBandB
-                                          : mSky.mFrame->mStormMap;
+                            : i == 22     ? mSky.mFrame->mCloudMapA
+                            : i == 23     ? mSky.mFrame->mCloudMapB
+                                          : mSky.mFrame->mCloudSprites;
                     write.pImageInfo = bindImage(i, texture ? mTextures.get(texture) : nullptr);
                 }
                 else

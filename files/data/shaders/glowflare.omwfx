@@ -42,7 +42,7 @@ uniform_bool uRays {
     default = true;
     header = "Sun rays";
     display_name = "Enable";
-    description = "Sunlight scattered by the air: a bright haze around the sun, cut into shafts by whatever stands in front of it";
+    description = "Sunlight breaking through gaps in the clouds. Only without the Vulkan physical sky, which has rays of its own";
 }
 
 uniform_bool uRayWeather {
@@ -139,7 +139,7 @@ shared {
         // A wide, faint ring mirrored across the centre.
         float ringDistance = length((uv - (sun + axis * 1.0)) * scale);
         float ring = smoothstep(0.012, 0.0, abs(ringDistance - 0.28));
-        sum += vec3(0.6, 0.75, 1.0) * ring * 0.1;
+        sum += vec3(0.6, 0.75, 1.0) * ring * 0.05;
         return sum;
     }
 
@@ -173,6 +173,9 @@ shared {
     float sunThroughWeather()
     {
         if (!uRayWeather)
+            return 1.0;
+        // The physical sky's clouds say for themselves.
+        if (omw.physicalSky)
             return 1.0;
         const float through[10] = float[10](1.0, 0.75, 0.0, 0.25, 0.0, 0.0, 0.2, 0.2, 0.75, 0.15);
         float current = through[clamp(omw.weatherID, 0, 9)];
@@ -229,9 +232,9 @@ fragment lights(target=RT_Lights) {
             vec4 scene = omw_GetLastShader(omw_TexCoord);
             if (omw.physicalSky)
             {
-                // The Vulkan physical sky leaves the clouds' opacity in the
-                // scene's alpha. Thin cirrus (at most about 0.45) lets the
-                // sunlight through; thicker cloud blocks it.
+                // The Vulkan physical sky leaves how much its clouds close
+                // the sky in the scene's alpha. Thin cirrus (at most about
+                // 0.35) lets the sunlight through; thicker cloud blocks it.
                 sky = 1.0 - smoothstep(0.4, 0.95, scene.a);
             }
             else
@@ -258,7 +261,7 @@ fragment shafts(target=RT_Shafts, rt1=RT_Lights) {
         float rays = 0.0;
         vec4 clip = omw.projectionMatrix * (omw.viewMatrix * vec4(normalize(omw.sunPos.xyz), 0.0));
         float through = sunThroughWeather() * clamp(normalize(omw.sunPos.xyz).z * 20.0, 0.0, 1.0);
-        if (uRays && !omw.isInterior && clip.w > 0.0 && through > 0.0)
+        if (uRays && !omw.physicalSky && !omw.isInterior && clip.w > 0.0 && through > 0.0)
         {
             vec2 sun = clip.xy / clip.w * 0.5 + 0.5;
             vec2 aspect = vec2(omw.resolution.x / omw.resolution.y, 1.0);
@@ -316,11 +319,8 @@ fragment combine(rt1=RT_Lights, rt2=RT_Shafts) {
         vec4 scene = omw_GetLastShader(omw_TexCoord);
         vec3 glow = omw_Texture2D(RT_Lights, omw_TexCoord).rgb;
         float rays = omw_Texture2D(RT_Shafts, omw_TexCoord).r;
-        // Light scattered towards the eye builds up along the air in front
-        // of the surface: none in front of nearby geometry, growing over
-        // distant land, full in the sky. (Foreground glare is the sun glare's
-        // job, not the rays'.)
-        float air = smoothstep(2000.0, 40000.0, omw_GetLinearDepth(omw_TexCoord));
+        // The rays belong to the sky: land and buildings stand in front.
+        float air = omw_GetLinearDepth(omw_TexCoord) >= omw.far * 0.98 ? 1.0 : 0.0;
         // Lit air both veils the scene and adds the sun's warm colour.
         float lit = clamp(rays * uRayStrength * air, 0.0, 1.0);
         vec3 sun = omw.sunColor.rgb * vec3(1.0, 0.8, 0.5);
@@ -365,7 +365,7 @@ fragment combine(rt1=RT_Lights, rt2=RT_Shafts) {
 
 technique {
     passes = lights, shafts, combine;
-    description = "Point light glow and sun rays in one effect, computed at half resolution";
+    description = "Glow around point lights and lens flare, computed at half resolution";
     author = "OpenMW Enhanced";
     version = "1.0";
     hdr = true;

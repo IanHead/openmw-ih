@@ -1,36 +1,21 @@
-# Cloud baker
+# Cloud textures of the physical sky
 
-Offline baker for the Vulkan physical sky's horizon cloud band
-(`files/shaders/vulkan/skyclouds.glsl`). It renders a 360 degree panorama of
-distant clouds with six-way column-frame lighting into
-`files/data/textures/omw/sky/horizon_band_{a,b}.png` (one 2048x256 strip per
-formation: cumulus, stratocumulus, cumulonimbus, overcast).
+The Vulkan physical sky's clouds (`files/shaders/vulkan/skyclouds.glsl`) are photographs,
+separated offline into how opaque each cloud is and how bright it is within itself, and lit
+again in the game by its own sun, sky and moons. Both tools work on the GPU and refuse to run
+in software.
 
-- `bake_horizon.py`: the reference, NumPy on the CPU. Slow (about 15 minutes
-  per formation at full size) but simple to read. Holds the formations, the
-  model and the output format.
-- `bake_horizon_gpu.py`: the same model as WGSL compute shaders through wgpu
-  (Vulkan). About 1 second per formation; matches the reference to PNG
-  rounding. Anvils are not implemented here.
-
-## Setup (GPU baker)
-
-```bash
+```
 python3 -m venv .build/cloudbake-venv
-.build/cloudbake-venv/bin/pip install wgpu numpy pillow
+.build/cloudbake-venv/bin/pip install wgpu numpy scipy pillow
+.build/cloudbake-venv/bin/python enhanced/tools/cloudbake/bake_photo_sky.py <hdrs> <photographs> files/data/textures/omw/sky
+.build/cloudbake-venv/bin/python enhanced/tools/cloudbake/preview_sky.py files/data/textures/omw/sky <pictures>
 ```
 
-## Bake
-
-```bash
-# Quick look at one formation (90 degrees at the final angular resolution):
-.build/cloudbake-venv/bin/python -I enhanced/tools/cloudbake/bake_horizon_gpu.py cumulus /tmp/bake \
-    --width 512 --sector 90 --preview
-# The shipped atlas:
-.build/cloudbake-venv/bin/python -I enhanced/tools/cloudbake/bake_horizon_gpu.py atlas /tmp/bake --preview
-cp /tmp/bake/horizon_band_{a,b}.png files/data/textures/omw/sky/
-```
-
-Previews show the strip under a low sun (top) and a high sun (bottom) the way
-the run time lights it, without the phase function. Keep previews at the final
-angular resolution (512 columns per 90 degrees): finer previews hide aliasing.
+- `bake_photo_sky.py` makes the textures (about 30 seconds). Name layers at the end
+  (`cumulus,broken` or `storms`) to make only those again. `<hdrs>` holds the 8K Radiance files
+  from Poly Haven, `<photographs>` the storm photographs as `<number>.img`; both are listed in
+  `files/data/textures/omw/sky/CREDITS.md`.
+- `preview_sky.py` draws every sky at four times of day with the game's own cloud shader (about
+  8 seconds; needs `glslangValidator`). The clear sky behind the clouds is a stand-in.
+- `gpu.py`: the kernels and blurs they share.

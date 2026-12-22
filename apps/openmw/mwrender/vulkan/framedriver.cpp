@@ -3660,17 +3660,16 @@ namespace MWRender
                         pass->get(draw.mSkyPass);
                     if (draw.mSkyPass == 5)
                         return LeafResult::Dropped; // An occlusion query proxy has no visible color.
-                    // The physical sky draws its own stars, sun, glare and moons
-                    // in the atmosphere pass; vanilla clouds stay.
-                    if (mPhysicalSky
-                        && (draw.mSkyPass == 1 || draw.mSkyPass == 3 || draw.mSkyPass == 4 || draw.mSkyPass == 6))
-                        return LeafResult::Dropped;
-                    // The physical sky's atmosphere is opaque, and writes
-                    // alpha 0 (open sky): the cloud passes blended over it
-                    // leave their opacity in the scene's alpha, which
-                    // glowrays.omwfx reads as the sky's openness.
-                    if (mPhysicalSky && draw.mSkyPass == 0)
+                    // The physical sky draws its own clouds, stars, sun, glare
+                    // and moons in the atmosphere pass. That pass is opaque
+                    // and leaves how much of the sky the clouds close in the
+                    // scene's alpha, for glowflare.omwfx.
+                    if (mPhysicalSky)
+                    {
+                        if (draw.mSkyPass != 0)
+                            return LeafResult::Dropped;
                         draw.mBlend = Render::BlendMode::Opaque;
+                    }
                     if (const auto* opacity = RenderAssets::nativeUniform(resolved, NativeUniform::Opacity))
                         opacity->get(draw.mOpacity);
                     const auto skyVector = [&](NativeUniform name, std::array<float, 4>& output) {
@@ -4072,13 +4071,125 @@ namespace MWRender
             return texture;
         }
 
+        // The physical sky's clouds (skyclouds.glsl) for the weather and the
+        // hour. Everything follows the game's clock, so the sky is the same
+        // whenever the same moment is shown. blend: a per-weather table's value
+        // for this frame (index: ESM weather id).
+        template <class Blend>
+        static void placeClouds(
+            Render::PhysicalSkyFrame& frame, const Blend& blend, const osg::Vec4f& fogColor, const osg::Vec4f& sunColor)
+        {
+            using Table = std::array<float, 10>;
+            // Clear, cloudy, foggy, overcast, rain, thunder, ash, blight, snow, blizzard.
+            static constexpr Table heaps{ 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
+            static constexpr Table overcast{ 0, 0, 1, 1, 0, 0, 0, 0, 1, 0 };
+            static constexpr Table storm{ 0, 0, 0, 0, 1, 1, 1, 1, 0, 1 };
+            static constexpr Table cirrus{ 1, 0.7f, 0, 0, 0, 0, 0, 0, 0, 0 };
+            static constexpr Table drifting{ 0.4f, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
+            static constexpr Table towers{ 0, 0, 0, 0, 0.8f, 1, 0.35f, 0.35f, 0, 0.4f };
+            // The sky and its haze behind a closed deck are grey, not the
+            // clear-sky table (VAIO darkens its atmosphere by cloudiness too).
+            static constexpr Table overcastDim{ 0, 0, 0.55f, 0.45f, 0.55f, 0.75f, 0.45f, 0.45f, 0.4f, 0.65f };
+            static constexpr Table rays{ 1, 1, 0, 0, 0.25f, 0.45f, 0.2f, 0.2f, 0, 0 };
+
+            const MWWorld::TimeStamp now = MWBase::Environment::get().getWorld()->getTimeStamp();
+            const double hours = now.getDay() * 24.0 + now.getHour();
+            const auto random = [](std::uint32_t seed) {
+                seed = (seed ^ 61u ^ (seed >> 16)) * 9u;
+                seed = (seed ^ (seed >> 4)) * 0x27d4eb2du;
+                return static_cast<float>((seed ^ (seed >> 15)) & 0xffffu) / 65535.f;
+            };
+            const auto part = [](double value) { return static_cast<float>(value - std::floor(value)); };
+
+            // Cloudy weather is one of two skies for eight hours at a time.
+            const double spell = hours / 8;
+            const auto kind = [&](double index) {
+                return random(static_cast<std::uint32_t>(static_cast<std::int64_t>(index)) + 77u) < 0.5f ? 0.f : 1.f;
+            };
+            const float change = std::clamp((part(spell) - 0.88f) / 0.12f, 0.f, 1.f);
+            const float broken = kind(std::floor(spell)) * (1 - change) + kind(std::floor(spell) + 1) * change;
+            const float heaped = blend(heaps);
+            frame.mClouds = { heaped * (1 - broken), heaped * broken, blend(overcast), blend(storm) };
+            frame.mCloudMotion = { part(hours / 24), part(hours / 15), part(hours * 1.5), blend(rays) };
+            for (int i = 0; i < 3; ++i)
+            {
+                frame.mCloudTint[i] = std::min(fogColor[i] + 0.13f, 1.f);
+                frame.mCloudSun[i] = sunColor[i];
+            }
+
+            struct Sprite
+            {
+                osg::Vec3f mPlace;
+                float mWidth, mCell, mMirror, mOpacity;
+            };
+            std::vector<Sprite> sprites;
+            const auto smooth = [](float from, float to, float x) {
+                const float t = std::clamp((x - from) / (to - from), 0.f, 1.f);
+                return t * t * (3 - 2 * t);
+            };
+            // Clouds passing with the wind: a field that repeats, seen as far as
+            // its clouds fade out. They have sides but no underside, so they also
+            // fade before they are overhead.
+            constexpr float field = 21; // km
+            const auto pass = [&](int index, float amount, int cell, float base, float width, float kmPerHour,
+                                  float fade) {
+                const auto seed = static_cast<std::uint32_t>(index) * 16u + 1u;
+                osg::Vec3f place(part(random(seed) + hours * kmPerHour * 0.6 / field) * field - field / 2,
+                    part(random(seed + 1) + hours * kmPerHour * 0.8 / field) * field - field / 2, base);
+                const float distance = std::hypot(place.x(), place.y());
+                const float opacity = amount * smooth(field / 2, field / 2 - 2.5f, distance)
+                    * smooth(0.45f, 0.9f, distance / (base + 0.25f * width)) * fade;
+                sprites.push_back({ place, width, static_cast<float>(cell), random(seed + 2) < 0.5f ? 1.f : -1.f, opacity });
+            };
+            constexpr int passing = 14;
+            const float shown = blend(drifting) * passing;
+            for (int i = 0; i < passing; ++i)
+                pass(i, std::clamp(shown - static_cast<float>(i), 0.f, 1.f), i % 8,
+                    1.05f + 0.3f * random(i * 16u + 5u), 2.1f + 1.7f * random(i * 16u + 6u), 2.6f, 1);
+
+            if (const float amount = blend(towers); amount > 0)
+            {
+                // Round the horizon: azimuth (turns), distance, width (km), cell.
+                static constexpr std::array<std::array<float, 4>, 6> horizon{ { { 0.05f, 27, 30, 8 },
+                    { 0.17f, 28, 17, 12 }, { 0.375f, 28, 30, 10 }, { 0.56f, 28, 32, 9 }, { 0.73f, 28, 34, 11 },
+                    { 0.86f, 25, 34, 13 } } };
+                for (const auto& [turn, distance, width, cell] : horizon)
+                {
+                    const float azimuth = (turn + frame.mCloudMotion[0]) * 2 * osg::PIf;
+                    sprites.push_back({ { distance * std::cos(azimuth), distance * std::sin(azimuth), -0.3f }, width, cell,
+                        cell == 9 || cell == 10 ? -1.f : 1.f, 0.92f * amount });
+                }
+                // Dark scud passing low under the storm.
+                for (int i = 0; i < 4; ++i)
+                    pass(40 + i, amount, 15, 0.8f, 5, 5, 0.7f);
+            }
+            std::erase_if(sprites, [](const Sprite& sprite) { return sprite.mOpacity <= 0.004f; });
+            std::sort(sprites.begin(), sprites.end(),
+                [](const Sprite& a, const Sprite& b) { return a.mPlace.length2() > b.mPlace.length2(); });
+            // More than fit: the farthest go first.
+            if (sprites.size() > Render::PhysicalSkyFrame::MaxSprites)
+                sprites.erase(sprites.begin(), sprites.end() - Render::PhysicalSkyFrame::MaxSprites);
+            const osg::Vec3f sun(frame.mSun[0], frame.mSun[1], frame.mSun[2]);
+            for (std::size_t i = 0; i < sprites.size(); ++i)
+            {
+                const Sprite& sprite = sprites[i];
+                osg::Vec3f direction = sprite.mPlace + osg::Vec3f(0, 0, 0.25f * sprite.mWidth);
+                const float reach = std::atan(0.55f * sprite.mWidth / direction.normalize());
+                const float angle = std::acos(std::clamp(direction * sun, -1.f, 1.f));
+                frame.mSprites[2 * i] = { sprite.mPlace.x(), sprite.mPlace.y(), sprite.mPlace.z(), sprite.mWidth };
+                frame.mSprites[2 * i + 1]
+                    = { sprite.mCell, sprite.mMirror, sprite.mOpacity, angle - reach < 0.42f ? 1.f : 0.f };
+            }
+            frame.mClouds2 = { 0, blend(cirrus), static_cast<float>(sprites.size()), blend(overcastDim) };
+        }
+
         // Owner thread (beginFrame): this frame's physical sky, from the
         // post-processing state (VAIO reads the same omw.* values), or null.
         void preparePhysicalSky(PostProcessor* post)
         {
             mPhysicalSky.reset();
             // Effects read the sky's openness from the scene's alpha only
-            // under the physical sky (glowrays.omwfx).
+            // under the physical sky (glowflare.omwfx).
             if (post)
                 post->getStateUpdater()->setPhysicalSky(false);
             if (!post || !mFrameExterior || mFrameUnderwater || !Settings::shaders().mVulkanPhysicalSky)
@@ -4088,12 +4199,16 @@ namespace MWRender
                 mSkyStarMap = loadSkyTexture("textures/omw/sky/starmap.png", true);
                 mSkyMasser = loadSkyTexture("textures/omw/sky/masser.jpg", false);
                 mSkySecunda = loadSkyTexture("textures/omw/sky/secunda.jpg", false);
-                // Horizon cloud band light atlases (enhanced/tools/cloudbake).
-                mSkyBandA = loadSkyTexture("textures/omw/sky/horizon_band_a.png", false);
-                mSkyBandB = loadSkyTexture("textures/omw/sky/horizon_band_b.png", false);
-                // Storm layer cell map (enhanced/tools/cloudbake/bake_storm_map.py).
-                mSkyStormMap = loadSkyTexture("textures/omw/sky/storm_map.png", false);
-                mSkyStormMap->setWrap(osg::Texture::WRAP_T, osg::Texture::REPEAT);
+                // Clouds from photographs (enhanced/tools/cloudbake).
+                const auto loadClouds = [&](std::string_view path) {
+                    auto texture = loadSkyTexture(path, false);
+                    texture->setWrap(osg::Texture::WRAP_S, osg::Texture::CLAMP_TO_EDGE);
+                    texture->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR_MIPMAP_LINEAR);
+                    return texture;
+                };
+                mSkyCloudMapA = loadClouds("textures/omw/sky/photo_sky_a.png");
+                mSkyCloudMapB = loadClouds("textures/omw/sky/photo_sky_b.png");
+                mSkyCloudSprites = loadClouds("textures/omw/sky/cloud_sprites.png");
             }
             const auto updater = post->getStateUpdater();
             const osg::Vec4f sun = updater->getSunPos();
@@ -4196,29 +4311,10 @@ namespace MWRender
             frame->mExtra = { 0.7f * (1 + fogginess + 1.5f * smoothstep(0.f, -0.1f, sun.z())) / 255.f,
                 std::min(5.f, fog), blend(atmosphericFog), eye.z() };
 
-            // Cloud layers per weather (skyclouds.glsl): the horizon band's
-            // formation (atlas row: 0 cumulus, 1 stratocumulus, 2 cumulonimbus,
-            // 3 overcast) and strength, and the cirrus strength.
-            static constexpr std::array<float, 10> bandFormation{ 0, 0, 3, 3, 3, 2, 2, 3, 1, 3 };
-            static constexpr std::array<float, 10> bandStrength{ 0.8f, 1.f, 0.6f, 1.f, 1.f, 1.f, 0.7f, 0.8f, 1.f,
-                1.f };
-            static constexpr std::array<float, 10> cirrusStrength{ 0.9f, 0.55f, 0.f, 0.f, 0.f, 0.2f, 0.f, 0.f, 0.f,
-                0.f };
-            frame->mClouds = { bandFormation[from], bandFormation[to], mix, blend(bandStrength) };
-            // Storm layer: towers and anvils over and around the viewer in
-            // thunderstorms (and, thinner, in ash and blight storms).
-            static constexpr std::array<float, 10> stormStrength{ 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.6f, 0.6f, 0.f,
-                0.f };
-            // The band drifts once round the sky per game day.
-            // Overcast dimming of the sky and its haze: under a full cloud
-            // cover the sky behind the clouds is grey, not the clear-sky
-            // table (VAIO darkens its atmosphere by cloudiness too).
-            static constexpr std::array<float, 10> overcastDim{ 0.f, 0.f, 0.55f, 0.45f, 0.55f, 0.75f, 0.45f, 0.45f, 0.4f,
-                0.65f };
-            frame->mClouds2 = { hour / 24.f, blend(cirrusStrength), blend(stormStrength), blend(overcastDim) };
-            frame->mBandA = mSkyBandA ? texture(mSkyBandA.get(), false) : Render::TextureHandle{};
-            frame->mBandB = mSkyBandB ? texture(mSkyBandB.get(), false) : Render::TextureHandle{};
-            frame->mStormMap = mSkyStormMap ? texture(mSkyStormMap.get(), false) : Render::TextureHandle{};
+            placeClouds(*frame, blend, updater->getFogColor(), updater->getSunColor());
+            frame->mCloudMapA = texture(mSkyCloudMapA.get(), false);
+            frame->mCloudMapB = texture(mSkyCloudMapB.get(), false);
+            frame->mCloudSprites = texture(mSkyCloudSprites.get(), false);
 
             frame->mStarMap = texture(mSkyStarMap.get(), false);
             frame->mMasser = texture(mSkyMasser.get(), false);
@@ -7187,7 +7283,8 @@ namespace MWRender
         // This frame's physical sky (preparePhysicalSky), null when off, and
         // its textures (files/data/textures/omw/sky).
         std::shared_ptr<const Render::PhysicalSkyFrame> mPhysicalSky;
-        osg::ref_ptr<osg::Texture2D> mSkyStarMap, mSkyMasser, mSkySecunda, mSkyBandA, mSkyBandB, mSkyStormMap;
+        osg::ref_ptr<osg::Texture2D> mSkyStarMap, mSkyMasser, mSkySecunda;
+        osg::ref_ptr<osg::Texture2D> mSkyCloudMapA, mSkyCloudMapB, mSkyCloudSprites;
 
         // Point-light shadows.
         struct PointCandidate

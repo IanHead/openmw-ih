@@ -25,10 +25,10 @@ layout(std140, set = 2, binding = 12) uniform PointShadowState
     vec4 skyMoons;
     vec4 skyFloor;
     vec4 skyExtra;
-    // Cloud layers (skyclouds.glsl). skyClouds: horizon band formation rows of
-    // the current and next weather, their blend, band strength. skyClouds2:
-    // x band drift (turns), y cirrus strength, z storm layer strength, w
-    // overcast dimming of the sky and haze (vaiofog.glsl skyOvercast).
+    // Clouds (skyclouds.glsl). skyClouds: how much of the cumulus, broken,
+    // overcast and storm decks shows. skyClouds2: y cirrus, z number of
+    // sprites, w overcast dimming of the sky and haze (vaiofog.glsl
+    // skyOvercast). More at the end.
     vec4 skyClouds;
     vec4 skyClouds2;
     // Rain (Render::RainFrame, raincover.glsl). rainWorldFromView: rows of the
@@ -53,6 +53,16 @@ layout(std140, set = 2, binding = 12) uniform PointShadowState
     vec4 rainHistoryWindow;
     vec4 rainHistoryDepth;
     vec4 rainHistoryEye;
+    // Clouds, continued. skyCloudMotion: turns of the decks and of the cirrus,
+    // phase of the decks' drift, strength of the sun's rays. skyCloudTint and
+    // skyCloudSun: the weather's cloud and sun colours. skySprites, two per
+    // sprite, far to near: place (km east, north, up of its base) and width;
+    // cell (8 and up: storm), mirroring (1 or -1), opacity, whether it can
+    // shape the sun's rays.
+    vec4 skyCloudMotion;
+    vec4 skyCloudTint;
+    vec4 skyCloudSun;
+    vec4 skySprites[48];
 }
 pointShadows;
 #endif

@@ -44,9 +44,9 @@ set(BUILTIN_DATA_FILES
     textures/omw/sky/starmap.png
     textures/omw/sky/masser.jpg
     textures/omw/sky/secunda.jpg
-    textures/omw/sky/horizon_band_a.png
-    textures/omw/sky/horizon_band_b.png
-    textures/omw/sky/storm_map.png
+    textures/omw/sky/photo_sky_a.png
+    textures/omw/sky/photo_sky_b.png
+    textures/omw/sky/cloud_sprites.png
 
     fonts/DejaVuFontLicense.txt
     fonts/DejaVuLGCSansMono.ttf
@@ -179,7 +179,7 @@ set(BUILTIN_DATA_FILES
     shaders/adjustments.omwfx
     shaders/bloomlinear.omwfx
     shaders/debug.omwfx
-    shaders/glowrays.omwfx
+    shaders/glowflare.omwfx
     shaders/internal_distortion.omwfx
     shaders/internal_rainlens.omwfx
 

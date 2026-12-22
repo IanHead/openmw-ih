@@ -9,11 +9,14 @@ layout(set = 2, binding = 18) uniform sampler2D skyViewLut;
 layout(set = 2, binding = 19) uniform sampler2D skyStarMap;
 layout(set = 2, binding = 20) uniform sampler2D skyMasser;
 layout(set = 2, binding = 21) uniform sampler2D skySecunda;
-// Horizon cloud band light atlases (skyclouds.glsl, bake_horizon.py).
-layout(set = 2, binding = 22) uniform sampler2D skyBandA;
-layout(set = 2, binding = 23) uniform sampler2D skyBandB;
-// Storm layer cell map (skyclouds.glsl, bake_storm_map.py).
-layout(set = 2, binding = 24) uniform sampler2D skyStormMap;
+// Clouds from photographs (skyclouds.glsl, bake_photo_sky.py). Whole-sky maps:
+// A cumulus shade and opacity, broken shade and opacity; B overcast shade,
+// storm shade, cirrus opacity, heavy cloud shade.
+layout(set = 2, binding = 22) uniform sampler2D skyCloudMapA;
+layout(set = 2, binding = 23) uniform sampler2D skyCloudMapB;
+// Single clouds from the side: fair-weather shade and opacity, storm shade and
+// opacity.
+layout(set = 2, binding = 24) uniform sampler2D skyCloudSprites;
 
 const float SKY_PI = 3.14159265358979323846;
 const float SKY_PI_2 = 6.28318530717958647692;

@@ -702,43 +702,24 @@ void main()
             // fog there is the bright horizon of the sky table, which drew a
             // light band between the fogged world and the sky above it.
             vec3 skyDirection = physicalSkyAboveHorizon(normalize(physicalSkyWorldDirection(viewPosition)));
-            // Alpha 0: open sky. The frame driver draws this pass opaque, and
-            // the cloud passes blended over it leave their opacity in the
-            // scene's alpha: glowrays.omwfx reads 1 - alpha as the sky's
-            // openness (omw.physicalSky) to send the sun's rays through gaps.
-            result = vec4(skyOvercast(physicalSkyColor(skyDirection, gl_FragCoord.xy), skyDirection), 0.0);
+            vec3 clear = skyOvercast(physicalSkyColor(skyDirection, gl_FragCoord.xy), skyDirection);
             // VAIO's atmospheric fog: haze towards the horizon.
-            result.rgb = mix(result.rgb, physicalSkyHaze(skyDirection), vaioFogAmount(skyDirection, 0.0, 0.0, true));
+            clear = mix(clear, physicalSkyHaze(skyDirection), vaioFogAmount(skyDirection, 0.0, 0.0, true));
+            // The clouds and the sun's rays between them (skyclouds.glsl; the
+            // frame driver drops the vanilla cloud meshes). Alpha: how much of
+            // the sky they close. The frame driver draws this pass opaque, and
+            // glowflare.omwfx looks for the sun through it (omw.physicalSky).
+            result = physicalSkyClouds(skyDirection, clear, gl_FragCoord.xy);
         }
         else if (pass == 0)
             result = vec4(skyDiffuse.rgb, skyDiffuse.a * color.a);
         else if (pass == 1)
             result = vec4(sampled.rgb, sampled.a * color.a * opacity);
-        else if (pass == 2 && physicalSkyView())
-        {
-            // skyclouds.glsl: the cloud texture as coverage, lit from the sun.
-            // The deck reaches the horizon (and, lifted, the sky below it),
-            // fading into VAIO's haze there instead of turning transparent
-            // with the mesh's vertex alpha: that showed the bright horizon of
-            // the atmosphere as a band under a dark rain deck.
-            vec3 skyDirection = physicalSkyAboveHorizon(normalize(physicalSkyWorldDirection(viewPosition)));
-            vec4 clouds = physicalSkyClouds(skyDirection, skyDiffuse.rgb, gl_FragCoord.xy);
-            // Crepuscular rays under the deck: the air in cloud shadow dims
-            // the sky behind (output alpha), lit air adds sunlight. Both scale
-            // with this cloud mesh's share of the weather blend.
-            vec3 local = vec3(dot(skyDirection, sunDiffuseColor), dot(skyDirection, sunSpecularColor), skyDirection.z);
-            vec2 shafts = physicalSkyShafts(skyDirection, local, uv2, gl_FragCoord.xy);
-            float coverage = clouds.a * opacity;
-            float keep = mix(1.0, shafts.x, opacity);
-            vec3 premultiplied = clouds.rgb * coverage + (1.0 - coverage) * skyDiffuse.rgb * shafts.y * opacity;
-            float alpha = 1.0 - (1.0 - coverage) * keep;
-            result = vec4(alpha > 0.0 ? premultiplied / alpha : vec3(0.0), alpha);
-        }
         else if (pass == 2)
         {
             result = vec4(clamp(sampled.rgb * skyDiffuse.rgb, 0.0, 1.0), sampled.a * color.a * opacity);
             // Clouds fade into the sky behind them towards the horizon.
-            result.rgb = mix(physicalSkyView() ? physicalSkyFogColor(viewPosition) : fog.color.rgb, result.rgb, color.a);
+            result.rgb = mix(fog.color.rgb, result.rgb, color.a);
         }
         else if (pass == 3)
         {

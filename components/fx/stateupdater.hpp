@@ -42,6 +42,7 @@ namespace Fx
         const osg::Vec4f& getSkyColor() const { return mData.get<SkyColor>(); }
 
         void setSunColor(const osg::Vec4f& color) { mData.get<SunColor>() = color; }
+        const osg::Vec4f& getSunColor() const { return mData.get<SunColor>(); }
 
         void setSunPos(const osg::Vec4f& pos, bool night)
         {
