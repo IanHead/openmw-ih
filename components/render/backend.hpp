@@ -705,6 +705,9 @@ namespace Render
         // opacity, whether it can shape the sun's rays.
         static constexpr std::size_t MaxSprites = 24;
         std::array<std::array<float, 4>, 2 * MaxSprites> mSprites{};
+        // The direction of each one's middle, and the cosine of the angle
+        // around it that holds all of it.
+        std::array<std::array<float, 4>, MaxSprites> mSpriteBounds{};
         TextureHandle mStarMap{};
         TextureHandle mMasser{};
         TextureHandle mSecunda{};
@@ -1121,7 +1124,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 44;
+    inline constexpr std::uint32_t BackendAbi = 45;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

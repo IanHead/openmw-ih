@@ -2,7 +2,10 @@
 #define FRAME_STATE_GLSL
 // Frame-wide state of the data set (binding 12): point-light shadows, ambient
 // occlusion, physical sky and rain. Matches PointShadowData in the Vulkan backend.
-layout(std140, set = 2, binding = 12) uniform PointShadowState
+#ifndef FRAME_STATE_BINDING
+#define FRAME_STATE_BINDING set = 2, binding = 12
+#endif
+layout(std140, FRAME_STATE_BINDING) uniform PointShadowState
 {
     vec4 lights[16]; // main-view view-space position, radius (= far plane)
     mat4 viewToWorld;
@@ -58,11 +61,13 @@ layout(std140, set = 2, binding = 12) uniform PointShadowState
     // skyCloudSun: the weather's cloud and sun colours. skySprites, two per
     // sprite, far to near: place (km east, north, up of its base) and width;
     // cell (8 and up: storm), mirroring (1 or -1), opacity, whether it can
-    // shape the sun's rays.
+    // shape the sun's rays. skySpriteBounds: the direction of each sprite's
+    // middle, and the cosine of the angle around it that holds all of it.
     vec4 skyCloudMotion;
     vec4 skyCloudTint;
     vec4 skyCloudSun;
     vec4 skySprites[48];
+    vec4 skySpriteBounds[24];
 }
 pointShadows;
 #endif

@@ -15,24 +15,24 @@
 // front of them. The frame driver places the sprites and decides how much of
 // each layer the weather shows (Render::PhysicalSkyFrame).
 //
-// Needs physicalsky.glsl. Light is added up in linear colour; the sky itself is
+// Needs physicalsky.glsl. The rays are worked out once a frame (skyrays.comp).
+// Light is added up in linear colour; the sky itself is
 // in display colour.
 #include "vaiofog.glsl"
+#include "skyrays.glsl"
 
 // Shades are stored divided by this (SHADE_RANGE in bake_photo_sky.py).
 const float CLOUD_SHADE_RANGE = 2.2;
 // Radians per texel of the whole-sky maps, and texels across a sprite.
 const float CLOUD_MAP_TEXEL = SKY_PI / 3072.0;
 const float CLOUD_SPRITE_TEXELS = 1024.0;
-const vec2 CLOUD_SHEET = vec2(4.0, 2.0);
 const vec3 CLOUD_LUMINANCE = vec3(0.2126, 0.7152, 0.0722);
 const float CLOUD_STORM_LIGHT = 0.55;
 // How much the haze covers the clouds at the very horizon; it is down to about
 // half where distant hills end.
 const float CLOUD_HORIZON_VEIL = 0.72;
-const int CLOUD_RAY_STEPS = 16;
-// Gaps within this angle of the sun (radians) shape the rays.
-const float CLOUD_RAY_GAPS = 0.42;
+// What lies behind clouds that let less than this through is left out.
+const float CLOUD_SOLID = 0.003;
 
 vec3 cloudToLinear(vec3 color)
 {
@@ -54,17 +54,6 @@ struct CloudLight
     float low; // how low the sun is: 1 at the horizon
     float cosTheta; // between the view and the sun
 };
-
-// Where a direction lies on a whole-sky map: the zenith in the middle, the
-// horizon on the circle that touches its sides.
-vec2 cloudMapUV(vec3 direction, float turns)
-{
-    float radius = min(acos(clamp(direction.z, 0.0, 1.0)) * SKY_INV_PI, 0.4995);
-    vec2 heading = direction.xy / max(length(direction.xy), 1e-5);
-    float angle = turns * SKY_PI_2;
-    float c = cos(angle), s = sin(angle);
-    return vec2(c * heading.x - s * heading.y, s * heading.x + c * heading.y) * radius + 0.5;
-}
 
 // Moonlight on the clouds from Masser and Secunda, placed as physicalSkyColor
 // draws them. Each moon's lit share follows its angle from the sun; scattered
@@ -105,7 +94,7 @@ CloudLight cloudLight(vec3 direction)
     light.low = clamp(1.0 - light.sun.z * 3.0, 0.0, 1.0);
     // Clouds stay sunlit a little after the sun has set on the ground.
     float day = smoothstep(-0.14, 0.04, light.sun.z);
-    vec3 zenith = physicalSkyBackground(vec3(0.0, 0.0, 1.0), 1.0);
+    vec3 zenith = physicalSkyZenith();
     vec3 moon = cloudMoonlight(direction);
     light.direct = cloudToLinear(pointShadows.skyCloudSun.rgb) * day + moon;
     light.ambient = cloudToLinear(max(zenith, pointShadows.skyFloor.rgb)) * 0.75
@@ -179,157 +168,54 @@ vec4 cloudDriftingMap(sampler2D map, vec3 direction, float turns, float lod)
     return sum;
 }
 
-// Where a view direction meets a sprite. xy: its texture coordinates, z:
-// whether it does. The sprite stands upright on its base, tilted to face the
-// eye.
-vec3 cloudSpriteUV(int index, vec3 direction, out vec3 right, out vec3 up)
-{
-    vec4 place = pointShadows.skySprites[2 * index];
-    vec4 look = pointShadows.skySprites[2 * index + 1];
-    float ground = max(length(place.xy), 1e-3);
-    vec3 facing = normalize(vec3(place.xy, place.z + 0.2 * place.w));
-    right = vec3(place.y, -place.x, 0.0) / ground;
-    up = cross(right, facing);
-    right *= look.y;
-    float along = dot(direction, facing);
-    if (along < 0.2)
-        return vec3(0.0);
-    vec3 at = direction * (dot(place.xyz, facing) / along) - place.xyz;
-    vec2 uv = vec2(dot(at, right) / place.w + 0.5, 1.0 - dot(at, up) / (place.w * 0.5));
-    bool inside = all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)));
-    return vec3(uv, inside ? 1.0 : 0.0);
-}
-
-vec4 cloudSpriteTexel(float cell, vec2 uv, float lod)
-{
-    // Keep out of the neighbouring cells.
-    float border = min(exp2(lod) * 0.75 / 512.0, 0.4);
-    uv = clamp(uv, vec2(0.5 * border, border), vec2(1.0 - 0.5 * border, 1.0 - border));
-    float index = mod(cell, 8.0);
-    return textureLod(skyCloudSprites, (vec2(mod(index, 4.0), floor(index / 4.0)) + uv) / CLOUD_SHEET, lod);
-}
-
-// How much sky is open in a direction, softly (for the rays).
-float cloudOpenness(vec3 direction)
-{
-    if (direction.z < 0.0)
-        return 0.0;
-    vec4 amount = pointShadows.skyClouds;
-    float open = 1.0;
-    const float lod = 5.0;
-    if (amount.x + amount.y > 0.0)
-    {
-        vec4 maps = textureLod(skyCloudMapA, cloudMapUV(direction, pointShadows.skyCloudMotion.x), lod);
-        open *= (1.0 - amount.x * smoothstep(0.3, 0.8, maps.y)) * (1.0 - amount.y * smoothstep(0.3, 0.8, maps.w));
-    }
-    if (amount.w > 0.0)
-    {
-        float heavy = textureLod(skyCloudMapB, cloudMapUV(direction, pointShadows.skyCloudMotion.x + 0.16), lod).w;
-        open *= mix(1.0, smoothstep(0.42, 0.75, heavy), amount.w);
-    }
-    int count = int(pointShadows.skyClouds2.z);
-    for (int i = 0; i < count; ++i)
-    {
-        vec4 look = pointShadows.skySprites[2 * i + 1];
-        if (look.w <= 0.0)
-            continue;
-        vec3 right, up;
-        vec3 uv = cloudSpriteUV(i, direction, right, up);
-        if (uv.z > 0.0)
-        {
-            vec4 texel = cloudSpriteTexel(look.x, uv.xy, lod);
-            open *= 1.0 - look.z * smoothstep(0.3, 0.8, look.x < 8.0 ? texel.y : texel.w);
-        }
-    }
-    return open;
-}
-
-// Crepuscular rays: how open the sky is between a direction and the sun,
-// carried outwards past the clouds that shape it. x: lit air, y: shadowed air.
-vec2 cloudRays(CloudLight light, vec3 direction, vec2 fragCoord)
+// Crepuscular rays: how open the sky is between a direction and the sun
+// (skyrays.glsl), carried outwards past the clouds that shape it. x: lit air,
+// y: shadowed air.
+vec2 cloudRays(CloudLight light, vec3 direction)
 {
     float strength = pointShadows.skyCloudMotion.w * smoothstep(-0.06, 0.03, light.sun.z);
     float away = acos(clamp(light.cosTheta, -1.0, 1.0));
     if (strength <= 0.0 || away > 1.4)
         return vec2(0.0);
-    vec3 axis = direction - light.cosTheta * light.sun;
-    axis /= max(length(axis), 1e-5);
-    float jitter = fract(52.9829189 * fract(0.06711056 * fragCoord.x + 0.00583715 * fragCoord.y));
-    float reach = min(away, CLOUD_RAY_GAPS);
-    float open = 0.0;
-    for (int i = 0; i < CLOUD_RAY_STEPS; ++i)
-    {
-        float angle = reach * (float(i) + jitter) / float(CLOUD_RAY_STEPS);
-        open += cloudOpenness(light.sun * cos(angle) + axis * sin(angle));
-    }
-    float beam = smoothstep(0.05, 0.85, open / float(CLOUD_RAY_STEPS));
+    float beam = smoothstep(0.05, 0.85, textureLod(skyRays, skyRayUV(light.sun, direction, away), 0.0).x);
     float fall = exp(-2.2 * away) * (1.0 - exp(-14.0 * away)) * (1.0 - smoothstep(1.0, 1.4, away));
     // The air scatters more of a low sun's long way through it; a high sun's
     // rays would only bleach the sky.
     return vec2(beam * (0.35 + 0.65 * light.low), 1.0 - beam) * (fall * strength);
 }
 
-// The sky with its clouds. sky: the clear sky in this direction. Returns the
-// colour and how much of the sky the clouds close (lens flare looks for the
-// sun through it).
-vec4 physicalSkyClouds(vec3 direction, vec3 sky, vec2 fragCoord)
+// The clouds in one direction, gathered from near to far, so that whatever a
+// solid cloud hides can be left out.
+struct CloudLayers
 {
+    vec3 color; // light of the clouds so far
+    float through; // how much of what is behind shows
+    float open; // how much of the sky they leave open to the sun
+};
+
+void cloudLayer(inout CloudLayers layers, vec3 color, float opacity)
+{
+    layers.color += color * (opacity * layers.through);
+    layers.through *= 1.0 - opacity;
+}
+
+// hazeDisplay, haze: colour (physicalSkyHaze) and amount (vaioFogAmount) of the
+// air in this direction.
+CloudLayers physicalSkyClouds(vec3 direction, CloudLight light, vec3 hazeDisplay, float haze)
+{
+    CloudLayers layers = CloudLayers(vec3(0.0), 1.0, 1.0);
     vec4 amount = pointShadows.skyClouds;
     float cirrusAmount = pointShadows.skyClouds2.y;
     vec4 motion = pointShadows.skyCloudMotion;
-    CloudLight light = cloudLight(direction);
     float pixel = max(length(fwidth(direction)) * 0.7, 1e-5);
     float lod = max(log2(pixel / CLOUD_MAP_TEXEL), 0.0);
-    vec3 hazeColor = cloudToLinear(physicalSkyHaze(direction));
-    float haze = vaioFogAmount(direction, 0.0, 0.0, true);
-    vec3 towards = normalize(direction + 0.10 * light.sun);
-    vec3 color = cloudToLinear(sky);
-    float closed = 0.0;
-
-    if (cirrusAmount > 0.0)
-    {
-        float opacity = textureLod(skyCloudMapB, cloudMapUV(direction, motion.y), lod).z;
-        float forward = min(skyHenyeyGreenstein(light.cosTheta, 0.7) * 4.0 * SKY_PI, 6.0);
-        vec3 lit = light.ambient * 0.6 + light.direct * (0.34 + (0.05 + 0.05 * light.low) * forward + 0.2 * light.low);
-        color = mix(color, mix(lit, hazeColor, haze * 0.8), opacity * 0.75 * cirrusAmount);
-        // Thin ice hardly dims the sun.
-        closed = 0.35 * opacity * cirrusAmount;
-    }
-    if (amount.x + amount.y > 0.0)
-    {
-        vec2 at = cloudMapUV(direction, motion.x);
-        vec4 maps = textureLod(skyCloudMapA, at, lod);
-        vec4 around = textureLod(skyCloudMapA, at, lod + 4.0);
-        vec4 ahead = textureLod(skyCloudMapA, cloudMapUV(towards, motion.x), lod + 4.0);
-        for (int i = 0; i < 2; ++i)
-        {
-            vec2 cloud = i == 0 ? maps.xy : maps.zw;
-            vec2 soft = i == 0 ? vec2(around.y, ahead.y) : vec2(around.w, ahead.w);
-            float opacity = cloud.y * (i == 0 ? amount.x : amount.y);
-            vec3 lit = cloudHeapColor(light, cloud.x * CLOUD_SHADE_RANGE, cloud.y, soft.x, 0.55 * (soft.x - soft.y));
-            color = mix(color, mix(lit, hazeColor, haze * 0.7), opacity);
-            closed = 1.0 - (1.0 - closed) * (1.0 - opacity);
-        }
-    }
-    if (amount.z + amount.w > 0.0)
-    {
-        vec4 maps = cloudDriftingMap(skyCloudMapB, direction, motion.x, lod);
-        vec3 lit = cloudDeckColor(light, maps.x * CLOUD_SHADE_RANGE, 1.7);
-        color = mix(color, mix(lit, hazeColor, haze * 0.8), amount.z);
-        if (amount.w > 0.0)
-        {
-            float heavy = cloudDriftingMap(skyCloudMapB, direction, motion.x + 0.16, lod).w;
-            float shade = (maps.y * 0.55 + heavy * 0.62) * CLOUD_SHADE_RANGE;
-            // Rain-heavy cloud: darker than an overcast.
-            lit = cloudDeckColor(light, shade, 2.6) * CLOUD_STORM_LIGHT;
-            color = mix(color, mix(lit, hazeColor, haze * 0.55), amount.w);
-        }
-        closed = 1.0 - (1.0 - closed) * (1.0 - amount.z) * (1.0 - amount.w);
-    }
+    vec3 hazeColor = cloudToLinear(hazeDisplay);
 
     int count = int(pointShadows.skyClouds2.z);
-    for (int i = 0; i < count; ++i)
+    for (int i = count - 1; i >= 0 && layers.through > CLOUD_SOLID; --i)
     {
+        if (!cloudSpriteNear(i, direction))
+            continue;
         vec3 right, up;
         vec3 uv = cloudSpriteUV(i, direction, right, up);
         if (uv.z <= 0.0)
@@ -369,11 +255,62 @@ vec4 physicalSkyClouds(vec3 direction, vec3 sky, vec2 fragCoord)
             spriteHaze = haze * (1.0 - exp(-range / 9.0));
         }
         float opacity = cloud.y * look.z;
-        color = mix(color, mix(lit, hazeColor, spriteHaze), opacity);
-        closed = 1.0 - (1.0 - closed) * (1.0 - opacity);
+        cloudLayer(layers, mix(lit, hazeColor, spriteHaze), opacity);
+        layers.open *= 1.0 - opacity;
     }
+    if (layers.through > CLOUD_SOLID && amount.z + amount.w > 0.0)
+    {
+        vec4 maps = cloudDriftingMap(skyCloudMapB, direction, motion.x, lod);
+        if (amount.w > 0.0)
+        {
+            float heavy = cloudDriftingMap(skyCloudMapB, direction, motion.x + 0.16, lod).w;
+            float shade = (maps.y * 0.55 + heavy * 0.62) * CLOUD_SHADE_RANGE;
+            // Rain-heavy cloud: darker than an overcast.
+            vec3 lit = cloudDeckColor(light, shade, 2.6) * CLOUD_STORM_LIGHT;
+            cloudLayer(layers, mix(lit, hazeColor, haze * 0.55), amount.w);
+        }
+        vec3 lit = cloudDeckColor(light, maps.x * CLOUD_SHADE_RANGE, 1.7);
+        cloudLayer(layers, mix(lit, hazeColor, haze * 0.8), amount.z);
+    }
+    layers.open *= (1.0 - amount.z) * (1.0 - amount.w);
+    if (layers.through > CLOUD_SOLID && amount.x + amount.y > 0.0)
+    {
+        vec3 towards = normalize(direction + 0.10 * light.sun);
+        vec2 at = cloudMapUV(direction, motion.x);
+        vec4 maps = textureLod(skyCloudMapA, at, lod);
+        vec4 around = textureLod(skyCloudMapA, at, lod + 4.0);
+        vec4 ahead = textureLod(skyCloudMapA, cloudMapUV(towards, motion.x), lod + 4.0);
+        for (int i = 1; i >= 0; --i)
+        {
+            vec2 cloud = i == 0 ? maps.xy : maps.zw;
+            vec2 soft = i == 0 ? vec2(around.y, ahead.y) : vec2(around.w, ahead.w);
+            float opacity = cloud.y * (i == 0 ? amount.x : amount.y);
+            if (opacity <= 0.0)
+                continue;
+            vec3 lit = cloudHeapColor(light, cloud.x * CLOUD_SHADE_RANGE, cloud.y, soft.x, 0.55 * (soft.x - soft.y));
+            cloudLayer(layers, mix(lit, hazeColor, haze * 0.7), opacity);
+            layers.open *= 1.0 - opacity;
+        }
+    }
+    if (layers.through > CLOUD_SOLID && cirrusAmount > 0.0)
+    {
+        float opacity = textureLod(skyCloudMapB, cloudMapUV(direction, motion.y), lod).z;
+        float forward = min(skyHenyeyGreenstein(light.cosTheta, 0.7) * 4.0 * SKY_PI, 6.0);
+        vec3 lit = light.ambient * 0.6 + light.direct * (0.34 + (0.05 + 0.05 * light.low) * forward + 0.2 * light.low);
+        cloudLayer(layers, mix(lit, hazeColor, haze * 0.8), opacity * 0.75 * cirrusAmount);
+        // Thin ice hardly dims the sun.
+        layers.open *= 1.0 - 0.35 * opacity * cirrusAmount;
+    }
+    return layers;
+}
 
-    vec2 rays = cloudRays(light, direction, fragCoord);
+// The finished sky: sky is the clear sky behind the clouds. Alpha: how much of
+// the sky the clouds close (lens flare looks for the sun through it).
+vec4 physicalSkyResult(CloudLayers layers, CloudLight light, vec3 direction, vec3 sky, vec3 hazeDisplay)
+{
+    vec3 color = layers.color + cloudToLinear(sky) * layers.through;
+    float closed = 1.0 - layers.open;
+    vec2 rays = cloudRays(light, direction);
     color = color * (1.0 - 0.5 * rays.y - 0.3 * rays.x) + light.direct * rays.x;
     color = cloudToDisplay(color);
     // Low clouds stand behind the farthest land: veil them with the colour that
@@ -381,7 +318,6 @@ vec4 physicalSkyClouds(vec3 direction, vec3 sky, vec2 fragCoord)
     // sky has that haze already, and the sun's disc stays clean.
     float rise = direction.z + pointShadows.skyFloor.w;
     float veil = CLOUD_HORIZON_VEIL * (1.0 - smoothstep(0.0, 0.32, rise)) * smoothstep(0.0, 0.35, closed);
-    color = mix(color, physicalSkyHaze(direction), veil);
-    return vec4(color, closed);
+    return vec4(mix(color, hazeDisplay, veil), closed);
 }
 #endif

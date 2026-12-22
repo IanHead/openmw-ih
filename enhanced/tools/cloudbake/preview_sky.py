@@ -3,8 +3,8 @@
 
     preview_sky.py <directory of baked textures> <output directory> [sky,...]
 
-Runs the game's own cloud shader (files/shaders/vulkan/skyclouds.glsl and
-vaiofog.glsl) through wgpu. Only the clear sky behind the clouds is a stand-in
+Runs the game's own cloud shaders (files/shaders/vulkan/skyclouds.glsl,
+skyrays.glsl and vaiofog.glsl) through wgpu. Only the clear sky behind the clouds is a stand-in
 for the game's atmosphere tables, and the clouds' placement repeats placeClouds
 in framedriver.cpp. Needs glslangValidator, and the Python packages wgpu, numpy and pillow.
 """
@@ -46,15 +46,11 @@ void main() {
 }
 """
 
-FRAGMENT = """#version 450
-#extension GL_GOOGLE_include_directive : require
-layout(location = 0) in vec2 position;
-layout(location = 0) out vec4 color;
-layout(set = 0, binding = 0) uniform Frame {
+COMMON = """layout(set = 0, binding = 0) uniform Frame {
     vec4 forward; vec4 right; vec4 upward;
     vec4 skySun; vec4 skyMoons; vec4 skyFloor; vec4 skyExtra;
     vec4 skyClouds; vec4 skyClouds2; vec4 skyCloudMotion; vec4 skyCloudTint; vec4 skyCloudSun;
-    vec4 skySprites[48];
+    vec4 skySprites[48]; vec4 skySpriteBounds[24];
 } pointShadows;
 layout(set = 0, binding = 1) uniform texture2D skyCloudMapA;
 layout(set = 0, binding = 2) uniform texture2D skyCloudMapB;
@@ -67,6 +63,25 @@ float skyHenyeyGreenstein(float cosTheta, float g) {
     float denom = 1.0 + g * g - 2.0 * g * cosTheta;
     return (1.0 - g * g) / (4.0 * SKY_PI * denom * sqrt(denom));
 }
+"""
+
+RAYS = """#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D skyRayTable;
+@@COMMON@@#include "skyrays.glsl"
+void main() {
+    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+    if (texel.x < SKY_RAY_TABLE.x && texel.y <= SKY_RAY_TABLE.y)
+        imageStore(skyRayTable, texel, vec4(texel.y < SKY_RAY_TABLE.y ? skyRayOpenness(texel) : 0.0));
+}
+"""
+
+FRAGMENT = """#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(location = 0) in vec2 position;
+layout(location = 0) out vec4 color;
+@@COMMON@@layout(set = 0, binding = 5) uniform texture2D skyRays;
 vec3 skyHorizonDirection(vec3 direction) { return normalize(direction); }
 // Stand-in for the atmosphere tables.
 vec3 physicalSkyBackground(vec3 direction, float horizonZ) {
@@ -80,6 +95,7 @@ vec3 physicalSkyBackground(vec3 direction, float horizonZ) {
     vec3 linear = mix(zenith, horizon, exp(-5.0 * z)) + warm * (skyHenyeyGreenstein(c, 0.8) * 0.25 * day);
     return pow(1.0 - exp(-1.3 * linear), vec3(1.0 / 2.2));
 }
+vec3 physicalSkyZenith() { return physicalSkyBackground(vec3(0.0, 0.0, 1.0), 1.0); }
 #include "skyclouds.glsl"
 void main() {
     vec3 direction = normalize(pointShadows.forward.xyz + position.x * pointShadows.right.xyz
@@ -88,8 +104,11 @@ void main() {
     vec3 sky = skyOvercast(physicalSkyBackground(above, above.z), above);
     if (dot(above, normalize(pointShadows.skySun.xyz)) > 0.99996)
         sky = vec3(1.1, 1.05, 1.0);
-    sky = mix(sky, physicalSkyHaze(above), vaioFogAmount(above, 0.0, 0.0, true));
-    vec4 result = physicalSkyClouds(above, sky, gl_FragCoord.xy);
+    vec3 hazeColor = physicalSkyHaze(above);
+    float haze = vaioFogAmount(above, 0.0, 0.0, true);
+    CloudLight light = cloudLight(above);
+    CloudLayers clouds = physicalSkyClouds(above, light, hazeColor, haze);
+    vec4 result = physicalSkyResult(clouds, light, above, mix(sky, hazeColor, haze), hazeColor);
     if (direction.z < 0.0)
         result.rgb *= 0.35;
     color = vec4(clamp(result.rgb, 0.0, 1.0), 1.0);
@@ -101,13 +120,13 @@ def compile_stage(source, stage):
     """The shader as SPIR-V. WebGPU keeps textures and samplers apart."""
     with tempfile.TemporaryDirectory() as folder:
         folder = pathlib.Path(folder)
-        for name in ("skyclouds.glsl", "vaiofog.glsl"):
+        for name in ("skyclouds.glsl", "skyrays.glsl", "vaiofog.glsl"):
             text = (SHADERS / name).read_text()
             text = text.replace("sampler2D map", "texture2D map")
-            for texture in ("skyCloudMapA", "skyCloudMapB", "skyCloudSprites", "map"):
+            for texture in ("skyCloudMapA", "skyCloudMapB", "skyCloudSprites", "skyRays", "map"):
                 text = text.replace(f"textureLod({texture},", f"textureLod(sampler2D({texture}, cloudSampler),")
             (folder / name).write_text(text)
-        (folder / f"main.{stage}").write_text(source)
+        (folder / f"main.{stage}").write_text(source.replace("@@COMMON@@", COMMON))
         subprocess.run(
             ["glslangValidator", "-V", "-Os", f"-I{folder}", folder / f"main.{stage}", "-o", folder / "out.spv"],
             check=True,
@@ -156,7 +175,7 @@ def place_sprites(drifting, towers, hours, sun, turn):
         for i in range(4):
             passing(40 + i, towers, 15, 0.8, 5, 5, 0.7)
     sprites = sorted((s for s in sprites if s[6] > 0.004), key=lambda s: -(s[0] ** 2 + s[1] ** 2 + s[2] ** 2))
-    out = np.zeros((2 * MAX_SPRITES, 4), np.float32)
+    out = np.zeros((3 * MAX_SPRITES, 4), np.float32)
     sprites = sprites[-MAX_SPRITES:]
     for i, (x, y, base, width, cell, mirror, opacity) in enumerate(sprites):
         d = np.array([x, y, base + 0.25 * width])
@@ -164,6 +183,12 @@ def place_sprites(drifting, towers, hours, sun, turn):
         angle = math.acos(min(max(float(d @ sun) / length, -1), 1))
         out[2 * i] = x, y, base, width
         out[2 * i + 1] = cell, mirror, opacity, angle - math.atan(0.55 * width / length) < 0.42
+        facing = np.array([x, y, base + 0.2 * width])
+        right = np.array([y, -x, 0]) / math.hypot(x, y)
+        middle = np.array([x, y, base]) + np.cross(right, facing / np.linalg.norm(facing)) * 0.25 * width
+        length = np.linalg.norm(middle)
+        sine = 0.57 * width / length
+        out[2 * MAX_SPRITES + i] = *(middle / length), math.sqrt(1 - sine * sine) if sine < 1 else -1
     return out, len(sprites)
 
 
@@ -195,9 +220,9 @@ def main():
         return texture.create_view()
 
     frame = device.create_buffer(
-        size=16 * (12 + 2 * MAX_SPRITES), usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST
+        size=16 * (12 + 3 * MAX_SPRITES), usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST
     )
-    sampler = device.create_sampler(min_filter="linear", mag_filter="linear", mipmap_filter="linear")
+    sampler = device.create_sampler(min_filter="linear", mag_filter="linear", mipmap_filter="linear", address_mode_u="repeat")
     output = device.create_texture(
         size=(WIDTH, HEIGHT, 1),
         format="rgba8unorm",
@@ -214,11 +239,25 @@ def main():
         primitive={"topology": "triangle-list"},
     )
     maps = [upload(name) for name in ("photo_sky_a.png", "photo_sky_b.png", "cloud_sprites.png")]
+    # SKY_RAY_TABLE in skyrays.glsl, and a row for the zenith (unused here).
+    table = device.create_texture(
+        size=(256, 33, 1),
+        format="rgba16float",
+        usage=wgpu.TextureUsage.STORAGE_BINDING | wgpu.TextureUsage.TEXTURE_BINDING,
+    ).create_view()
+    shared = [{"binding": 0, "resource": {"buffer": frame}}]
+    shared += [{"binding": i + 1, "resource": view} for i, view in enumerate(maps)]
+    shared += [{"binding": 4, "resource": sampler}]
     group = device.create_bind_group(
         layout=pipeline.get_bind_group_layout(0),
-        entries=[{"binding": 0, "resource": {"buffer": frame}}]
-        + [{"binding": i + 1, "resource": view} for i, view in enumerate(maps)]
-        + [{"binding": 4, "resource": sampler}],
+        entries=shared + [{"binding": 5, "resource": table}],
+    )
+    rays_pipeline = device.create_compute_pipeline(
+        layout="auto",
+        compute={"module": device.create_shader_module(code=compile_stage(RAYS, "comp")), "entry_point": "main"},
+    )
+    rays_group = device.create_bind_group(
+        layout=rays_pipeline.get_bind_group_layout(0), entries=shared + [{"binding": 5, "resource": table}]
     )
     started, count = time.time(), 0
     rows = []
@@ -241,7 +280,7 @@ def main():
                 right = np.array([math.sin(a), -math.cos(a), 0])
                 half = math.tan(math.radians(FIELD_OF_VIEW / 2))
                 up = np.cross(right, forward) * half * HEIGHT / WIDTH
-                data = np.zeros((12 + 2 * MAX_SPRITES, 4), np.float32)
+                data = np.zeros((12 + 3 * MAX_SPRITES, 4), np.float32)
                 data[0, :3], data[1, :3], data[2, :3] = forward, right * half, up
                 data[3] = *sun, 0.06
                 data[4] = 0.5, 1.0, 400, 0.5  # both moons up
@@ -255,6 +294,11 @@ def main():
                 data[12:] = sprites
                 device.queue.write_buffer(frame, 0, data.tobytes())
                 encoder = device.create_command_encoder()
+                work = encoder.begin_compute_pass()
+                work.set_pipeline(rays_pipeline)
+                work.set_bind_group(0, rays_group)
+                work.dispatch_workgroups(32, 5)
+                work.end()
                 draw = encoder.begin_render_pass(
                     color_attachments=[{"view": output.create_view(), "load_op": "clear", "store_op": "store"}]
                 )

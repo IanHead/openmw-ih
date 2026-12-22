@@ -1,0 +1,140 @@
+#ifndef SKY_RAYS_GLSL
+#define SKY_RAYS_GLSL
+// Where the clouds lie (whole-sky maps and sprites), and the table of the sun's
+// rays between them, which skyrays.comp fills once a frame and skyclouds.glsl
+// reads. Needs framestate.glsl, the cloud textures and the SKY_ constants of
+// physicalsky.glsl.
+//
+// The table: across, the direction around the sun; up, the distance from it up
+// to CLOUD_RAY_GAPS. Each texel is how open the sky is on average between the
+// sun and there. One more row holds the colour of the sky overhead (its first
+// texel; physicalSkyZenith).
+const ivec2 SKY_RAY_TABLE = ivec2(256, 32);
+const int CLOUD_RAY_STEPS = 24;
+// Gaps within this angle of the sun (radians) shape the rays.
+const float CLOUD_RAY_GAPS = 0.42;
+const vec2 CLOUD_SHEET = vec2(4.0, 2.0);
+
+// Where a direction lies on a whole-sky map: the zenith in the middle, the
+// horizon on the circle that touches its sides.
+vec2 cloudMapUV(vec3 direction, float turns)
+{
+    float radius = min(acos(clamp(direction.z, 0.0, 1.0)) * SKY_INV_PI, 0.4995);
+    vec2 heading = direction.xy / max(length(direction.xy), 1e-5);
+    float angle = turns * SKY_PI_2;
+    float c = cos(angle), s = sin(angle);
+    return vec2(c * heading.x - s * heading.y, s * heading.x + c * heading.y) * radius + 0.5;
+}
+
+// Whether a view direction may meet a sprite at all.
+bool cloudSpriteNear(int index, vec3 direction)
+{
+    vec4 bounds = pointShadows.skySpriteBounds[index];
+    return dot(direction, bounds.xyz) > bounds.w;
+}
+
+// Where a view direction meets a sprite. xy: its texture coordinates, z:
+// whether it does. The sprite stands upright on its base, tilted to face the
+// eye.
+vec3 cloudSpriteUV(int index, vec3 direction, out vec3 right, out vec3 up)
+{
+    vec4 place = pointShadows.skySprites[2 * index];
+    vec4 look = pointShadows.skySprites[2 * index + 1];
+    float ground = max(length(place.xy), 1e-3);
+    vec3 facing = normalize(vec3(place.xy, place.z + 0.2 * place.w));
+    right = vec3(place.y, -place.x, 0.0) / ground;
+    up = cross(right, facing);
+    right *= look.y;
+    float along = dot(direction, facing);
+    if (along < 0.2)
+        return vec3(0.0);
+    vec3 at = direction * (dot(place.xyz, facing) / along) - place.xyz;
+    vec2 uv = vec2(dot(at, right) / place.w + 0.5, 1.0 - dot(at, up) / (place.w * 0.5));
+    bool inside = all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)));
+    return vec3(uv, inside ? 1.0 : 0.0);
+}
+
+vec4 cloudSpriteTexel(float cell, vec2 uv, float lod)
+{
+    // Keep out of the neighbouring cells.
+    float border = min(exp2(lod) * 0.75 / 512.0, 0.4);
+    uv = clamp(uv, vec2(0.5 * border, border), vec2(1.0 - 0.5 * border, 1.0 - border));
+    float index = mod(cell, 8.0);
+    return textureLod(skyCloudSprites, (vec2(mod(index, 4.0), floor(index / 4.0)) + uv) / CLOUD_SHEET, lod);
+}
+
+// How much sky is open in a direction, softly (for the rays).
+float cloudOpenness(vec3 direction)
+{
+    if (direction.z < 0.0)
+        return 0.0;
+    vec4 amount = pointShadows.skyClouds;
+    float open = 1.0;
+    const float lod = 5.0;
+    if (amount.x + amount.y > 0.0)
+    {
+        vec4 maps = textureLod(skyCloudMapA, cloudMapUV(direction, pointShadows.skyCloudMotion.x), lod);
+        open *= (1.0 - amount.x * smoothstep(0.3, 0.8, maps.y)) * (1.0 - amount.y * smoothstep(0.3, 0.8, maps.w));
+    }
+    if (amount.w > 0.0)
+    {
+        float heavy = textureLod(skyCloudMapB, cloudMapUV(direction, pointShadows.skyCloudMotion.x + 0.16), lod).w;
+        open *= mix(1.0, smoothstep(0.42, 0.75, heavy), amount.w);
+    }
+    int count = int(pointShadows.skyClouds2.z);
+    for (int i = 0; i < count; ++i)
+    {
+        vec4 look = pointShadows.skySprites[2 * i + 1];
+        if (look.w <= 0.0)
+            continue;
+        if (!cloudSpriteNear(i, direction))
+            continue;
+        vec3 right, up;
+        vec3 uv = cloudSpriteUV(i, direction, right, up);
+        if (uv.z > 0.0)
+        {
+            vec4 texel = cloudSpriteTexel(look.x, uv.xy, lod);
+            open *= 1.0 - look.z * smoothstep(0.3, 0.8, look.x < 8.0 ? texel.y : texel.w);
+        }
+    }
+    return open;
+}
+
+// Two axes across the direction of the sun.
+void skyRayAxes(vec3 sun, out vec3 right, out vec3 up)
+{
+    right = normalize(cross(sun, abs(sun.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+    up = cross(right, sun);
+}
+
+// A texel of the table.
+float skyRayOpenness(ivec2 texel)
+{
+    vec3 sun = normalize(pointShadows.skySun.xyz);
+    if (pointShadows.skyCloudMotion.w <= 0.0 || sun.z < -0.06)
+        return 0.0;
+    vec3 right, up;
+    skyRayAxes(sun, right, up);
+    float around = (float(texel.x) + 0.5) / float(SKY_RAY_TABLE.x) * SKY_PI_2;
+    vec3 axis = right * cos(around) + up * sin(around);
+    float reach = CLOUD_RAY_GAPS * float(texel.y) / float(SKY_RAY_TABLE.y - 1);
+    float open = 0.0;
+    for (int i = 0; i < CLOUD_RAY_STEPS; ++i)
+    {
+        float angle = reach * (float(i) + 0.5) / float(CLOUD_RAY_STEPS);
+        open += cloudOpenness(sun * cos(angle) + axis * sin(angle));
+    }
+    return open / float(CLOUD_RAY_STEPS);
+}
+
+// Where the table holds a direction, away radians from the sun.
+vec2 skyRayUV(vec3 sun, vec3 direction, float away)
+{
+    vec3 right, up;
+    skyRayAxes(sun, right, up);
+    vec2 across = vec2(dot(direction, right), dot(direction, up));
+    float around = dot(across, across) > 1e-12 ? atan(across.y, across.x) / SKY_PI_2 : 0.0;
+    float row = min(away / CLOUD_RAY_GAPS, 1.0) * float(SKY_RAY_TABLE.y - 1) + 0.5;
+    return vec2(fract(around), row / float(SKY_RAY_TABLE.y + 1));
+}
+#endif

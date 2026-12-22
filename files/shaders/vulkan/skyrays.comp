@@ -1,0 +1,25 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Once a frame, what every pixel of the clouds would work out alike: the sun's
+// rays between them and the colour of the sky overhead (skyrays.glsl).
+layout(local_size_x = 8, local_size_y = 8) in;
+#define FRAME_STATE_BINDING set = 0, binding = 1
+#define PHYSICAL_SKY_TABLES
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D skyRayTable;
+layout(set = 0, binding = 2) uniform sampler2D skyViewLut;
+layout(set = 0, binding = 3) uniform sampler2D skyCloudMapA;
+layout(set = 0, binding = 4) uniform sampler2D skyCloudMapB;
+layout(set = 0, binding = 5) uniform sampler2D skyCloudSprites;
+#include "framestate.glsl"
+#include "physicalsky.glsl"
+#include "skyrays.glsl"
+
+void main()
+{
+    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(texel, SKY_RAY_TABLE + ivec2(0, 1))))
+        return;
+    vec4 value = texel.y == SKY_RAY_TABLE.y ? vec4(physicalSkyBackground(vec3(0.0, 0.0, 1.0), 1.0), 1.0)
+                                            : vec4(skyRayOpenness(texel));
+    imageStore(skyRayTable, texel, value);
+}

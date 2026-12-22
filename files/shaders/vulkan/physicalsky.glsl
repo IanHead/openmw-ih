@@ -5,6 +5,7 @@
 // skyview.comp computes each frame, the sun disc, the star map and the moons
 // Masser and Secunda. Needs framestate.glsl and the scene's push constants
 // (fog.features, fog.viewUp).
+#ifndef PHYSICAL_SKY_TABLES // (skyrays.comp has bindings of its own.)
 layout(set = 2, binding = 18) uniform sampler2D skyViewLut;
 layout(set = 2, binding = 19) uniform sampler2D skyStarMap;
 layout(set = 2, binding = 20) uniform sampler2D skyMasser;
@@ -17,11 +18,15 @@ layout(set = 2, binding = 23) uniform sampler2D skyCloudMapB;
 // Single clouds from the side: fair-weather shade and opacity, storm shade and
 // opacity.
 layout(set = 2, binding = 24) uniform sampler2D skyCloudSprites;
+// The sun's rays between the clouds and the colour overhead (skyrays.glsl).
+layout(set = 2, binding = 28) uniform sampler2D skyRays;
+#endif
 
 const float SKY_PI = 3.14159265358979323846;
 const float SKY_PI_2 = 6.28318530717958647692;
 const float SKY_INV_PI = 0.31830988618379067154;
 
+#ifndef PHYSICAL_SKY_TABLES
 bool physicalSkyView()
 {
     return (fog.features.x & 128u) != 0u && pointShadows.skySun.w > 0.0;
@@ -40,6 +45,8 @@ vec3 physicalSkyWorldDirection(vec3 viewDirection)
     return vec3(dot(viewDirection, unpackSkyAxis(fog.features.z)),
         dot(viewDirection, unpackSkyAxis(fog.features.w)), dot(viewDirection, fog.viewUp.xyz));
 }
+
+#endif
 
 // The ACES code here was originally written by Stephen Hill (@self_shadow),
 // who deserves all credit for coming up with this fit and implementing it.
@@ -80,6 +87,13 @@ vec3 skyHorizonDirection(vec3 direction)
     return normalize(vec3(direction.xy, direction.z + pointShadows.skyFloor.w));
 }
 
+#ifndef PHYSICAL_SKY_TABLES
+// The sky straight overhead: physicalSkyBackground, once a frame (skyrays.comp).
+vec3 physicalSkyZenith()
+{
+    return texelFetch(skyRays, ivec2(0, 32), 0).rgb;
+}
+
 // Distance fog colour: the sky behind the fragment, so fogged geometry meets
 // the sky without a seam.
 vec3 physicalSkyFogColor(vec3 viewPosition)
@@ -87,6 +101,8 @@ vec3 physicalSkyFogColor(vec3 viewPosition)
     vec3 direction = normalize(physicalSkyWorldDirection(viewPosition));
     return max(pointShadows.skyFloor.rgb, physicalSkyBackground(direction, skyHorizonDirection(direction).z));
 }
+
+#endif
 
 float skyHenyeyGreenstein(float cosTheta, float g)
 {
@@ -120,6 +136,7 @@ float skyTrowbridgeReitz(float alpha, float NdotH)
     return alpha2 / denom;
 }
 
+#ifndef PHYSICAL_SKY_TABLES
 // The sky dome: direction is the world direction of the dome fragment.
 vec3 physicalSkyColor(vec3 direction, vec2 fragCoord)
 {
@@ -245,4 +262,5 @@ vec3 physicalSkyColor(vec3 direction, vec2 fragCoord)
     noise *= pointShadows.skyExtra.x;
     return color + vec3(noise, -noise, noise);
 }
+#endif
 #endif

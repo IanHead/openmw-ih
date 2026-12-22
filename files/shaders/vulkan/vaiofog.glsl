@@ -44,7 +44,7 @@ vec3 skyOvercast(vec3 color, vec3 direction)
     float overcast = pointShadows.skyClouds2.w;
     if (overcast > 0.0)
     {
-        float zenith = dot(physicalSkyBackground(vec3(0.0, 0.0, 1.0), 1.0), vec3(0.2126, 0.7152, 0.0722));
+        float zenith = dot(physicalSkyZenith(), vec3(0.2126, 0.7152, 0.0722));
         float knee = max(1.4 * zenith * mix(1.0, 0.6, overcast), 0.05);
         float level = dot(result, vec3(0.2126, 0.7152, 0.0722));
         float excess = max(level - knee, 0.0);

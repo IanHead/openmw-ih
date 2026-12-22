@@ -702,14 +702,22 @@ void main()
             // fog there is the bright horizon of the sky table, which drew a
             // light band between the fogged world and the sky above it.
             vec3 skyDirection = physicalSkyAboveHorizon(normalize(physicalSkyWorldDirection(viewPosition)));
-            vec3 clear = skyOvercast(physicalSkyColor(skyDirection, gl_FragCoord.xy), skyDirection);
-            // VAIO's atmospheric fog: haze towards the horizon.
-            clear = mix(clear, physicalSkyHaze(skyDirection), vaioFogAmount(skyDirection, 0.0, 0.0, true));
+            vec3 hazeColor = physicalSkyHaze(skyDirection);
+            float haze = vaioFogAmount(skyDirection, 0.0, 0.0, true);
             // The clouds and the sun's rays between them (skyclouds.glsl; the
             // frame driver drops the vanilla cloud meshes). Alpha: how much of
             // the sky they close. The frame driver draws this pass opaque, and
             // glowflare.omwfx looks for the sun through it (omw.physicalSky).
-            result = physicalSkyClouds(skyDirection, clear, gl_FragCoord.xy);
+            CloudLight light = cloudLight(skyDirection);
+            CloudLayers clouds = physicalSkyClouds(skyDirection, light, hazeColor, haze);
+            vec3 clear = hazeColor;
+            if (clouds.through > CLOUD_SOLID)
+            {
+                clear = skyOvercast(physicalSkyColor(skyDirection, gl_FragCoord.xy), skyDirection);
+                // VAIO's atmospheric fog: haze towards the horizon.
+                clear = mix(clear, hazeColor, haze);
+            }
+            result = physicalSkyResult(clouds, light, skyDirection, clear, hazeColor);
         }
         else if (pass == 0)
             result = vec4(skyDiffuse.rgb, skyDiffuse.a * color.a);

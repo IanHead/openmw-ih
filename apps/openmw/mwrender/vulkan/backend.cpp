@@ -539,7 +539,8 @@ namespace MWRender::Vulkan
 
         // 15-16: clustered lighting grid and index list (clusteredlighting.hpp).
         // 18-21: physical sky view table, star map, Masser and Secunda.
-        constexpr unsigned DataBindingCount = 28;
+        // 28: the sun's rays between the clouds (skyrays.comp).
+        constexpr unsigned DataBindingCount = 29;
         constexpr bool isDataStorageBinding(unsigned binding)
         {
             return binding < 2 || binding == 15 || binding == 16;
@@ -1196,6 +1197,13 @@ namespace MWRender::Vulkan
                 std::array<VkDescriptorSet, 2> mSets{};
                 VkSampler mClamp = VK_NULL_HANDLE, mAzimuthRepeat = VK_NULL_HANDLE;
                 std::shared_ptr<Image> mTransmittanceLut, mViewLut;
+                // The sun's rays between the clouds (skyrays.comp), which read
+                // the frame's state and cloud textures: a set for each frame.
+                VkDescriptorSetLayout mRaysLayout = VK_NULL_HANDLE;
+                VkPipelineLayout mRaysPipelineLayout = VK_NULL_HANDLE;
+                VkPipeline mRays = VK_NULL_HANDLE;
+                std::array<VkDescriptorSet, FramesInFlight> mRaysSets{};
+                std::shared_ptr<Image> mRaysTable;
                 bool mWritten = false;
                 bool mFailed = false;
                 // This frame's sky; null when no pass carries one (or setup failed).
@@ -2109,7 +2117,8 @@ namespace MWRender::Vulkan
             // 11 point-shadow atlas, 12 point-shadow UBO, 13-14 terrain snapshot,
             // 15-16 light clusters, 17 ambient occlusion, 18-24 physical sky,
             // 25 rain cover map (the rain's vertex stage reads 12 and 25 too),
-            // 26-27 the previous frame's depth and colour for wet ground.
+            // 26-27 the previous frame's depth and colour for wet ground,
+            // 28 the sun's rays between the clouds.
             std::array<VkDescriptorSetLayoutBinding, DataBindingCount> dataBindings{};
             for (unsigned i = 0; i < dataBindings.size(); ++i)
             {
@@ -3504,11 +3513,12 @@ namespace MWRender::Vulkan
                 std::array<float, 4> mSkyCloudTint{};
                 std::array<float, 4> mSkyCloudSun{};
                 std::array<std::array<float, 4>, 2 * Render::PhysicalSkyFrame::MaxSprites> mSkySprites{};
+                std::array<std::array<float, 4>, Render::PhysicalSkyFrame::MaxSprites> mSkySpriteBounds{};
             } data;
             static_assert(Render::PointShadowSet::MaxLights % 4 == 0);
             static_assert(sizeof(PointShadowData)
                 == 16 * Render::PointShadowSet::MaxLights + 64 + 16 + 16 + 4 * Render::PointShadowSet::MaxLights + 16
-                    + 7 * 16 + 9 * 16 + 64 + 3 * 16 + 3 * 16 + 2 * 16 * Render::PhysicalSkyFrame::MaxSprites);
+                    + 7 * 16 + 9 * 16 + 64 + 3 * 16 + 3 * 16 + 3 * 16 * Render::PhysicalSkyFrame::MaxSprites);
             mSky.mFrame.reset();
             for (const auto& pass : passes)
                 if (pass.mPhysicalSky)
@@ -3529,6 +3539,7 @@ namespace MWRender::Vulkan
                         data.mSkyCloudTint = sky.mCloudTint;
                         data.mSkyCloudSun = sky.mCloudSun;
                         data.mSkySprites = sky.mSprites;
+                        data.mSkySpriteBounds = sky.mSpriteBounds;
                     }
                     break;
                 }
@@ -4494,7 +4505,27 @@ namespace MWRender::Vulkan
                 pipelineLayout.pPushConstantRanges = &push;
                 check(vkCreatePipelineLayout(mDevice, &pipelineLayout, nullptr, &k.mPipelineLayout),
                     "Create physical sky pipeline layout");
-                const auto create = [&](const char* file, VkPipeline& pipeline) {
+                // skyrays.comp: its table, the frame's state, the sky-view
+                // table and the three cloud textures.
+                std::array<VkDescriptorSetLayoutBinding, 6> rayBindings{};
+                for (std::uint32_t i = 0; i < rayBindings.size(); ++i)
+                {
+                    rayBindings[i].binding = i;
+                    rayBindings[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+                        : i == 1                           ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                                                           : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                    rayBindings[i].descriptorCount = 1;
+                    rayBindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+                }
+                layoutInfo.bindingCount = rayBindings.size();
+                layoutInfo.pBindings = rayBindings.data();
+                check(vkCreateDescriptorSetLayout(mDevice, &layoutInfo, nullptr, &k.mRaysLayout),
+                    "Create sky rays layout");
+                pipelineLayout.pSetLayouts = &k.mRaysLayout;
+                pipelineLayout.pushConstantRangeCount = 0;
+                check(vkCreatePipelineLayout(mDevice, &pipelineLayout, nullptr, &k.mRaysPipelineLayout),
+                    "Create sky rays pipeline layout");
+                const auto create = [&](const char* file, VkPipeline& pipeline, VkPipelineLayout layout) {
                     const auto words = readShader(mOptions.mShaderPath / file);
                     auto moduleInfo = vkInfo<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
                     moduleInfo.codeSize = words.size() * sizeof(std::uint32_t);
@@ -4507,19 +4538,21 @@ namespace MWRender::Vulkan
                     compute.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
                     compute.stage.module = module;
                     compute.stage.pName = "main";
-                    compute.layout = k.mPipelineLayout;
+                    compute.layout = layout;
                     const auto created
                         = vkCreateComputePipelines(mDevice, mPipelineCache, 1, &compute, nullptr, &pipeline);
                     vkDestroyShaderModule(mDevice, module, nullptr);
                     check(created, "Create physical sky pipeline");
                 };
-                create("skytransmittance.comp.spv", k.mTransmittance);
+                create("skytransmittance.comp.spv", k.mTransmittance, k.mPipelineLayout);
+                create("skyrays.comp.spv", k.mRays, k.mRaysPipelineLayout);
                 const std::array sizes{
-                    VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 },
-                    VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 },
+                    VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 + 4 * FramesInFlight },
+                    VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 + FramesInFlight },
+                    VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, FramesInFlight },
                 };
                 auto pool = vkInfo<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
-                pool.maxSets = 2;
+                pool.maxSets = 2 + FramesInFlight;
                 pool.poolSizeCount = sizes.size();
                 pool.pPoolSizes = sizes.data();
                 check(vkCreateDescriptorPool(mDevice, &pool, nullptr, &k.mPool), "Create physical sky descriptor pool");
@@ -4529,6 +4562,11 @@ namespace MWRender::Vulkan
                 allocate.descriptorSetCount = layouts.size();
                 allocate.pSetLayouts = layouts.data();
                 check(vkAllocateDescriptorSets(mDevice, &allocate, k.mSets.data()), "Allocate physical sky sets");
+                std::array<VkDescriptorSetLayout, FramesInFlight> rayLayouts;
+                rayLayouts.fill(k.mRaysLayout);
+                allocate.descriptorSetCount = rayLayouts.size();
+                allocate.pSetLayouts = rayLayouts.data();
+                check(vkAllocateDescriptorSets(mDevice, &allocate, k.mRaysSets.data()), "Allocate sky rays sets");
                 Render::SamplerState clamp;
                 clamp.mWrapS = clamp.mWrapT = Render::TextureWrap::Clamp;
                 clamp.mMinFilter = clamp.mMagFilter = Render::TextureFilter::Linear;
@@ -4544,6 +4582,10 @@ namespace MWRender::Vulkan
                 k.mViewLut = createImage(256, 256, VK_FORMAT_R16G16B16A16_SFLOAT,
                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
                 k.mViewLut->mSampler = k.mAzimuthRepeat;
+                // SKY_RAY_TABLE in skyrays.glsl, and a row for the zenith.
+                k.mRaysTable = createImage(256, 33, VK_FORMAT_R16G16B16A16_SFLOAT,
+                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+                k.mRaysTable->mSampler = k.mAzimuthRepeat;
                 k.mWritten = false;
                 const auto& white = mTextures.get(mWhiteTexture);
                 const std::array inputs{
@@ -4568,7 +4610,7 @@ namespace MWRender::Vulkan
                 }
                 vkUpdateDescriptorSets(mDevice, writes.size(), writes.data(), 0, nullptr);
                 // Last: a non-null mView marks the state complete.
-                create("skyview.comp.spv", k.mView);
+                create("skyview.comp.spv", k.mView, k.mPipelineLayout);
                 return true;
             }
             catch (const std::exception& error)
@@ -4585,10 +4627,17 @@ namespace MWRender::Vulkan
             auto& k = mSky;
             vkDestroyPipeline(mDevice, k.mTransmittance, nullptr);
             vkDestroyPipeline(mDevice, k.mView, nullptr);
+            vkDestroyPipeline(mDevice, k.mRays, nullptr);
             vkDestroyPipelineLayout(mDevice, k.mPipelineLayout, nullptr);
+            vkDestroyPipelineLayout(mDevice, k.mRaysPipelineLayout, nullptr);
             vkDestroyDescriptorPool(mDevice, k.mPool, nullptr);
             vkDestroyDescriptorSetLayout(mDevice, k.mLayout, nullptr);
-            k.mTransmittance = k.mView = VK_NULL_HANDLE;
+            vkDestroyDescriptorSetLayout(mDevice, k.mRaysLayout, nullptr);
+            k.mTransmittance = k.mView = k.mRays = VK_NULL_HANDLE;
+            k.mRaysPipelineLayout = VK_NULL_HANDLE;
+            k.mRaysLayout = VK_NULL_HANDLE;
+            k.mRaysSets = {};
+            k.mRaysTable.reset();
             k.mPipelineLayout = VK_NULL_HANDLE;
             k.mPool = VK_NULL_HANDLE;
             k.mLayout = VK_NULL_HANDLE;
@@ -4606,7 +4655,7 @@ namespace MWRender::Vulkan
             const auto commands = frame.mCommands;
             const auto timing = beginTiming(frame, "Physical sky");
             constexpr VkPipelineStageFlags compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-            for (auto* image : { &k.mTransmittanceLut, &k.mViewLut })
+            for (auto* image : { &k.mTransmittanceLut, &k.mViewLut, &k.mRaysTable })
                 if ((*image)->mLastSubmission != mSubmission)
                 {
                     frame.mResources.push_back(*image);
@@ -4645,6 +4694,40 @@ namespace MWRender::Vulkan
             readable(*k.mTransmittanceLut);
             dispatch(k.mView, k.mSets[1], *k.mViewLut);
             readable(*k.mViewLut);
+
+            const auto set = k.mRaysSets[mFrameIndex];
+            const VkDescriptorImageInfo table{ VK_NULL_HANDLE, k.mRaysTable->mView, VK_IMAGE_LAYOUT_GENERAL };
+            std::array<VkDescriptorImageInfo, 4> sampled{};
+            sampled[0] = { k.mAzimuthRepeat, k.mViewLut->mView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            for (std::size_t i = 0; i < 3; ++i)
+            {
+                const auto handle = i == 0 ? sky.mCloudMapA : i == 1 ? sky.mCloudMapB : sky.mCloudSprites;
+                const auto& image = mTextures.get(handle ? handle : mWhiteTexture);
+                sampleImage(frame, *image, compute | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                sampled[i + 1] = { image->mSampler, image->mView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            }
+            std::array<VkWriteDescriptorSet, 6> writes{};
+            for (std::uint32_t i = 0; i < writes.size(); ++i)
+            {
+                writes[i] = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+                writes[i].dstSet = set;
+                writes[i].dstBinding = i;
+                writes[i].descriptorCount = 1;
+                writes[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+                    : i == 1                      ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                                                  : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                if (i == 1)
+                    writes[i].pBufferInfo = &frame.mPointShadowBuffer;
+                else
+                    writes[i].pImageInfo = i == 0 ? &table : &sampled[i - 2];
+            }
+            vkUpdateDescriptorSets(mDevice, writes.size(), writes.data(), 0, nullptr);
+            writable(*k.mRaysTable);
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, k.mRays);
+            vkCmdBindDescriptorSets(
+                commands, VK_PIPELINE_BIND_POINT_COMPUTE, k.mRaysPipelineLayout, 0, 1, &set, 0, nullptr);
+            vkCmdDispatch(commands, (k.mRaysTable->mWidth + 7) / 8, (k.mRaysTable->mHeight + 7) / 8, 1);
+            readable(*k.mRaysTable);
             k.mWritten = true;
             endTiming(frame, timing);
         }
@@ -5202,6 +5285,8 @@ namespace MWRender::Vulkan
                     write.pImageInfo = bindImage(i, mAo.mSampled ? mAo.mResult : nullptr);
                 else if (i == 18)
                     write.pImageInfo = bindImage(i, mSky.mFrame ? mSky.mViewLut : nullptr);
+                else if (i == 28)
+                    write.pImageInfo = bindImage(i, mSky.mFrame ? mSky.mRaysTable : nullptr);
                 else if (i == 25)
                     write.pImageInfo = bindImage(
                         i, mRainFrame && mRainFrame->mCover ? mTextures.get(mRainFrame->mCover) : nullptr);

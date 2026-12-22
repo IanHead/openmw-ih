@@ -3669,6 +3669,9 @@ namespace MWRender
                         if (draw.mSkyPass != 0)
                             return LeafResult::Dropped;
                         draw.mBlend = Render::BlendMode::Opaque;
+                        // Drawn after the solid world (skyBehindWorld).
+                        draw.mDepthTest = true;
+                        draw.mDepthCompare = Render::AlphaCompare::LessEqual;
                     }
                     if (const auto* opacity = RenderAssets::nativeUniform(resolved, NativeUniform::Opacity))
                         opacity->get(draw.mOpacity);
@@ -4179,6 +4182,15 @@ namespace MWRender
                 frame.mSprites[2 * i] = { sprite.mPlace.x(), sprite.mPlace.y(), sprite.mPlace.z(), sprite.mWidth };
                 frame.mSprites[2 * i + 1]
                     = { sprite.mCell, sprite.mMirror, sprite.mOpacity, angle - reach < 0.42f ? 1.f : 0.f };
+                // As cloudSpriteUV (skyrays.glsl) stands it up: half as high as wide.
+                osg::Vec3f facing = sprite.mPlace + osg::Vec3f(0, 0, 0.2f * sprite.mWidth);
+                facing.normalize();
+                osg::Vec3f right(sprite.mPlace.y(), -sprite.mPlace.x(), 0);
+                right.normalize();
+                osg::Vec3f middle = sprite.mPlace + (right ^ facing) * (0.25f * sprite.mWidth);
+                const float sine = 0.57f * sprite.mWidth / middle.normalize();
+                frame.mSpriteBounds[i] = { middle.x(), middle.y(), middle.z(),
+                    sine < 1 ? std::sqrt(1 - sine * sine) : -1.f };
             }
             frame.mClouds2 = { 0, blend(cirrus), static_cast<float>(sprites.size()), blend(overcastDim) };
         }
@@ -4409,6 +4421,27 @@ namespace MWRender
             }
             mDepthReplay = nullptr;
             plan.mRanges.apply([&](std::size_t draw) { draws[draw].mClearDepthBefore = true; });
+            if (mPhysicalSky && !mShadowCasting)
+                skyBehindWorld(draws);
+        }
+
+        // The physical sky costs too much to shade where the world covers it:
+        // draw it after the solid surfaces, at the far end of the depth range,
+        // and before anything that blends with what is behind it.
+        static void skyBehindWorld(std::vector<Render::Draw>& draws)
+        {
+            const auto isSky = [](const Render::Draw& draw) { return draw.mSky; };
+            const auto sky = std::find_if(draws.begin(), draws.end(), isSky);
+            const auto world = std::find_if_not(sky, draws.end(), isSky);
+            if (sky == world || std::any_of(sky, world, [](const auto& draw) { return draw.mClearDepthBefore; }))
+                return;
+            const auto end = std::find_if(world, draws.end(), [](const Render::Draw& draw) {
+                // Terrain layers blend with the solid terrain under them.
+                return draw.mClearDepthBefore || draw.mWater || draw.mDistortion || draw.mSoftParticles || draw.mSky
+                    || !draw.mDepthTest || (!draw.mDepthWrite && !draw.mTerrainLayer)
+                    || (draw.mBlend != Render::BlendMode::Opaque && !draw.mTerrainLayer);
+            });
+            std::rotate(sky, world, end);
         }
 
         void prepareViews()
