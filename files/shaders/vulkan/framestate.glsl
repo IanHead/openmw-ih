@@ -78,6 +78,10 @@ layout(std140, FRAME_STATE_BINDING) uniform PointShadowState
     // distantEye: the eye's place in the world; w: strength of the crags.
     vec4 distantState;
     vec4 distantEye;
+    // Mist (mist.glsl). mistState: how much lies in low land and around
+    // mountains, seconds. mistWind: how far it has drifted.
+    vec4 mistState;
+    vec4 mistWind;
 }
 pointShadows;
 #endif

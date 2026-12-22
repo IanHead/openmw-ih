@@ -8,6 +8,7 @@
 #include "../../mwbase/world.hpp"
 #include "../../mwphysics/collisiontype.hpp"
 #include "../../mwphysics/raycasting.hpp"
+#include "../../mwworld/esmstore.hpp"
 #include "../../mwworld/timestamp.hpp"
 #include "clusteredlights.hpp"
 #include "effects.hpp"
@@ -15,6 +16,7 @@
 #include "statsoverlay.hpp"
 
 #include <components/debug/debuglog.hpp>
+#include <components/esm3/loadland.hpp>
 #include <components/fallback/fallback.hpp>
 #include <components/misc/constants.hpp>
 #include <components/myguiplatform/myguirendermanager.hpp>
@@ -6173,7 +6175,10 @@ namespace MWRender
                 for (std::size_t i = 0; i < mViewCount; ++i)
                 {
                     if (mViews[i].mWindow)
+                    {
+                        appendMist(mViews[i]);
                         appendRain(mViews[i]);
+                    }
                     const auto& view = mViews[i];
                     if (view.mWindow)
                     {
@@ -6205,7 +6210,8 @@ namespace MWRender
                     if (mDistantLand && view.mWindow)
                     {
                         mPasses.back().mDistantLand = mDistantLand;
-                        mPasses.back().mEnvironment.mFeatures[0] |= Render::SceneFeature::DistantLand;
+                        if (Settings::shaders().mVulkanDistantLandShade)
+                            mPasses.back().mEnvironment.mFeatures[0] |= Render::SceneFeature::DistantLand;
                     }
                     if (mRain && view.mWindow)
                     {
@@ -7188,6 +7194,9 @@ namespace MWRender
             }
             frame->mCrags = texture(mDistantCrags.get(), false);
             frame->mCragStrength = frame->mCrags ? cragStrength() : 0.f;
+            if (!Settings::shaders().mVulkanDistantLandShade)
+                frame->mStrength = frame->mCragStrength = 0;
+            prepareMist(*frame, *post->getStateUpdater());
             frame->mSeconds = mViewer.getFrameStamp()->getReferenceTime();
             mDistantLand = std::move(frame);
         }
@@ -7311,6 +7320,283 @@ namespace MWRender
             return slot->mHandle;
         }
 
+        // How much mist there is, by the weather and the hour (mist.glsl).
+        template <class Updater>
+        void prepareMist(Render::DistantLandFrame& frame, const Updater& updater)
+        {
+            const float strength = Settings::shaders().mVulkanMist;
+            if (strength <= 0)
+                return;
+            using Table = std::array<float, 10>;
+            // Clear, cloudy, foggy, overcast, rain, thunder, ash, blight, snow, blizzard.
+            static constexpr Table valleys{ 0.7f, 0.7f, 1, 0.8f, 0.9f, 0.75f, 0, 0, 0.7f, 0.3f };
+            static constexpr Table peaks{ 0.75f, 0.9f, 1, 1, 1, 0.9f, 0.25f, 0.15f, 1, 0.6f };
+            // Of clear weather's mist, what the sun leaves by the hour.
+            static constexpr std::array<std::array<float, 2>, 7> hours{ { { 0, 0.9f }, { 4, 1 }, { 7.5f, 1 },
+                { 11, 0.45f }, { 16, 0.45f }, { 19, 0.9f }, { 24, 0.9f } } };
+            const float hour = updater.getGameHour();
+            float left = hours.back()[1];
+            for (std::size_t i = 1; i < hours.size(); ++i)
+                if (hour < hours[i][0])
+                {
+                    const float t = std::clamp((hour - hours[i - 1][0]) / (hours[i][0] - hours[i - 1][0]), 0.f, 1.f);
+                    left = hours[i - 1][1] + (hours[i][1] - hours[i - 1][1]) * t;
+                    break;
+                }
+            const auto blend = [&](const Table& table) {
+                return skyWeatherBlend(table, updater.getWeatherId(), updater.getNextWeatherId(),
+                    std::clamp(updater.getWeatherTransition(), 0.f, 1.f));
+            };
+            // Under closed cloud the hour matters little.
+            const float open = blend(Table{ 1, 0.7f, 0, 0, 0, 0, 0, 0, 0, 0 });
+            if (!mMistBillows)
+            {
+                mMistBillows = loadSkyTexture("textures/omw/land/mist.png", false);
+                mMistBillows->setWrap(osg::Texture::WRAP_T, osg::Texture::REPEAT);
+                mMistBillows->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR_MIPMAP_LINEAR);
+            }
+            frame.mMist = texture(mMistBillows.get(), false);
+            if (!frame.mMist)
+                return;
+            frame.mMistAmount = { strength * blend(valleys) * (1 + (left - 1) * open), strength * blend(peaks) };
+            const double seconds = mViewer.getFrameStamp()->getSimulationTime();
+            // Repeats after a day of play; a whole number of either field's steps.
+            constexpr double period = 1900.0 * 41 * 64;
+            frame.mMistDrift = { static_cast<float>(std::fmod(seconds * 26, period)),
+                static_cast<float>(std::fmod(seconds * 35, period)) };
+            frame.mMistSeconds = static_cast<float>(std::fmod(seconds, 86400.0));
+        }
+
+        // Banks of mist for the vertex stage to place around the viewer.
+        // kind: 4 near, 5 far (mist.glsl).
+        Render::MeshHandle mistMesh(unsigned kind)
+        {
+            auto& slot = mMistMeshes[kind - 4];
+            if (slot)
+                return slot->mHandle;
+            const unsigned side = kind == 4 ? 16 : 22;
+            std::vector<Render::Vertex> vertices;
+            for (unsigned quad = 0; quad < side * side; ++quad)
+                for (unsigned corner = 0; corner < 4; ++corner)
+                {
+                    auto& vertex = vertices.emplace_back();
+                    vertex.mPosition
+                        = { static_cast<float>(quad), static_cast<float>(kind), static_cast<float>(side) };
+                    vertex.mUV = { corner == 1 || corner == 2 ? 1.f : 0.f, corner >= 2 ? 1.f : 0.f };
+                }
+            slot = quadMesh(vertices);
+            return slot->mHandle;
+        }
+
+        struct GpuRainMesh;
+        std::unique_ptr<GpuRainMesh> quadMesh(const std::vector<Render::Vertex>& vertices)
+        {
+            std::vector<std::uint32_t> indices;
+            for (std::uint32_t first = 0; first < vertices.size(); first += 4)
+                indices.insert(indices.end(), { first, first + 1, first + 2, first, first + 2, first + 3 });
+            auto created = std::make_unique<GpuRainMesh>(backend());
+            created->mHandle = backend().createMesh(vertices, indices);
+            created->mIndices = static_cast<std::uint32_t>(indices.size());
+            return created;
+        }
+
+        // Clouds around the mountains of Morrowind's exterior, from the coarse
+        // heights (WNAM) every land record holds in memory. Mountains are what
+        // stands out from the land around it, however high that land is.
+        void findPeaks()
+        {
+            const auto& lands = MWBase::Environment::get().getESMStore()->get<ESM::Land>();
+            // Eight samples a cell; the ninth is the next cell's first.
+            constexpr int cellSamples = 8;
+            constexpr float spacing = 8192.f / cellSamples;
+            int minX = 0, minY = 0, maxX = 0, maxY = 0;
+            for (auto it = lands.begin(); it != lands.end(); ++it)
+            {
+                minX = std::min(minX, it->mX);
+                minY = std::min(minY, it->mY);
+                maxX = std::max(maxX, it->mX);
+                maxY = std::max(maxY, it->mY);
+            }
+            const int width = (maxX - minX + 1) * cellSamples, height = (maxY - minY + 1) * cellSamples;
+            if (width > 20000 || height > 20000)
+                return;
+            std::vector<float> heights(static_cast<std::size_t>(width) * height, 0.f);
+            for (auto it = lands.begin(); it != lands.end(); ++it)
+            {
+                // The coarse heights end at 16256: above it, the real ones.
+                constexpr std::int8_t clipped = 127;
+                std::unique_ptr<ESM::LandRecordData> full;
+                if (std::find(it->mWnam.begin(), it->mWnam.end(), clipped) != it->mWnam.end())
+                {
+                    full = std::make_unique<ESM::LandRecordData>();
+                    it->loadData(ESM::Land::DATA_VHGT, *full);
+                }
+                for (int y = 0; y < cellSamples; ++y)
+                    for (int x = 0; x < cellSamples; ++x)
+                    {
+                        constexpr int step = (ESM::LandRecordData::sLandSize - 1) / cellSamples;
+                        const float value = full && it->mWnam[y * 9 + x] == clipped
+                            ? full->mHeights[(y * ESM::LandRecordData::sLandSize + x) * step] / 128
+                            : it->mWnam[y * 9 + x];
+                        heights[static_cast<std::size_t>((it->mY - minY) * cellSamples + y) * width
+                            + (it->mX - minX) * cellSamples + x]
+                            = std::max(value, 0.f) * 128;
+                    }
+            }
+            const auto at = [&](int x, int y) {
+                return x < 0 || y < 0 || x >= width || y >= height ? 0.f
+                                                                   : heights[static_cast<std::size_t>(y) * width + x];
+            };
+            const auto smooth = [&](float x, float y) {
+                const int ix = static_cast<int>(std::floor(x)), iy = static_cast<int>(std::floor(y));
+                const float fx = x - ix, fy = y - iy;
+                return (at(ix, iy) * (1 - fx) + at(ix + 1, iy) * fx) * (1 - fy)
+                    + (at(ix, iy + 1) * (1 - fx) + at(ix + 1, iy + 1) * fx) * fy;
+            };
+            struct Peak
+            {
+                int mX, mY;
+                float mHeight, mRise;
+            };
+            std::vector<Peak> peaks;
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x)
+                {
+                    const float own = at(x, y);
+                    if (own < 1500)
+                        continue;
+                    bool highest = true;
+                    for (int j = -4; highest && j <= 4; ++j)
+                        for (int i = -4; highest && i <= 4; ++i)
+                            highest = at(x + i, y + j) < own || (at(x + i, y + j) == own && (j > 0 || (j == 0 && i >= 0)));
+                    if (!highest)
+                        continue;
+                    // Above the land around it, on most sides: close by for a
+                    // steep hill, far out for a wide mountain.
+                    float rise = 0;
+                    for (const float reach : { 10.f, 18.f, 32.f, 50.f })
+                    {
+                        std::array<float, 16> around;
+                        for (std::size_t i = 0; i < around.size(); ++i)
+                        {
+                            const float angle = i * 2 * osg::PIf / around.size();
+                            around[i] = smooth(x + reach * std::cos(angle), y + reach * std::sin(angle));
+                        }
+                        std::sort(around.begin(), around.end());
+                        const float above = own - around[around.size() * 2 / 3];
+                        // Rising farther out must be worth the distance.
+                        if (above > rise * 1.15f)
+                            rise = above;
+                    }
+                    peaks.push_back({ x, y, own, rise });
+                }
+            std::sort(peaks.begin(), peaks.end(), [](const Peak& a, const Peak& b) { return a.mRise > b.mRise; });
+            // What counts as a mountain here follows from the land itself.
+            constexpr std::size_t most = 160;
+            if (peaks.empty())
+                return;
+            const float least = std::max(1200.f, 0.3f * peaks[std::min<std::size_t>(peaks.size() - 1, 9)].mRise);
+            std::vector<Render::Vertex> vertices;
+            unsigned number = 0, used = 0;
+            std::vector<Peak> taken;
+            for (const Peak& peak : peaks)
+            {
+                if (used >= most || peak.mRise < least)
+                    break;
+                // One wreath a mountain, not one for each of its tops.
+                if (std::any_of(taken.begin(), taken.end(), [&](const Peak& other) {
+                        const float apart = std::hypot(other.mX - peak.mX, other.mY - peak.mY);
+                        return apart < 7 || apart * spacing < 1.2f * other.mRise;
+                    }))
+                    continue;
+                taken.push_back(peak);
+                ++used;
+                const float amount = std::clamp(0.45f + 0.55f * (peak.mRise - least) / least, 0.f, 1.f);
+                const float level = peak.mHeight - 0.42f * peak.mRise;
+                // Out from the top to where the land falls below the clouds.
+                const auto reach = [&](float angle, float to) {
+                    float r = 0.5f;
+                    while (r < 45 && smooth(peak.mX + r * std::cos(angle), peak.mY + r * std::sin(angle)) > to)
+                        r += 0.25f;
+                    return r;
+                };
+                float mean = 0;
+                for (int i = 0; i < 12; ++i)
+                    mean += reach(i * osg::PIf / 6, level) * spacing / 12;
+                const float wide = std::clamp(1.25f * mean, 3200.f, 15000.f);
+                const int count = std::clamp(static_cast<int>(2 * osg::PIf * mean / (0.27f * wide)), 9, 30);
+                const auto random = [&](unsigned salt) {
+                    std::uint32_t seed = (number * 7919u + salt * 104729u + 17u) * 2654435761u;
+                    seed ^= seed >> 15;
+                    seed *= 2246822519u;
+                    return static_cast<float>((seed ^ (seed >> 13)) & 0xffffu) / 65535.f;
+                };
+                for (int i = 0; i < count; ++i, ++number)
+                {
+                    const float angle = (i + 0.7f * random(1)) * 2 * osg::PIf / count;
+                    const float z = level + (random(2) - 0.5f) * 0.3f * peak.mRise;
+                    const float size = wide * (0.5f + 0.6f * random(3));
+                    // Clear of the slope: rocks make mountains wider than their land.
+                    const float r = reach(angle, z) * 1.06f + 0.14f * size / spacing;
+                    for (unsigned corner = 0; corner < 4; ++corner)
+                    {
+                        auto& vertex = vertices.emplace_back();
+                        vertex.mPosition = { size, 6, static_cast<float>(number) };
+                        vertex.mUV = { corner == 1 || corner == 2 ? 1.f : 0.f, corner >= 2 ? 1.f : 0.f };
+                        vertex.mMaskUV = { amount * (0.6f + 0.4f * random(4)), angle };
+                        vertex.mNormal = { (minX * cellSamples + peak.mX + r * std::cos(angle)) * spacing,
+                            (minY * cellSamples + peak.mY + r * std::sin(angle)) * spacing, z };
+                    }
+                }
+                if (used <= 12)
+                    Log(Debug::Info) << "Mountain clouds at " << (minX * cellSamples + peak.mX) * spacing << ", "
+                                     << (minY * cellSamples + peak.mY) * spacing << ": height " << peak.mHeight
+                                     << ", rises " << peak.mRise << ", " << count << " of " << wide;
+            }
+            Log(Debug::Info) << "Mountain clouds: " << used << " mountains rising at least " << least;
+            if (!vertices.empty())
+                mMistMeshes[2] = quadMesh(vertices);
+        }
+
+        // Mist lies in the window's scene, over water and before the rain.
+        void appendMist(CapturedView& view)
+        {
+            if (!mDistantLand || !mDistantLand->mMist || !view.mProjection)
+                return;
+            if (!mPeaksFound)
+            {
+                mPeaksFound = true;
+                findPeaks();
+            }
+            osg::Matrixd rotation = mFrame.mView;
+            rotation.setTrans(0, 0, 0);
+            std::size_t at = view.mDraws.size();
+            for (std::size_t i = 0; i < view.mDraws.size(); ++i)
+                if (view.mDraws[i].mClearDepthBefore)
+                {
+                    at = i;
+                    break;
+                }
+            Render::Draw base;
+            base.mClipFromModel = matrix(rotation * *view.mProjection);
+            base.mViewFromModel = matrix(rotation);
+            base.mRain = true;
+            base.mBlend = Render::BlendMode::Alpha;
+            base.mDoubleSided = true;
+            base.mDepthWrite = false;
+            base.mSoftParticles = true;
+            base.mCategory = Render::DrawCategory::Particles;
+            std::vector<Render::Draw> mist;
+            const auto& amount = mDistantLand->mMistAmount;
+            if (amount[1] > 0 && mMistMeshes[2] && MWBase::Environment::get().getWorld()->isCellExterior())
+                mist.emplace_back(base).mMesh = mMistMeshes[2]->mHandle;
+            if (amount[0] > 0)
+                for (const unsigned kind : { 5u, 4u })
+                    mist.emplace_back(base).mMesh = mistMesh(kind);
+            view.mDraws.insert(view.mDraws.begin() + at, std::make_move_iterator(mist.begin()),
+                std::make_move_iterator(mist.end()));
+        }
+
         // The rain falls in the window's scene, before the first-person depth
         // clear: the player's hands stay in front of it.
         void appendRain(CapturedView& view)
@@ -7376,6 +7662,10 @@ namespace MWRender
             std::uint32_t mIndices = 0;
         };
         std::array<std::unique_ptr<GpuRainMesh>, 4> mRainMeshes;
+        // Banks near and far, clouds around mountains.
+        std::array<std::unique_ptr<GpuRainMesh>, 3> mMistMeshes;
+        bool mPeaksFound = false;
+        osg::ref_ptr<osg::Texture2D> mMistBillows;
         std::shared_ptr<const Render::DistantLandFrame> mDistantLand;
         osg::ref_ptr<osg::Texture2D> mDistantLandMap, mDistantCrags;
         osg::Vec3d mDistantLandEye;

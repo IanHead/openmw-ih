@@ -10,6 +10,7 @@ const uint RainMaterial = 21u;
 
 #ifdef RAIN_VERTEX
 #include "raincover.glsl"
+#include "mist.glsl"
 
 // Lamps, torches and spells near the drop, from every side: drops scatter.
 vec3 rainLamps(InstanceData data, vec3 viewPos)
@@ -33,6 +34,11 @@ vec3 rainLamps(InstanceData data, vec3 viewPos)
 
 void rainVertex(InstanceData data)
 {
+    if (inPosition.y > 3.5)
+    {
+        mistVertex(data);
+        return;
+    }
     uint number = uint(inPosition.x);
     uint kind = uint(inPosition.y);
     float time = pointShadows.rainState.w;
@@ -144,6 +150,7 @@ void rainVertex(InstanceData data)
 }
 #else
 #include "raincover.glsl"
+#include "mist.glsl"
 
 float rainValueNoise(vec2 p, uint seed, uint wrap)
 {
@@ -163,6 +170,8 @@ float rainValueNoise(vec2 p, uint seed, uint wrap)
 vec4 rainFragment()
 {
     int kind = int(maskUV.x + 0.5);
+    if (kind > 3)
+        return mistFragment();
     vec3 direction = normalize(rainRelative(viewPosition));
     // Drops show the sky around them, brightest low over the horizon.
     vec3 air = physicalSkyView() ? physicalSkyHaze(physicalSkyAboveHorizon(direction)) : pointShadows.rainLight.rgb;

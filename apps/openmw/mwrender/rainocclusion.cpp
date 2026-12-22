@@ -30,7 +30,7 @@ namespace MWRender
     bool DistantLandMap::wanted()
     {
         return Settings::video().mRenderer.get() == "vulkan" && Settings::shaders().mNativePbr
-            && Settings::shaders().mVulkanDistantLandShade;
+            && (Settings::shaders().mVulkanDistantLandShade || Settings::shaders().mVulkanMist > 0);
     }
 
     OverheadMap::OverheadMap(

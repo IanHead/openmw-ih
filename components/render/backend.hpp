@@ -503,7 +503,8 @@ namespace Render
         bool mSky = false;
         int mSkyPass = -1;
         // Falling rain: the vertex stage places the mesh's quads itself
-        // (rain.glsl) from the pass's RainFrame.
+        // (rain.glsl) from the pass's RainFrame. Or mist, from its
+        // DistantLandFrame (mist.glsl).
         bool mRain = false;
         // Water interprets opacity at an optical depth of 128 world units;
         // it fades continuously to clear at the shoreline and opaque at depth.
@@ -776,6 +777,12 @@ namespace Render
         TextureHandle mCrags{};
         float mCragStrength = 1;
         float mWaterHeight = 0;
+        // Mist (mist.glsl): its texture, how much of it lies in low land and
+        // around mountains, and how far the wind has carried it.
+        TextureHandle mMist{};
+        std::array<float, 2> mMistAmount{};
+        std::array<float, 2> mMistDrift{};
+        float mMistSeconds = 0;
     };
 
     struct SceneEnvironment
@@ -1156,7 +1163,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 46;
+    inline constexpr std::uint32_t BackendAbi = 47;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

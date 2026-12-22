@@ -389,6 +389,18 @@ Shaders Settings
    run VAIO's sky in the post-processing chain.
 
 .. omw-setting::
+   :title: vulkan mist
+   :type: float32
+   :range: 0 to 2
+   :default: 1.0
+
+   Vulkan renderer with native PBR only. How much mist drifts through valleys
+   and over water in the distance, and how much cloud gathers around mountains
+   that stand well above the land around them. There is more of it early and late
+   in the day, in fog and in rain, and none in ash and blight storms. Zero turns
+   it off. Takes effect on the next frame.
+
+.. omw-setting::
    :title: vulkan distant land shade
    :type: boolean
    :range: true, false

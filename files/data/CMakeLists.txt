@@ -42,6 +42,7 @@ set(BUILTIN_DATA_FILES
     textures/omw_xbox_button_rt.dds
     textures/omw/water_nm.png
     textures/omw/land/crags.png
+    textures/omw/land/mist.png
     textures/omw/sky/starmap.png
     textures/omw/sky/masser.jpg
     textures/omw/sky/secunda.jpg

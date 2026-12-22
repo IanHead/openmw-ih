@@ -540,8 +540,8 @@ namespace MWRender::Vulkan
         // 15-16: clustered lighting grid and index list (clusteredlighting.hpp).
         // 18-21: physical sky view table, star map, Masser and Secunda.
         // 28: the sun's rays between the clouds (skyrays.comp).
-        // 29-30: shade on distant land (distantland.comp), 31 its relief.
-        constexpr unsigned DataBindingCount = 32;
+        // 29-30: shade on distant land (distantland.comp), 31 its relief, 32 mist.
+        constexpr unsigned DataBindingCount = 33;
         constexpr bool isDataStorageBinding(unsigned binding)
         {
             return binding < 2 || binding == 15 || binding == 16;
@@ -2165,7 +2165,8 @@ namespace MWRender::Vulkan
             // 15-16 light clusters, 17 ambient occlusion, 18-24 physical sky,
             // 25 rain cover map (the rain's vertex stage reads 12 and 25 too),
             // 26-27 the previous frame's depth and colour for wet ground,
-            // 28 the sun's rays between the clouds, 29-31 distant land.
+            // 28 the sun's rays between the clouds, 29-31 distant land (mist's
+            // vertex stage reads its maps), 32 mist.
             std::array<VkDescriptorSetLayoutBinding, DataBindingCount> dataBindings{};
             for (unsigned i = 0; i < dataBindings.size(); ++i)
             {
@@ -2176,7 +2177,7 @@ namespace MWRender::Vulkan
                 dataBindings[i].descriptorCount = 1;
                 dataBindings[i].stageFlags = isDataStorageBinding(i) && !mOptions.mPbr
                     ? VK_SHADER_STAGE_VERTEX_BIT
-                    : i <= 2 || i == 12 || i == 25 || isDataStorageBinding(i) ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+                    : i <= 2 || i == 12 || i == 25 || i == 29 || i == 30 || isDataStorageBinding(i) ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
                                                         : VK_SHADER_STAGE_FRAGMENT_BIT;
             }
             descriptor.bindingCount = dataBindings.size();
@@ -3566,12 +3567,14 @@ namespace MWRender::Vulkan
                 std::array<std::array<float, 4>, 2> mDistantMap{};
                 std::array<float, 4> mDistantState{};
                 std::array<float, 4> mDistantEye{};
+                std::array<float, 4> mMistState{};
+                std::array<float, 4> mMistWind{};
             } data;
             static_assert(Render::PointShadowSet::MaxLights % 4 == 0);
             static_assert(sizeof(PointShadowData)
                 == 16 * Render::PointShadowSet::MaxLights + 64 + 16 + 16 + 4 * Render::PointShadowSet::MaxLights + 16
                     + 7 * 16 + 9 * 16 + 64 + 3 * 16 + 3 * 16 + 3 * 16 * Render::PhysicalSkyFrame::MaxSprites
-                    + 7 * 16);
+                    + 9 * 16);
             mSky.mFrame.reset();
             for (const auto& pass : passes)
                 if (pass.mPhysicalSky)
@@ -3618,6 +3621,8 @@ namespace MWRender::Vulkan
                         land.mStrength };
                     data.mDistantEye = { static_cast<float>(land.mEye[0]), static_cast<float>(land.mEye[1]),
                         static_cast<float>(land.mEye[2]), land.mCragStrength };
+                    data.mMistState = { land.mMistAmount[0], land.mMistAmount[1], land.mMistSeconds, 0 };
+                    data.mMistWind = { land.mMistDrift[0], land.mMistDrift[1], 0, 0 };
                     break;
                 }
             // The pass that computes this frame's occlusion (renderFrame chose it).
@@ -4735,6 +4740,8 @@ namespace MWRender::Vulkan
             const auto commands = frame.mCommands;
             const auto timing = beginTiming(frame, "Distant land");
             constexpr VkPipelineStageFlags compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+            constexpr VkPipelineStageFlags readers
+                = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | compute;
             const auto& overhead = mTextures.get(land.mOverhead);
             sampleImage(frame, *overhead, compute);
             const auto& image = *k.mImages[k.mTarget];
@@ -4742,7 +4749,7 @@ namespace MWRender::Vulkan
             transition(commands, image.mImage, VK_IMAGE_ASPECT_COLOR_BIT,
                 written ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                 written ? VK_ACCESS_SHADER_READ_BIT : 0, VK_ACCESS_SHADER_WRITE_BIT,
-                written ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | compute : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, compute);
+                written ? readers : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, compute);
             const auto set = k.mSets[mFrameIndex];
             const VkDescriptorImageInfo output{ VK_NULL_HANDLE, image.mView, VK_IMAGE_LAYOUT_GENERAL };
             const VkDescriptorImageInfo input{ overhead->mSampler, overhead->mView,
@@ -4772,7 +4779,7 @@ namespace MWRender::Vulkan
             vkCmdDispatch(commands, (DistantLandState::Size + 7) / 8, (k.mRows + 7) / 8, 1);
             transition(commands, image.mImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, compute,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | compute);
+                readers);
             written = true;
             endTiming(frame, timing);
         }
@@ -5597,6 +5604,10 @@ namespace MWRender::Vulkan
                         mDistantLand.mFrame && mDistantLand.mFrame->mCrags
                             ? mTextures.get(mDistantLand.mFrame->mCrags)
                             : nullptr);
+                else if (i == 32)
+                    write.pImageInfo = bindImage(i,
+                        mDistantLand.mFrame && mDistantLand.mFrame->mMist ? mTextures.get(mDistantLand.mFrame->mMist)
+                                                                          : nullptr);
                 else if (i == 29 || i == 30)
                     write.pImageInfo = bindImage(i,
                         mDistantLand.mFrame && mDistantLand.mWeights[i - 29] > 0 ? mDistantLand.mImages[i - 29]
