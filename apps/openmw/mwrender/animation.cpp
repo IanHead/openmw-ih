@@ -869,6 +869,10 @@ namespace MWRender
         }
 
         AnimStateMap::iterator foundstateiter = mStates.find(groupname);
+        // Torches ask for their group again every frame: with the same groups at
+        // the same priorities the active controllers are right already.
+        bool unchanged = foundstateiter != mStates.end() && foundstateiter->second.mPriority == priority
+            && !mActiveControllers.empty();
         if (foundstateiter != mStates.end())
         {
             foundstateiter->second.mPriority = priority;
@@ -881,6 +885,7 @@ namespace MWRender
             {
                 animationEnded(stateiter->second);
                 stateiter = mStates.erase(stateiter);
+                unchanged = false;
             }
             else
                 ++stateiter;
@@ -888,7 +893,8 @@ namespace MWRender
 
         if (foundstateiter != mStates.end())
         {
-            resetActiveGroups();
+            if (!unchanged)
+                resetActiveGroups();
             return;
         }
 
