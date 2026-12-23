@@ -180,8 +180,11 @@ vec4 mistFragment()
     }
     if (indoors)
     {
-        // Thins out before the eye passes through it.
-        alpha *= 0.85 * smoothstep(100.0, 520.0, length(viewPosition));
+        // Thins out before the eye passes through it, and with distance: down
+        // a tunnel twenty banks lie one behind the other, and must not add up
+        // to a wall.
+        float range = length(viewPosition);
+        alpha *= 0.40 * smoothstep(100.0, 520.0, range) / (1.0 + range * range / (900.0 * 900.0));
         if (alpha <= 0.004)
             return vec4(0.0);
         vec3 light = specularColor * (0.45 + 0.75 * thick + 0.12 * p.y);
