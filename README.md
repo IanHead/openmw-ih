@@ -13,10 +13,6 @@ uses it by default. It is still experimental; the game falls back to OpenGL wher
 
 ![Sunset over Balmora, with rays of sun between the clouds](enhanced/docs/images/sky-sunset.jpg)
 
-| Fair weather | Thunderstorm |
-|---|---|
-| ![Clouds over the hills at noon](enhanced/docs/images/sky-noon.jpg) | ![Rain under heavy cloud](enhanced/docs/images/sky-storm.jpg) |
-
 Contents: [How it differs from OpenMW](#how-it-differs-from-openmw) · [Trade-offs](#trade-offs) ·
 [Using it](#using-it) · [Building on Linux](#building-on-linux) · [Credits](#credits) · [Licence](#licence)
 
@@ -85,6 +81,8 @@ since then has made it faster outdoors. The physical sky and rain came later sti
 
 ### Lighting and materials
 
+![Lamp shadows and glow, off and on](enhanced/docs/images/lamps.gif)
+
 - **Physically based shading** for every lit surface, ported from wareya's
   [OpenMW-PBR](https://github.com/wareya/OpenMW-PBR), with parallax occlusion mapping. Most Morrowind textures have no
   PBR data, so a model that estimates roughness sensibly mattered more than one that needs new assets. A second
@@ -103,7 +101,15 @@ since then has made it faster outdoors. The physical sky and rain came later sti
 
 ### Sky and weather
 
-- **Atmosphere** ported from VAIO in Rafael's Shader Pack. Building it into the renderer lets fog, water and lighting
+![Sky, off and on](enhanced/docs/images/sky.gif)
+
+![Rain and wet ground, off and on](enhanced/docs/images/rain.gif)
+
+The atmosphere, fog, stars and moons are ported from VAIO, in [Rafael's Shader Pack](https://www.nexusmods.com/morrowind/mods/53667). Its atmosphere model
+is by Fernando García Liñán. The clouds are cut from photographs by [Poly Haven](https://polyhaven.com) and Wikimedia
+Commons contributors ([all of them](files/data/textures/omw/sky/CREDITS.md)).
+
+- **Atmosphere.** Building it into the renderer lets fog, water and lighting
   share one sky, and costs less than a separate post-processing pass.
 - **Clouds from photographs.** Procedural and ray-marched clouds were tried first, and looked like flat layers or cost
   too much. The photographs are split beforehand into how opaque and how bright each cloud is, then lit by the game's
@@ -116,10 +122,15 @@ since then has made it faster outdoors. The physical sky and rain came later sti
 - **Mist** drifts through valleys and over water in the distance, and clouds gather around mountains. It hides how simple
   distant land is and adds depth. Soft sprites rather than ray marching, placed by a map of the world from above.
   Mountains are found by how far they rise above the land around them, so small and large ones both work.
+
+![Mist indoors, off and on](enhanced/docs/images/indoor-mist.gif)
+
 - **Mist indoors** lies on the floors of caves, tombs, sewers and ruins, lit by nearby lamps. The fork tells these places
   from homes and shops by the pieces they are built of, so it works with new places from mods too, but it can guess wrong.
 
 ### Distant land
+
+![Distant land, off and on](enhanced/docs/images/distant-land.gif)
 
 Past the reach of the shadow maps, Morrowind's hills look like smooth clay, most of all at dawn and dusk.
 
@@ -143,6 +154,11 @@ Wet ground costs more as well: about 2 ms over land at dusk after rain. `vulkan 
 
 ### Water
 
+![Water, off and on](enhanced/docs/images/water.gif)
+
+The waves, foam and water colours are ported from [Rafael's Shader Pack](https://www.nexusmods.com/morrowind/mods/53667). The ripples
+follow OpenMW's own simulation.
+
 Reflections can be planar (the scene drawn twice), screen-space, or a mix of the two, which is the default. A mix avoids
 most of the cost of the second drawing while still reflecting what is off screen.
 
@@ -150,7 +166,7 @@ most of the cost of the second drawing while still reflecting what is off screen
   as well as the bed, and show from above and below. The pattern was baked from light refracted through waves. The idea
   came from Rafael's Shader Pack; the method and the texture are this fork's own.
 - **Clearer water** absorbs red light first, so shallows show their bed and turn blue-green with depth.
-- **Waves and foam** ported from Rafael's Shader Pack, with its normal map: rolling waves, finer ripples, lapping shores,
+- **Waves and foam**, with the pack's normal map: rolling waves, finer ripples, lapping shores,
   light shining through crests, and water coloured by region. The original steps along each view ray to find the waves;
   here one evaluation gives their height and slope together. The surface itself stays flat, so waves have no silhouette.
 - **Ripples and wakes** spread from whoever wades or swims, and pass through each other. They are simulated on the
@@ -229,10 +245,17 @@ Where things are:
 - [OwnlyMe](https://github.com/ownlyme/openmw-lua-unleashed), for the LuaJIT Good GC patch
   ([provenance](enhanced/patches/catalog/luajit-good-gc.toml)).
 - [wareya](https://github.com/wareya/OpenMW-PBR), for OpenMW-PBR ([details](files/shaders/vulkan/PBR-CREDITS.md)).
-- Rafael's Shader Pack, whose VAIO shader the atmosphere, fog, star map and moons are ported from, and
-  whose water shader and normal map the waves and foam come from (GPLv3).
+- [Rafael's Shader Pack](https://www.nexusmods.com/morrowind/mods/53667), whose VAIO shader the atmosphere, fog, star map and
+  moons are ported from, and whose water shader and normal map the waves and foam come from (GPLv3). VAIO's atmosphere
+  model is by Fernando García Liñán (MIT).
 - [Poly Haven](https://polyhaven.com) and photographers on Wikimedia Commons, for the clouds
   ([full list](files/data/textures/omw/sky/CREDITS.md)).
+- The mods in the pictures: [Beautiful Cities of Morrowind](https://www.nexusmods.com/morrowind/mods/49231) by RandomPal
+  and the Morrowind Modding Community, [Vurt's Morrowind Visual
+  Resurgence](https://www.nexusmods.com/morrowind/mods/56037) with
+  [LiamMello's PBR maps](https://www.nexusmods.com/morrowind/mods/57592),
+  [West Gash trees](https://www.nexusmods.com/morrowind/mods/44173) by Melchior Dahrk, and
+  [grass](https://www.nexusmods.com/morrowind/mods/46377) by Aesthesia. None of them come with this fork.
 - AMD, for [FidelityFX](extern/fidelityfx/PATCHES.md), and Arseny Kapoulkine, for meshoptimizer.
 
 Much of this fork's code was written with Claude, an AI assistant.
