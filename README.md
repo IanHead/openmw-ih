@@ -57,12 +57,12 @@ Frames per second at noon / dusk / night in two of Tamriel Rebuilt's cities, com
 
 At street level that is about 2 to 3.5 times stock's frame rate with every effect on. From above, where the graphics card
 has more to do, it is 1.1 to 1.7 times. This fork's OpenGL renderer gained from the processor work too: 1.4 to 2.6 times
-stock. From above Old Ebonheart it is still faster than Vulkan.
+stock. From above it is still faster than Vulkan with every effect on.
 
 Measured on 23 December 2026 with a Ryzen 5 1600 and a Radeon RX 6700 XT at 3440x1440, without upscaling: a new game in
-clear weather, the same mods and viewpoints, sun shadows and distant land on, averaged over two runs. The runs differed by
-up to 15%. "Extra effects off" comes close to stock's picture but doesn't match it exactly. Stock also draws shadows from
-the moons, which this fork leaves out, so the night figures flatter it a little.
+clear weather, the same mods and viewpoints, sun shadows and distant land on, averaged over two runs. Most figures
+repeated within a few per cent, the worst within 19%. "Extra effects off" comes close to stock's picture but doesn't match it exactly. Stock also draws shadows from
+the moons, which this fork leaves out, so the night figures flatter it.
 
 Where the speed comes from:
 
