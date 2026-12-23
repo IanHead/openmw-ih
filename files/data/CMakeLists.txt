@@ -186,6 +186,7 @@ set(BUILTIN_DATA_FILES
     shaders/glowflare.omwfx
     shaders/internal_distortion.omwfx
     shaders/internal_rainlens.omwfx
+    shaders/internal_underwater.omwfx
 
     mygui/core.skin
     mygui/core.xml

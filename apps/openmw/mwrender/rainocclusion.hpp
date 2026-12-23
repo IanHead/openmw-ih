@@ -23,6 +23,8 @@ namespace MWRender
         // Water on the lens from a splash or from surfacing (set by the frame driver): how much, 0-1, its age in
         // seconds, the film that runs off after surfacing, 0-1, and a number that places the drops.
         osg::Vec4f mSplashLens;
+        // Blur of the view under water, 0-1 (set by the frame driver).
+        float mUnderwaterBlur = 0;
 
         // The strongest splash since the last frame: where in the world, and its strength, 0-1. Written by the
         // ripple simulation.

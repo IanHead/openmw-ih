@@ -461,6 +461,14 @@ Shaders Settings
    Vulkan renderer only. Foam on steep waves and along shores. Needs the waves.
 
 .. omw-setting::
+   :title: vulkan underwater blur
+   :type: float32
+   :range: 0 to 1
+   :default: 0.5
+
+   Vulkan renderer only. Blurs the view under water, more with distance.
+
+.. omw-setting::
    :title: vulkan light glow
    :type: float32
    :range: 0 to 2

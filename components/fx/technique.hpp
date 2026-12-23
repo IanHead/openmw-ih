@@ -45,6 +45,7 @@ namespace Fx
             , mLights(other.mLights)
             , mInternalDistortion(other.mInternalDistortion)
             , mInternalRainLens(other.mInternalRainLens)
+            , mInternalUnderwater(other.mInternalUnderwater)
             , mLightGlow(other.mLightGlow)
             , mRootStateSet(other.mRootStateSet)
         {
@@ -111,6 +112,8 @@ namespace Fx
         bool mInternalDistortion = false;
         // Drops on the lens (Vulkan renderer): skipped while there are none.
         bool mInternalRainLens = false;
+        // Blur under water (Vulkan renderer): skipped above it.
+        bool mInternalUnderwater = false;
         // glowflare: the Vulkan renderer may draw the same in its scene.
         bool mLightGlow = false;
 

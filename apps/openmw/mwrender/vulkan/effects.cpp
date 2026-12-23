@@ -228,6 +228,7 @@ namespace MWRender::Vulkan
         std::uint64_t mSerial = 0, mCompilations = 0;
         bool mNeedsSceneDepth = false;
         bool mRainLensCompiled = false;
+        bool mUnderwaterCompiled = false;
         bool mNativeGlow = false;
         struct Prepared
         {
@@ -778,20 +779,33 @@ void main() {
                     if (node.mInternalDistortion)
                         node.mRootStateSet->getOrCreateUniform("enhancedDistortionCoverage", osg::Uniform::FLOAT_VEC4)
                             ->set(osg::Vec4f(0, 0, 1, 1));
+                    // Compile it before it is needed: a splash is over quickly.
+                    const auto compile = [&](bool& compiled) {
+                        if (!compiled)
+                            for (const auto& pass : node.mPasses)
+                            {
+                                RenderAssets::OsgStateView root(&canvasState, node.mRootStateSet);
+                                program(RenderAssets::OsgStateView(&root, pass.mStateSet));
+                            }
+                        compiled = true;
+                    };
+                    if (node.mInternalUnderwater)
+                    {
+                        const float blur = RainState::current().mUnderwaterBlur;
+                        if (blur <= 0)
+                        {
+                            compile(mUnderwaterCompiled);
+                            continue;
+                        }
+                        node.mRootStateSet->getOrCreateUniform("underwaterBlur", osg::Uniform::FLOAT)->set(blur);
+                    }
                     if (node.mInternalRainLens)
                     {
                         const float lens = RainState::current().mLens;
                         const osg::Vec4f& splash = RainState::current().mSplashLens;
                         if (lens <= 0 && splash.x() <= 0)
                         {
-                            // Compile it before it is needed: the water runs off quickly.
-                            if (!mRainLensCompiled)
-                                for (const auto& pass : node.mPasses)
-                                {
-                                    RenderAssets::OsgStateView root(&canvasState, node.mRootStateSet);
-                                    program(RenderAssets::OsgStateView(&root, pass.mStateSet));
-                                }
-                            mRainLensCompiled = true;
+                            compile(mRainLensCompiled);
                             continue;
                         }
                         node.mRootStateSet->getOrCreateUniform("splashLens", osg::Uniform::FLOAT_VEC4)->set(splash);

@@ -22,12 +22,20 @@ fragment main {
     // A lens-shaped drop: refraction offset (xy) and coverage (z).
     vec3 drop(vec2 offset, float radius)
     {
-        // Out of focus, like anything this close to the camera: a soft edge, and a little wider for it.
-        radius *= 1.2;
+        // Out of focus, like anything this close to the camera: a soft edge.
         float reach = length(offset) / radius;
         float inside = 1.0 - smoothstep(0.40, 1.0, reach);
         // Even across the drop: the scene shows once, upside down. Bending more towards the rim would fold it into rings.
         return vec3(offset / radius, inside);
+    }
+
+    // Where in its cell a drop lies. The cell cuts off what reaches past it, so keep all of the drop inside.
+    // tall: how much further it reaches up than down.
+    vec2 place(vec2 random, float radius, float tall)
+    {
+        // The wobble in its outline widens it by up to this much.
+        float side = max(0.5 - radius / 0.82, 0.0);
+        return vec2(mix(-side, side, random.x), mix(radius - 0.5, 0.5 - radius * tall, random.y));
     }
 
     // Small drops that land, sit for a while and dry off.
@@ -40,8 +48,9 @@ fragment main {
         float age = fract(cycle);
         if (random.z > amount)
             return vec3(0.0);
-        float radius = mix(0.10, 0.32, random.x * random.x) * (1.0 - smoothstep(0.55, 1.0, age));
-        vec2 offset = fract(p) - 0.5 - (random.yx - 0.5) * 0.42;
+        float full = mix(0.12, 0.38, random.x * random.x);
+        float radius = full * (1.0 - smoothstep(0.55, 1.0, age));
+        vec2 offset = fract(p) - 0.5 - place(random.yx, full, 1.0);
         // Never quite round.
         offset.x *= 1.0 + 0.18 * sin(offset.y * 7.0 + random.y * 40.0);
         return radius > 0.01 ? drop(offset, radius) * smoothstep(0.0, 0.02, age) : vec3(0.0);
@@ -62,12 +71,12 @@ fragment main {
         float head = 1.1 - travel;
         float bend = 0.10 * sin(p.y * 9.0 + random.y * 20.0) + (random.x - 0.5) * 0.4;
         vec2 offset = vec2(fract(p.x) - 0.5 - bend, (p.y - head) * 7.0);
-        vec3 result = drop(vec2(offset.x, offset.y * (offset.y > 0.0 ? 0.7 : 1.0)), 0.13);
+        vec3 result = drop(vec2(offset.x, offset.y * (offset.y > 0.0 ? 0.7 : 1.0)), 0.156);
         float above = p.y - head;
         float trail = smoothstep(0.0, 0.03, above) * (1.0 - smoothstep(0.05, 0.38, above));
         float wide = 0.055 * (1.0 - above);
         float ribbon = (1.0 - smoothstep(0.6 * wide, wide, abs(offset.x))) * trail;
-        return result.z > 0.0 ? result : vec3(offset.x / 0.13 * ribbon * 0.6, 0.0, ribbon * 0.6);
+        return result.z > ribbon * 0.6 ? result : vec3(offset.x / 0.13 * ribbon * 0.6, 0.0, ribbon * 0.6);
     }
 
     // Drops a splash left: they land at once, the heavy ones creep down, and they dry one by one.
@@ -80,11 +89,13 @@ fragment main {
         if (random.z > amount)
             return vec3(0.0);
         float life = mix(1.6, 5.8, random.y);
-        float radius = mix(0.10, 0.33, random.x * random.x) * (1.0 - smoothstep(0.45 * life, life, age));
-        vec2 offset = fract(p) - 0.5 - (random.yx - 0.5) * 0.36;
+        float full = mix(0.11, 0.35, random.x * random.x);
+        float radius = full * (1.0 - smoothstep(0.45 * life, life, age));
+        float slender = 1.0 - 0.45 * column.x;
+        vec2 offset = fract(p) - 0.5 - place(random.yx, full, 1.0 / slender);
         offset.x *= 1.0 + 0.18 * sin(offset.y * 6.0 + random.y * 40.0);
         // Longer where it runs.
-        offset.y *= offset.y > 0.0 ? 1.0 - 0.45 * column.x : 1.0;
+        offset.y *= offset.y > 0.0 ? slender : 1.0;
         return radius > 0.01 ? drop(offset, radius) : vec3(0.0);
     }
 
@@ -118,8 +129,8 @@ fragment main {
         vec2 behind = omw_TexCoord;
         if (splashLens.x > 0.0)
         {
-            vec3 large = splashed(p * 5.5, splashLens.y, splashLens.x * 0.55, splashLens.w);
-            vec3 small = splashed(p * 14.0 + 1.3, splashLens.y * 1.3, splashLens.x * 0.45, splashLens.w + 20.0);
+            vec3 large = splashed(p * 4.9, splashLens.y, splashLens.x * 0.55, splashLens.w);
+            vec3 small = splashed(p * 12.5 + 1.3, splashLens.y * 1.3, splashLens.x * 0.45, splashLens.w + 20.0);
             large = large.z >= small.z ? large : small;
             water = water.z >= large.z ? water : large;
             if (splashLens.z > 0.0 && splashLens.y < 0.9)

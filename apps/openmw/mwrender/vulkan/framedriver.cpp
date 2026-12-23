@@ -7331,6 +7331,7 @@ namespace MWRender
             const double now = mViewer.getFrameStamp()->getSimulationTime();
             const double elapsed = std::clamp(now - mSplashLensTime, 0.0, 0.25);
             mSplashLensTime = now;
+            state.mUnderwaterBlur = mFrameUnderwater ? Settings::shaders().mVulkanUnderwaterBlur.get() : 0.f;
             osg::Vec4f& lens = state.mSplashLens;
             osg::Matrixd inverse;
             inverse.invert(camera.getViewMatrix());

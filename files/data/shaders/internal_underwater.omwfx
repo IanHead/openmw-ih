@@ -1,0 +1,44 @@
+uniform_float underwaterBlur {
+    default = 0.0;
+    static = false;
+}
+
+fragment main {
+
+    omw_In vec2 omw_TexCoord;
+
+    // How far a pixel at this distance is blurred, 0 to 1: water scatters more the more of it there is.
+    float spread(float distance)
+    {
+        return 0.12 + 0.88 * smoothstep(60.0, 1400.0, distance);
+    }
+
+    void main()
+    {
+        vec4 scene = omw_GetLastShader(omw_TexCoord);
+        float own = spread(omw_GetLinearDepth(omw_TexCoord));
+        vec2 radius = vec2(omw.resolution.y / omw.resolution.x, 1.0) * 0.007 * clamp(underwaterBlur, 0.0, 1.0) * own;
+        vec3 sum = scene.rgb;
+        float weights = 1.0;
+        for (int i = 0; i < 12; ++i)
+        {
+            float angle = float(i) * 2.39996;
+            vec2 at = omw_TexCoord + vec2(cos(angle), sin(angle)) * radius * sqrt((float(i) + 0.7) / 12.0);
+            at = clamp(at, vec2(0.001), vec2(0.999));
+            // What is close and sharp must not bleed into the haze behind it.
+            float weight = clamp(spread(omw_GetLinearDepth(at)) / own, 0.0, 1.0);
+            weight *= weight;
+            sum += omw_GetLastShader(at).rgb * weight;
+            weights += weight;
+        }
+        omw_FragColor = vec4(sum / weights, scene.a);
+    }
+}
+
+technique {
+    description = "Blur under water for the Vulkan renderer";
+    version = "1.0";
+    author = "OpenMW";
+    passes = main;
+    flags = hidden;
+}

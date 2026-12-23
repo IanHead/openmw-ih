@@ -224,6 +224,10 @@ namespace MWRender
             lens->setInternal(true);
             lens->setLocked(true);
             mInternalTechniques.push_back(std::move(lens));
+            auto underwater = loadTechnique("internal_underwater");
+            underwater->setInternal(true);
+            underwater->setLocked(true);
+            mInternalTechniques.push_back(std::move(underwater));
             mNormalsSupported = native->mFloatNormals;
             mGLSLVersion = 450;
             mUBO = true;
@@ -705,6 +709,7 @@ namespace MWRender
             node.mLightGlow = technique->getName() == "glowflare";
             node.mInternalDistortion = technique->getInternal() && technique->getName() == "internal_distortion";
             node.mInternalRainLens = technique->getInternal() && technique->getName() == "internal_rainlens";
+            node.mInternalUnderwater = technique->getInternal() && technique->getName() == "internal_underwater";
 
             if (technique->getHDR())
                 mHDR = true;
