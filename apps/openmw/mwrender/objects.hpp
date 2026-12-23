@@ -42,13 +42,17 @@ namespace MWRender
 
         typedef std::map<const MWWorld::CellStore*, osg::ref_ptr<osg::Group>> CellMap;
         CellMap mCellSceneNodes;
+        // People and creatures of each cell. Apart from its objects: whoever moves
+        // has the bounds of all beside them worked out again, thousands in a city.
+        CellMap mCellActorNodes;
         PtrAnimationMap mObjects;
         osg::ref_ptr<osg::Group> mRootNode;
         Resource::ResourceSystem* mResourceSystem;
         SceneUtil::UnrefQueue& mUnrefQueue;
 
         osg::ref_ptr<CellOcclusionCallback> makeCellOcclusionCallback() const;
-        void insertBegin(const MWWorld::Ptr& ptr);
+        osg::Group* cellRoot(const MWWorld::CellStore* cell, bool actor);
+        void insertBegin(const MWWorld::Ptr& ptr, bool actor = false);
 
     public:
         static constexpr const char* sCellRootName = "Cell Root";

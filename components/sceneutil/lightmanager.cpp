@@ -609,11 +609,18 @@ namespace SceneUtil
                 osg::BoundingSphere viewBound(osg::Vec3f(), radius);
                 transformBoundingSphere(worldViewMat, viewBound);
 
-                if (transform.mLightSource->getLastAppliedFrame() != frameNum && mPointLightFadeEnd != 0.f)
+                const bool spell = transform.mLightSource->isSpell();
+                if (transform.mLightSource->getLastAppliedFrame() != frameNum && (mPointLightFadeEnd != 0.f || spell))
                 {
-                    const float fadeDelta = mPointLightFadeEnd - mPointLightFadeStart;
-                    const float viewDelta = viewBound.center().length() - mPointLightFadeStart;
-                    float fade = 1 - std::clamp(viewDelta / fadeDelta, 0.f, 1.f);
+                    const float distance = viewBound.center().length();
+                    float fade = 1;
+                    if (mPointLightFadeEnd != 0.f)
+                        fade = 1
+                            - std::clamp((distance - mPointLightFadeStart) / (mPointLightFadeEnd - mPointLightFadeStart),
+                                0.f, 1.f);
+                    // One's own spells would bleach the hands before one's eyes.
+                    if (spell)
+                        fade *= 0.35f + 0.65f * std::clamp((distance - 70.f) / 130.f, 0.f, 1.f);
                     if (fade == 0.f)
                         continue;
 

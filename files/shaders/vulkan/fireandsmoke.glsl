@@ -590,6 +590,22 @@ vec4 magicVapour(vec2 p, float time, float seed, float age, vec3 hue)
     return vec4(magicHot(hue, light * 0.95), clamp(mass * 1.3, 0.0, 0.9));
 }
 
+// One thin spark that crawls over a storm atronach's stones.
+vec4 magicCrawl(vec2 p, float time, float seed, float age, vec3 hue)
+{
+    float jump = floor(time * 26.0) + seed * 91.0;
+    float x = p.x * 2.2 + seed * 40.0;
+    float bend = rollNoise(vec3(x, seed * 60.0, 0.5)) * 1.5 + rollNoise(vec3(x * 2.7, jump, 3.0)) * 0.7
+        + rollNoise(vec3(x * 7.0, jump, 9.0)) * 0.3;
+    // It runs from one end to the other.
+    float head = -1.0 + 3.2 * age;
+    float ends = smoothstep(1.0, 0.7, abs(p.x)) * smoothstep(head + 0.15, head - 0.1, p.x) * smoothstep(-1.0, -0.3, p.x - head + 1.6);
+    float off = abs(p.y - bend * (1.0 - p.x * p.x));
+    float fine = max(fwidth(p.y), 0.012);
+    float power = ends * (exp(-off * off / (fine * fine * 2.5)) * 1.5 + 0.16 * exp(-off * 9.0)) * smoothstep(1.0, 0.7, abs(p.y));
+    return vec4(magicHot(hue, power), clamp(power, 0.0, 1.0));
+}
+
 // Sparks that jump from a white core: a few times each second they find
 // another way.
 vec4 magicArc(vec2 p, float time, float seed, float age, vec3 hue)
@@ -705,8 +721,16 @@ vec4 particleMagic()
     {
         case 3: light = magicMote(p, time, seed, age, hue); break;
         case 4: light = magicFire(p, time + seed * 9.0, seed, age, hue); break;
-        case 5: light = magicVapour(p, time, seed, age, hue); break;
-        case 6: light = magicArc(p, time, seed, age, hue); break;
+        case 5:
+        {
+            // White ones are cold breath about a creature of ice: thin and
+            // faint, as dozens lie over one another.
+            float pale = smoothstep(0.45, 0.75, min(hue.r, min(hue.g, hue.b)));
+            light = magicVapour(p, time, seed, age, mix(hue, vec3(0.24, 0.52, 0.9), pale));
+            light *= mix(vec4(1.0), vec4(vec3(0.42), 0.3), pale);
+            break;
+        }
+        case 6: light = !mesh && uv2.y < 0.0 ? magicCrawl(p, time, seed, age, hue) : magicArc(p, time, seed, age, hue); break;
         case 7: light = magicFrost(p, time, seed, age, hue); break;
         case 8: light = magicBolt(vec2(fract(uv.x), uv.y), time + seed * 9.0, hue); break;
     }

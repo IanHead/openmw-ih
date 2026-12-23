@@ -40,7 +40,7 @@ float spellNear(vec3 eye, vec3 dir, vec3 at, float size, float limit)
 {
     float t = clamp(dot(at - eye, dir), 0.0, limit);
     vec3 d = eye + dir * t - at;
-    return size * size / (dot(d, d) + size * size * 0.35);
+    return size * size / (dot(d, d) + size * size * 0.35) * smoothstep(0.08, 0.5, t);
 }
 // x: how near the ray passes the segment, y: how far along it (0 to 1), z: at what range.
 vec3 spellLine(vec3 eye, vec3 dir, vec3 a, vec3 b, float limit)
@@ -168,14 +168,16 @@ float spellArcs(vec3 eye, vec3 dir, float limit, int phase, float age, float tim
             float part = float(j) / float(bends);
             vec3 next = mix(a, b, part) + spellWay(own + float(j) * 3.7) * size * (phase == 2 ? 0.085 : 0.13) * (j == bends ? 0.0 : 1.0);
             vec3 line = spellLine(eye, dir, last, next, limit);
+            // One that passes before the eyes would fill them.
+            float clear = smoothstep(0.3, 0.85, line.z);
             float thin = (phase == 2 ? 0.0038 : 0.007) * (1.1 - 0.7 * part);
-            power += bright * (thin * thin * 1.6 / (line.x * line.x + thin * thin * 0.3) + (phase == 2 ? 0.0011 : 0.0028) / (line.x + 0.02)) * (1.0 - 0.5 * part);
+            power += clear * bright * (thin * thin * 1.6 / (line.x * line.x + thin * thin * 0.3) + (phase == 2 ? 0.0011 : 0.0028) / (line.x + 0.02)) * (1.0 - 0.5 * part);
             // A twig off some of the bends.
             if (j < bends && spellHash(own + float(j) * 9.1) > 0.55)
             {
                 vec3 twig = next + (normalize(b - a) * 0.6 + spellWay(own + float(j) * 5.3)) * size * 0.2;
                 float off = spellLine(eye, dir, next, twig, limit).x;
-                power += bright * 0.4 * thin * thin / (off * off + thin * thin * 0.4);
+                power += clear * bright * 0.4 * thin * thin / (off * off + thin * thin * 0.4);
             }
             last = next;
         }
@@ -360,14 +362,20 @@ vec2 spellRibbon(vec3 p, int school, float age, float gone, float time, float se
     for (int i = 0; i < 3; ++i)
     {
         float up = p.z * 0.5 + 0.5;
-        float wind = p.z * (4.2 + 0.5 * float(i)) - time * (2.6 + 0.4 * float(i)) + float(i) * 2.094 + seed;
-        float at = 0.5 + 0.09 * sin(p.z * 5.0 + time + float(i) * 2.0);
+        // Drawn like smoke in a draught, no two alike.
+        float own = float(i) * 5.3 + seed * 9.0;
+        float stray = rollNoise(vec3(p.z * 1.5 - time * 0.5, own, time * 0.25)), fray = rollNoise(vec3(p.z * 4.0 - time * 1.3, own + 7.0, time * 0.4));
+        float wind = p.z * (2.3 + 0.8 * float(i)) - time * (1.7 + 0.35 * float(i)) + float(i) * 2.4 + seed + 3.4 * stray + 0.7 * fray;
+        float at = 0.42 + 0.42 * rollNoise(vec3(p.z * 1.2 - time * 0.4, own + 3.0, time * 0.3)) + 0.12 * fray + 0.08 * up;
         vec2 c = vec2(cos(wind), sin(wind)) * at;
         vec2 d = p.xy - c;
         // Thin across, wide along the turn.
         float flat_ = dot(d, normalize(c)), along = dot(d, vec2(-c.y, c.x) / at);
         float lead = 1.6 * age * 1.2 - up * 1.0;
-        power += exp(-flat_ * flat_ * 1500.0 - along * along * 160.0) * smoothstep(0.0, 0.25, lead) * smoothstep(1.05, 0.7, abs(p.z));
+        // Bright strands in a wide veil, that thins and gathers as it goes.
+        float gather = smoothstep(-0.25, 0.3, rollNoise(vec3(p.z * 2.2 - time * 1.1, own + 11.0, 0.0)));
+        float strand = exp(-flat_ * flat_ * 1500.0 - along * along * 220.0) * (0.25 + 1.1 * gather) + 0.16 * exp(-flat_ * flat_ * 260.0 - along * along * 34.0);
+        power += strand * smoothstep(0.0, 0.35, lead) * smoothstep(1.0, 0.45, abs(p.z));
     }
     return vec2(power * 4.0, 0.0);
 }
@@ -394,7 +402,7 @@ float spellRings(vec3 eye, vec3 dir, float limit, float age, float time, float s
         vec3 out_ = at / max(far_, 1e-4);
         float shrink = length(out_ - dir * dot(out_, dir));
         float turn = atan(dot(at, cross(n, u)), dot(at, u)), off = away * shrink;
-        light += exp(-off * off * 3800.0) * (0.5 + 0.9 * pow(0.5 + 0.5 * sin(turn - time * 5.0 + own), 4.0)) + 0.1 * exp(-abs(off) * 22.0);
+        light += exp(-off * off * 3800.0) * (0.12 + 1.15 * pow(0.5 + 0.5 * sin(turn - time * 3.6 + own), 3.0)) * (0.75 + 0.9 * rollNoise(vec3(turn * 2.0, own, time * 0.8))) + 0.1 * exp(-abs(off) * 22.0);
         float mark = step(0.4, fract(turn * 12.0 / spellTurn + time * 0.4)) * step(0.5, fract(turn * 5.0 / spellTurn));
         light += mark * exp(-pow(away + 0.06, 2.0) * 5000.0) * 0.55;
     }

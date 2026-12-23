@@ -19,7 +19,7 @@ Contents: [How it differs from OpenMW](#how-it-differs-from-openmw) · [Trade-of
 ## How it differs from OpenMW
 
 The base is OpenMW 0.53 development code, merged up to
-[`b8285cc95d`](https://gitlab.com/OpenMW/openmw/-/commit/b8285cc95d) (8 November 2026).
+[`b8285cc95d`](https://gitlab.com/OpenMW/openmw/-/commit/b8285cc95d) (8 November 2026), with the fixes from the 0.52.0 release on top.
 
 **What stays the same.** Saves and content files use the same formats as that version of OpenMW, and there are no
 additions to the Lua API. Game rules are not meant to change. OpenGL is still there for anything Vulkan gets wrong.
@@ -28,7 +28,7 @@ additions to the Lua API. Game rules are not meant to change. OpenGL is still th
 |---|---|---|
 | Vulkan | First renderer, basic PBR, height fog, parallel mesh and texture preparation | Most of what follows |
 | Processor work | Occlusion culling | GPU-depth occlusion, threaded frame preparation, shadow caster culling, animation on several cores |
-| Picture | | wareya's PBR, soft and point-light shadows, water, sky, rain, terrain blending, FSR |
+| Picture | | wareya's PBR, soft and point-light shadows, water, sky, rain, fire, spells, bloom, terrain blending, FSR |
 | Feel | | Eased steps, animations and cell changes |
 | Packaging | AppImage and Arch packages, LuaJIT with Good GC | Building an AppImage without Docker |
 
@@ -102,12 +102,35 @@ shaders and can't load them.
 - **Sun shadows** that are crisp near what casts them, soften with distance and fade under cloud.
 - **Shadows from lamps and fires**, up to 16 at once and 8 by default. They are redrawn only when something moves.
 - **Glow and lens flare** in the scene itself, so leaves and cloth cover them properly.
-- **Calmer flames** and **terrain blending**, which fades rocks and buildings into the ground.
+- **Terrain blending** fades rocks and buildings into the ground.
 - **Ambient occlusion** for about 0.4 ms outdoors.
 - **Darker interiors** from a slider, *Maximum Interior Brightness* under Video > Lights. It lowers the background light
   of bright rooms and keeps its colour, with either renderer. If all you want is darker interiors, that is enough, with
   no plugin to generate again when your mods change. To change the lamps themselves, such as their colour or reach, use
   [S3LightFixes](https://github.com/DreamWeave-MP/S3LightFixes).
+
+### Fire and magic
+
+![A campfire, off and on](enhanced/docs/images/fires.gif)
+
+![Chimney smoke, off and on](enhanced/docs/images/smoke.gif)
+
+![Spells, off and on](enhanced/docs/images/spells.gif)
+
+![Enchanted items, off and on](enhanced/docs/images/enchantments.gif)
+
+Shaders draw these in place of the original pictures and models. Mods that replace fire, smoke or spell effects may
+not show; switch the matching option off to see them.
+
+- **Flames** burn upright, even on a torch you run with, and throw embers.
+- **Smoke** has depth from every side, takes the colour of the fire below it, and leans with the wind outdoors.
+- **Spells** are new designs with volume: volcanic fire, branching lightning, murky poison. They light their
+  surroundings and cast shadows.
+- **Enchantments** are worked into the item's own surface, such as glowing cracks for fire, instead of a sheen over it.
+- **Bloom** comes only from things that give off light, so bright skies and white walls stay sharp.
+
+Each has its own setting: *Bloom*, *Improved Flames*, *Improved Smoke and Steam* and *Improved Spell Effects*, which
+also covers enchantments.
 
 ### Sky and weather
 
@@ -243,6 +266,7 @@ Where things are:
   [LiamMello's PBR maps](https://www.nexusmods.com/morrowind/mods/57592),
   [West Gash trees](https://www.nexusmods.com/morrowind/mods/44173) by Melchior Dahrk, and
   [grass](https://www.nexusmods.com/morrowind/mods/46377) by Aesthesia. None of them come with this fork.
+- Jorge Jimenez, whose published work on Call of Duty's post-processing the bloom follows.
 - AMD, for [FidelityFX](extern/fidelityfx/PATCHES.md), and Arseny Kapoulkine, for meshoptimizer.
 
 Much of this fork's code was written with Claude, an AI assistant.

@@ -42,6 +42,15 @@ namespace NifOsg
         // The particles' positions are in world space, see InverseWorldMatrix.
         void setWorldSpace(bool worldSpace) { mWorldSpace = worldSpace; }
 
+        // They come from many places on a creature's body.
+        void setAllOverBody(bool allOver, bool atronach)
+        {
+            mAllOverBody = allOver;
+            mAtronach = allOver && atronach;
+        }
+        bool isAllOverBody() const { return mAllOverBody; }
+        bool isAtronach() const { return mAtronach; }
+
         osg::BoundingBox computeBoundingBox() const override;
 
         // Native renderers submit particle vertices without drawImplementation.
@@ -72,6 +81,8 @@ namespace NifOsg
     private:
         int mQuota;
         bool mWorldSpace = false;
+        bool mAllOverBody = false;
+        bool mAtronach = false;
         mutable std::atomic<bool> mFollowEmitter{ false };
         bool mHasEmitter = false;
         osg::Matrix mEmitterToPs;

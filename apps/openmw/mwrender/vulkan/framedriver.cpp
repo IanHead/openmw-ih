@@ -3392,7 +3392,7 @@ namespace MWRender
         };
 
         void particles(const osgParticle::ParticleSystem& source, const osgUtil::RenderLeaf& leaf, Render::Draw& draw,
-            EffectKind kind)
+            EffectKind kind, MagicForm form)
         {
             PrepareTimer timer{ mPrepare.mParticles };
             if (kind == EffectKind::FireAsh && Settings::shaders().mVulkanFlames)
@@ -3425,7 +3425,16 @@ namespace MWRender
                 nif->markRendered(mFrame.mFrameNumber);
             const bool smoke = kind == EffectKind::Smoke && Settings::shaders().mVulkanSmoke;
             const bool embers = kind == EffectKind::Spark && Settings::shaders().mVulkanFlames;
-            const bool plume = smoke || embers || (kind == EffectKind::Flame && Settings::shaders().mVulkanFlames);
+            using Body = RenderAssets::Plume::Body;
+            const auto* native = dynamic_cast<const NifOsg::ParticleSystem*>(&source);
+            const bool magic = Settings::shaders().mVulkanMagic && draw.mBlend == Render::BlendMode::Additive;
+            flow.mBody = !native || !native->isAtronach()                         ? Body::None
+                : kind == EffectKind::Flame && Settings::shaders().mVulkanFlames ? Body::Fire
+                : form == MagicForm::Vapour && magic                             ? Body::Frost
+                : form == MagicForm::Arc && magic                                ? Body::Storm
+                                                                                 : Body::None;
+            const bool plume = smoke || embers || flow.mBody != Body::None
+                || (kind == EffectKind::Flame && Settings::shaders().mVulkanFlames);
             flow.mGrow = smoke;
             // The way the grass bends (groundcoverDisplacement).
             flow.mWind = mFrameExterior
@@ -3805,7 +3814,8 @@ namespace MWRender
                 }
                 else if (particleSystem)
                     particles(*particleSystem, leaf, draw,
-                        mShadowCasting || sky ? EffectKind::Unknown : cached.mEffectKind);
+                        mShadowCasting || sky ? EffectKind::Unknown : cached.mEffectKind,
+                        mShadowCasting || sky ? MagicForm::Texture : cached.mMagicForm);
                 else if (const auto skinned = request.mRig
                         ? mSkinning->mesh(static_cast<const SceneUtil::RigGeometry::RenderGeometry&>(*geometry), uvUnit)
                         : Render::MeshHandle{})

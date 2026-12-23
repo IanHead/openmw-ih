@@ -487,7 +487,7 @@ Shaders Settings
 
    Vulkan renderer only. Light spilling over around what emits it: surfaces with a glow
    map, and particles whose texture's file name tells that they are fire, sparks,
-   lightning, a glow or a flare. Never the sky, water, smoke or lit surfaces. Not
+   lightning, a glow or a flare, spells and enchantments. Never the sky, water, smoke or lit surfaces. Not
    available with FSR upscaling.
 
 .. omw-setting::
@@ -514,9 +514,14 @@ Shaders Settings
    :range: true, false
    :default: true
 
-   Vulkan renderer only. Spell effects whose texture (``vfx_``) is one of flares, fire,
-   frost, vapour, lightning or energy are drawn as moving light by a shader, which takes
-   their colour from that texture.
+   Vulkan renderer only. The game's own spell effects are drawn anew by shaders, each in
+   the manner of its school. They light up what is around them, and up to two at once cast
+   shadows if point light shadows are on. Effects from mods keep their models, but
+   particles whose texture (``vfx_``) is one of flares, fire, frost, vapour, lightning or
+   energy are drawn as moving light in the colours of that texture.
+
+   Enchanted items show their first effect in their own surface, such as hot cracks for
+   fire or rime for frost. Without ``native pbr`` a faint pattern is laid over them instead.
 
 .. omw-setting::
    :title: vulkan light glow shadows

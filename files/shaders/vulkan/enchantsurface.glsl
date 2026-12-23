@@ -101,8 +101,10 @@ vec3 enchantSurface(vec3 p, vec2 st, inout WareyaSurface s, inout vec3 albedo, i
         main_ /= clamp(length(vec2(dFdx(main_), dFdy(main_))) / scale / 0.62, 0.06, 1.0);
         fine_ /= clamp(length(vec2(dFdx(fine_), dFdy(fine_))) / scale / 1.7, 0.1, 1.0);
         float wide = where * (0.35 + 1.1 * smoothstep(-0.25, 0.3, enchantNoise(p * 0.8 + 29.0)));
-        float crack = smoothstep(0.042 * wide + 0.003, 0.006 * wide, main_) * smoothstep(0.02, 0.2, wide);
-        crack = max(crack, 0.55 * smoothstep(0.03 * wide + 0.002, 0.0, fine_) * smoothstep(0.55, 0.1, main_) * smoothstep(0.1, 0.5, wide));
+        // Thinner than a pixel: as wide as one, and as much fainter.
+        float a = 0.042 * wide + 0.003, b = 0.03 * wide + 0.002, pixel = scale * 0.62, pixel2 = scale * 1.7;
+        float crack = smoothstep(max(a, pixel), 0.006 * wide, main_) * min(a / pixel, 1.0) * smoothstep(0.02, 0.2, wide);
+        crack = max(crack, 0.55 * smoothstep(max(b, pixel2), 0.0, fine_) * min(b / pixel2, 1.0) * smoothstep(0.55, 0.1, main_) * smoothstep(0.1, 0.5, wide));
         float char_ = max(exp(-main_ / (0.025 + 0.1 * wide)) * where, crack);
         float heat = smoothstep(-0.2, 0.28, enchantNoise(p * 0.55 - vec3(time * 0.12, time * 0.07, time * 0.3)) + 0.05 * sin(time * 2.7 + p.y * 2.0));
         heat = 0.12 + 0.88 * heat;

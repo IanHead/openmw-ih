@@ -113,6 +113,8 @@ namespace NifOsg
         : osgParticle::ParticleSystem(copy, copyop)
         , mQuota(copy.mQuota)
         , mWorldSpace(copy.mWorldSpace)
+        , mAllOverBody(copy.mAllOverBody)
+        , mAtronach(copy.mAtronach)
     {
         mNormalArray = new osg::Vec3Array(1);
         mNormalArray->setBinding(osg::Array::BIND_OVERALL);

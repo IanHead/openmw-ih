@@ -1513,6 +1513,9 @@ namespace NifOsg
             {
                 osg::ref_ptr<Emitter> emitter = handleParticleEmitter(partctrl);
                 emitter->setParticleSystem(partsys);
+                partsys->setAllOverBody(partctrl->mRecordType == Nif::RC_NiBSPArrayController
+                        && mFilename.value().starts_with("meshes/r/"),
+                    mFilename.value().find("atronach") != std::string_view::npos);
                 emitter->setReferenceFrame(osgParticle::ParticleProcessor::RELATIVE_RF);
 
                 // The emitter node may not actually be handled yet, so let's delay attaching the emitter to a later

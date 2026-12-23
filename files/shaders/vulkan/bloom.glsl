@@ -57,7 +57,7 @@ vec4 bloomSource()
         s.roughness = 1.0;
         vec3 albedo = vec3(0.0), film, normal = normalize(viewNormal);
         vec3 light = enchantSurface(enchantPlace(sunDiffuseColor, uv), uv, s, albedo, normal, film);
-        return vec4(min(light, vec3(1.5)) * visible * 0.9, 0.0);
+        return vec4(min(light * 2.2, vec3(2.0)) * visible, 0.0); // Thin lines: little of the image.
     }
     if (mapData.w == 12u)
         return vec4(enchantShimmer().rgb * visible * (skyMoon.w > 14.5 ? 0.0 : 0.5), 0.0);

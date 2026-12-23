@@ -41,9 +41,12 @@ namespace MWRender
     {
         mObjects.clear();
 
-        for (CellMap::iterator iter = mCellSceneNodes.begin(); iter != mCellSceneNodes.end(); ++iter)
-            iter->second->getParent(0)->removeChild(iter->second);
-        mCellSceneNodes.clear();
+        for (CellMap* cells : { &mCellSceneNodes, &mCellActorNodes })
+        {
+            for (auto& [cell, node] : *cells)
+                node->getParent(0)->removeChild(node);
+            cells->clear();
+        }
     }
 
     osg::ref_ptr<CellOcclusionCallback> Objects::makeCellOcclusionCallback() const
@@ -52,26 +55,27 @@ namespace MWRender
             mEnableStaticOccluders, mOcclusionStorage);
     }
 
-    void Objects::insertBegin(const MWWorld::Ptr& ptr)
+    osg::Group* Objects::cellRoot(const MWWorld::CellStore* cell, bool actor)
+    {
+        osg::ref_ptr<osg::Group>& node = (actor ? mCellActorNodes : mCellSceneNodes)[cell];
+        if (!node)
+        {
+            node = new osg::Group;
+            node->setName(sCellRootName);
+            if (mOcclusionCuller)
+                node->addCullCallback(makeCellOcclusionCallback());
+            else
+                node->addCullCallback(new SceneUtil::ShadowCasterCellCallback);
+            mRootNode->addChild(node);
+        }
+        return node;
+    }
+
+    void Objects::insertBegin(const MWWorld::Ptr& ptr, bool actor)
     {
         assert(mObjects.find(ptr.mRef) == mObjects.end());
 
-        osg::ref_ptr<osg::Group> cellnode;
-
-        CellMap::iterator found = mCellSceneNodes.find(ptr.getCell());
-        if (found == mCellSceneNodes.end())
-        {
-            cellnode = new osg::Group;
-            cellnode->setName(sCellRootName);
-            if (mOcclusionCuller)
-                cellnode->addCullCallback(makeCellOcclusionCallback());
-            else
-                cellnode->addCullCallback(new SceneUtil::ShadowCasterCellCallback);
-            mRootNode->addChild(cellnode);
-            mCellSceneNodes[ptr.getCell()] = cellnode;
-        }
-        else
-            cellnode = found->second;
+        osg::Group* cellnode = cellRoot(ptr.getCell(), actor);
 
         osg::ref_ptr<SceneUtil::PositionAttitudeTransform> insert(new SceneUtil::PositionAttitudeTransform);
         cellnode->addChild(insert);
@@ -158,7 +162,7 @@ namespace MWRender
 
     void Objects::insertCreature(const MWWorld::Ptr& ptr, const std::string& mesh, bool weaponsShields)
     {
-        insertBegin(ptr);
+        insertBegin(ptr, true);
         ptr.getRefData().getBaseNode()->setNodeMask(Mask_Actor);
 
         bool animated = true;
@@ -182,7 +186,7 @@ namespace MWRender
 
     void Objects::insertNPC(const MWWorld::Ptr& ptr)
     {
-        insertBegin(ptr);
+        insertBegin(ptr, true);
         ptr.getRefData().getBaseNode()->setNodeMask(Mask_Actor);
 
         if (ptr.getType() == ESM::REC_NPC_4)
@@ -255,12 +259,12 @@ namespace MWRender
                 ++iter;
         }
 
-        CellMap::iterator cell = mCellSceneNodes.find(store);
-        if (cell != mCellSceneNodes.end())
-        {
-            cell->second->getParent(0)->removeChild(cell->second);
-            mCellSceneNodes.erase(cell);
-        }
+        for (CellMap* cells : { &mCellSceneNodes, &mCellActorNodes })
+            if (const auto cell = cells->find(store); cell != cells->end())
+            {
+                cell->second->getParent(0)->removeChild(cell->second);
+                cells->erase(cell);
+            }
     }
 
     void Objects::updatePtr(const MWWorld::Ptr& old, const MWWorld::Ptr& cur)
@@ -269,23 +273,7 @@ namespace MWRender
         if (!objectNode)
             return;
 
-        MWWorld::CellStore* newCell = cur.getCell();
-
-        osg::Group* cellnode;
-        if (mCellSceneNodes.find(newCell) == mCellSceneNodes.end())
-        {
-            cellnode = new osg::Group;
-            if (mOcclusionCuller)
-                cellnode->addCullCallback(makeCellOcclusionCallback());
-            else
-                cellnode->addCullCallback(new SceneUtil::ShadowCasterCellCallback);
-            mRootNode->addChild(cellnode);
-            mCellSceneNodes[newCell] = cellnode;
-        }
-        else
-        {
-            cellnode = mCellSceneNodes[newCell];
-        }
+        osg::Group* cellnode = cellRoot(cur.getCell(), cur.getClass().isActor());
 
         if (MWWorld::Ptr* ptr = SceneUtil::findUserData<MWWorld::Ptr>(*objectNode))
             *ptr = cur;
@@ -336,9 +324,10 @@ namespace MWRender
         mOccluderMaxDistance = occluderMaxDistance;
         mEnableStaticOccluders = enableStaticOccluders;
         mOcclusionStorage = storage;
-        for (auto& [cell, node] : mCellSceneNodes)
-            if (auto* callback = dynamic_cast<CellOcclusionCallback*>(node->getCullCallback()))
-                callback->setStorage(storage);
+        for (const CellMap* cells : { &mCellSceneNodes, &mCellActorNodes })
+            for (const auto& [cell, node] : *cells)
+                if (auto* callback = dynamic_cast<CellOcclusionCallback*>(node->getCullCallback()))
+                    callback->setStorage(storage);
     }
 
 }

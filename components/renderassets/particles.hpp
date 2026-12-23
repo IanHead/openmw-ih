@@ -30,6 +30,16 @@ namespace RenderAssets
         osg::Vec3d mUp;
         // Embers: they dance on the hot air and cool as they rise.
         bool mEmbers = false;
+        // An atronach's: not clouds of glowing balls but small flames on its
+        // skin, cold breath that sinks, sparks that crawl over stone.
+        enum class Body
+        {
+            None,
+            Fire,
+            Frost,
+            Storm
+        };
+        Body mBody = Body::None;
         // Fires: the few flames of the game tell where one burns, how wide
         // and how high; one steady fire is drawn there. In model space.
         bool mFire = false;

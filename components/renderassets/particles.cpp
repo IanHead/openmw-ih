@@ -19,6 +19,10 @@ namespace RenderAssets
         std::uint32_t importFire(const osgParticle::ParticleSystem& source, const osg::Matrixd& viewFromModel,
             const std::vector<int>& order, double size, Plume& plume, double time, std::vector<Render::Vertex>& vertices)
         {
+            // An atronach burns from head to foot, however little of it at once.
+            const auto* nif = dynamic_cast<const NifOsg::ParticleSystem*>(&source);
+            if (nif && nif->isAllOverBody())
+                return 0;
             const double step = plume.mTime < 0 ? 0 : std::clamp(time - plume.mTime, 0.0, 0.1);
             osg::Vec3d base, way;
             double speed = 0;
@@ -79,7 +83,6 @@ namespace RenderAssets
                 drift = {};
             // The emitter tells where a carried one is: the particles only where
             // it has been.
-            const auto* nif = dynamic_cast<const NifOsg::ParticleSystem*>(&source);
             const osg::Matrix* emitter = nif ? nif->followEmitter() : nullptr;
             if (emitter)
             {
@@ -294,7 +297,7 @@ namespace RenderAssets
                 // into: there the cuts are seen edge on, as stripes.
                 const auto steep = [&](osg::Vec3d at) {
                     at.normalize();
-                    return std::clamp((std::abs(along * at) - 0.3) / 0.25, 0.0, 1.0);
+                    return std::clamp((std::abs(along * at) - 0.5) / 0.25, 0.0, 1.0);
                 };
                 // At each height as much of the ribbon as the cuts lack.
                 const auto cutAt = [&](double y) { return level * steep(center + along * (y * tall * scale)); };
@@ -502,10 +505,10 @@ namespace RenderAssets
                     osg::Vec3d flight = axis((here - place(blink)) / blink + velocity);
                     flight.z() = 0;
                     const double scale = axis(side).length();
-                    const double thick = std::min(0.55, 0.09 * size) * (0.45 + 0.9 * random(7) * random(7)) * scale;
+                    const double thick = std::min(1.1, 0.18 * size) * (0.45 + 0.9 * random(7) * random(7)) * scale;
                     // Never thinner than can be seen without flickering.
-                    const double wide = std::max(thick, -center.z() * 0.0007);
-                    const double trail = std::clamp(flight.length() * blink, wide * (0.6 + own), wide * 11);
+                    const double wide = std::max(thick, -center.z() * 0.0014);
+                    const double trail = std::clamp(2 * flight.length() * blink, wide * (0.6 + own), wide * 11);
                     if (!center.valid() || flight.normalize() <= 0)
                         continue;
                     const osg::Vec3d right = osg::Vec3d(flight.y(), -flight.x(), 0) * (1.6 * wide);
@@ -535,6 +538,127 @@ namespace RenderAssets
                     }
                     ++count;
                 }
+            }
+            return count * 6;
+        }
+
+        std::uint32_t importBody(const osgParticle::ParticleSystem& source, const osg::Matrixd& viewFromModel,
+            const std::vector<int>& order, const Plume& plume, double time, std::vector<Render::Vertex>& vertices)
+        {
+            using Body = Plume::Body;
+            const double scale = osg::Matrixd::transform3x3(osg::Vec3d(0, 0, 1), viewFromModel).length();
+            std::uint32_t count = 0;
+            for (int index : order)
+            {
+                const auto& particle = *source.getParticle(index);
+                const auto color = particle.getCurrentColor();
+                const double life = particle.getLifeTime(), age = particle.getAge();
+                if (life <= 0 || !color.valid())
+                    continue;
+                const auto random = [&](std::uint32_t salt) {
+                    std::uint32_t h = static_cast<std::uint32_t>(index) * 2654435761u + salt * 0x9e3779b1u;
+                    h = (h ^ (h >> 15)) * 0x85ebca6bu;
+                    h ^= h >> 13;
+                    return (h & 0xffff) / 65536.0;
+                };
+                const double own = random(1), pick = random(2);
+                // Those of the game leave the bones; these the skin.
+                osg::Vec3d out(random(3) - 0.5, random(4) - 0.5, random(5) - 0.5);
+                out.normalize();
+                osg::Vec3d center = osg::Vec3d(particle.getPosition()) * viewFromModel;
+                osg::Vec3d right, up;
+                double shown = 0, part = 0, risen = 0;
+                float code = 0, length = 1;
+                std::array<double, 3> tint{ color.r(), color.g(), color.b() };
+                if (plume.mBody == Body::Fire && pick < 0.1)
+                {
+                    // A few embers.
+                    part = age / life;
+                    const double sway = 9 * part * std::sin(4 * age + 40 * own);
+                    center += (plume.mUp * (34 * age * (0.6 + own)) + osg::Vec3d(sway, 0, 0) + out * 6) * scale;
+                    const double wide = std::max(0.42 * (0.6 + own) * scale, -center.z() * 0.001);
+                    right = osg::Vec3d(1.6 * wide, 0, 0);
+                    up = osg::Vec3d(0, 2.2 * wide, 0);
+                    shown = std::min(1.0, part * 10) * std::min(1.0, (1 - part) * 3);
+                    tint = { 1 - 0.6 * part, 0.55 - 0.4 * part, 0.14 * (1 - part) };
+                    code = 2;
+                    length = 4.4f;
+                    right.normalize();
+                    right *= 1.6 * wide;
+                }
+                else if (plume.mBody == Body::Fire)
+                {
+                    // Licks that are gone before the body has left them behind.
+                    const double lasts = 0.17 + 0.16 * random(6);
+                    if (age >= lasts)
+                        continue;
+                    part = age / lasts;
+                    const double swell = std::sin(osg::PI * std::pow(part, 0.6));
+                    const double half = (3.6 + 3.4 * random(7)) * (0.55 + 0.45 * swell);
+                    const double tall = half * (2.6 + 2.2 * random(8)) * (0.45 + 0.55 * swell);
+                    center += (out * 5 + plume.mUp * (6 * part)) * scale;
+                    osg::Vec3d toEye = -center;
+                    toEye.normalize();
+                    right = plume.mUp ^ toEye;
+                    // From above they are short, but still there.
+                    if (right.normalize() < 0.2)
+                        right = osg::Vec3d(1, 0, 0);
+                    up = toEye ^ right;
+                    up = up * 0.35 + plume.mUp * 0.65;
+                    center += up * (0.4 * tall * scale);
+                    right *= half * scale;
+                    up *= 0.5 * tall * scale;
+                    shown = 0.85 * swell;
+                    risen = 5.2 * time * (0.85 + 0.3 * own) + 50 * own;
+                    length = static_cast<float>(tall / half);
+                }
+                else if (plume.mBody == Body::Frost)
+                {
+                    if (pick > 0.38)
+                        continue;
+                    // Heavier than air: off the limbs and down.
+                    part = age / life;
+                    const double half = (5 + 5 * random(6)) * (0.6 + 1.1 * part);
+                    center += (out * (6 + 7 * part) - plume.mUp * (6 * part + 26 * part * part)) * scale;
+                    right = osg::Vec3d(1.35 * half * scale, 0, 0);
+                    up = osg::Vec3d(0, half * scale, 0);
+                    shown = 0.6 * std::min(1.0, part * 4) * (1 - part);
+                }
+                else
+                {
+                    // Each jumps once, for a moment.
+                    const double lasts = 0.1 + 0.13 * random(6), from = random(7) * std::max(0.0, life - lasts);
+                    if (age < from || age >= from + lasts)
+                        continue;
+                    part = (age - from) / lasts;
+                    const double turn = 2 * osg::PI * random(8), half = (7 + 9 * random(9)) * scale;
+                    center += out * (13 * scale);
+                    right = osg::Vec3d(std::cos(turn), std::sin(turn), 0) * half;
+                    up = osg::Vec3d(-std::sin(turn), std::cos(turn), 0) * (0.5 * half);
+                    shown = 1 - 0.6 * part;
+                }
+                if (!center.valid() || shown <= 0.01)
+                    continue;
+                const std::array corners{ center - right - up, center + right - up, center + right + up,
+                    center - right + up };
+                constexpr std::array<std::array<float, 2>, 4> uv{ { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } } };
+                std::array<std::uint8_t, 4> packed{ 0, 0, 0, 255 };
+                for (unsigned channel = 0; channel < 3; ++channel)
+                    packed[channel] = static_cast<std::uint8_t>(std::clamp(tint[channel], 0.0, 1.0) * 255 + .5);
+                for (unsigned j = 0; j < 4; ++j)
+                {
+                    auto& vertex = vertices[count * 4 + j];
+                    vertex.mPosition = { static_cast<float>(corners[j].x()), static_cast<float>(corners[j].y()),
+                        static_cast<float>(corners[j].z()) };
+                    vertex.mUV = uv[j];
+                    vertex.mColor = packed;
+                    vertex.mAlpha = static_cast<float>(shown);
+                    vertex.mMaskUV = { static_cast<float>(own), static_cast<float>(part) };
+                    // Negative: the shader's sign for these.
+                    vertex.mUV2 = { static_cast<float>(right.length()), -length };
+                    vertex.mNormal = { static_cast<float>(std::fmod(risen, 4096.0)), static_cast<float>(own * 37), code };
+                }
+                ++count;
             }
             return count * 6;
         }
@@ -594,6 +718,8 @@ namespace RenderAssets
                 for (unsigned j = 0; j < triangle.size(); ++j)
                     indices[i * 6 + j] = static_cast<std::uint32_t>(i * 4 + triangle[j]);
         }
+        if (plume && plume->mBody != Plume::Body::None)
+            return importBody(source, viewFromModel, order, *plume, time, vertices);
         if (plume && plume->mEmbers)
             return importEmbers(source, viewFromModel, order, time, vertices);
         if (plume && (plume->mFire || (plume->mGrow && freshSize > 6)))

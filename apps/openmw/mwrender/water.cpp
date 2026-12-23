@@ -376,6 +376,9 @@ namespace MWRender
                 extraMask |= Mask_Static;
             if (reflectionDetail >= 3)
                 extraMask |= Mask_Effect | Mask_ParticleSystem | Mask_Object;
+            // Spells light up the water they burst over. They are few and brief.
+            if (mReduced)
+                extraMask |= Mask_Effect;
             if (reflectionDetail >= 4)
                 extraMask |= Mask_Player | Mask_Actor;
             if (reflectionDetail >= 5)
