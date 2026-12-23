@@ -62,7 +62,7 @@ namespace MWRender
         if (found == mCellSceneNodes.end())
         {
             cellnode = new osg::Group;
-            cellnode->setName("Cell Root");
+            cellnode->setName(sCellRootName);
             if (mOcclusionCuller)
                 cellnode->addCullCallback(makeCellOcclusionCallback());
             else

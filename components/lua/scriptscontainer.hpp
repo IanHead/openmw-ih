@@ -130,6 +130,15 @@ namespace LuaUtil
         // Handlers are called in the same order as scripts were added.
         void update(float dt) { callEngineHandlers(mUpdateHandlers, dt); }
 
+        // Whether `update` has anything to call. A container that is not loaded yet may have.
+        bool hasUpdateHandlers() const
+        {
+            return !mUpdateHandlers.mList.empty() || std::holds_alternative<UnloadedData>(mData);
+        }
+
+        // Whether `update` or `processTimers` may have anything to do, now or later.
+        bool hasFrameWork() const;
+
         // Calls event handlers `eventName` (if present) for every script.
         // If several scripts register handlers for `eventName`, they are called in reverse order.
         // If some handler returns `false`, all remaining handlers are ignored. Any other return value

@@ -60,6 +60,7 @@
 #include "../mwmechanics/weapontype.hpp"
 
 #include "actorutil.hpp"
+#include "parallelskeletons.hpp"
 #include "rotatecontroller.hpp"
 #include "util.hpp"
 #include "vismask.hpp"
@@ -502,32 +503,6 @@ namespace MWRender
         }
     }
 
-    class ResetAccumRootCallback : public SceneUtil::NodeCallback<ResetAccumRootCallback, osg::MatrixTransform*>
-    {
-    public:
-        void operator()(osg::MatrixTransform* transform, osg::NodeVisitor* nv)
-        {
-            osg::Matrix mat = transform->getMatrix();
-            osg::Vec3f position = mat.getTrans();
-            position = osg::componentMultiply(mResetAxes, position);
-            mat.setTrans(position);
-            transform->setMatrix(mat);
-
-            traverse(transform, nv);
-        }
-
-        void setAccumulate(const osg::Vec3f& accumulate)
-        {
-            // anything that accumulates (1.f) should be reset in the callback to (0.f)
-            mResetAxes.x() = accumulate.x() != 0.f ? 0.f : 1.f;
-            mResetAxes.y() = accumulate.y() != 0.f ? 0.f : 1.f;
-            mResetAxes.z() = accumulate.z() != 0.f ? 0.f : 1.f;
-        }
-
-    private:
-        osg::Vec3f mResetAxes;
-    };
-
     Animation::Animation(
         const MWWorld::Ptr& ptr, osg::ref_ptr<osg::Group> parentNode, Resource::ResourceSystem* resourceSystem)
         : mInsert(std::move(parentNode))
@@ -557,6 +532,12 @@ namespace MWRender
     Animation::~Animation()
     {
         removeFromSceneImpl();
+    }
+
+    void Animation::setUpdateInterval(float seconds)
+    {
+        if (mSkeleton)
+            mSkeleton->setUpdateInterval(seconds);
     }
 
     void Animation::setActive(int active)

@@ -1559,6 +1559,10 @@ namespace NifOsg
             {
                 osg::MatrixTransform* trans = new osg::MatrixTransform;
                 trans->setUpdateCallback(new InverseWorldMatrix);
+                // This bound belongs to the object, not to the place in the world where it first was.
+                partsys->setWorldSpace(true);
+                trans->setInitialBound(osg::BoundingSphere(partsys->getInitialBound()));
+                partsys->setInitialBound(osg::BoundingBox());
                 trans->addChild(toAttach);
                 parentNode->addChild(trans);
             }

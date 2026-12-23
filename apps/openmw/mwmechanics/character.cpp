@@ -3054,6 +3054,12 @@ namespace MWMechanics
         return mPtr.getClass().getCreatureStats(mPtr).getAttackType();
     }
 
+    void CharacterController::setAnimationInterval(float seconds) const
+    {
+        if (mAnimation)
+            mAnimation->setUpdateInterval(seconds);
+    }
+
     void CharacterController::setActive(int active) const
     {
         if (mAnimation)

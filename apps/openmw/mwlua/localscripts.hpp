@@ -112,6 +112,15 @@ namespace MWLua
 
         void applyStatsCache();
 
+        // Decides whether this frame is one of those in which `onUpdate` runs. Distant actors take turns and
+        // get the time since their last one. Called once per frame before `updateInTurn`.
+        void takeTurn(float dt, float realDt, float interval);
+        void updateInTurn()
+        {
+            if (mTurn)
+                update(std::exchange(mPendingTime, 0.f));
+        }
+
         // Calls a lua interface on the player's scripts. This call is only meant for use in updating UI elements.
         template <typename T, typename... Args>
         static std::optional<T> callPlayerInterface(
@@ -129,6 +138,10 @@ namespace MWLua
         SelfObject mData;
 
     private:
+        bool mTurn = true;
+        float mPendingTime = 0; // simulation time since the last onUpdate
+        float mUntilTurn = -1; // real time until the next, below 0 before the first
+
         EngineHandlerList mOnActiveHandlers{ "onActive" };
         EngineHandlerList mOnInactiveHandlers{ "onInactive" };
         EngineHandlerList mOnConsumeHandlers{ "onConsume" };

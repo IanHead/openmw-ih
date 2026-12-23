@@ -112,6 +112,7 @@ namespace NifOsg
     ParticleSystem::ParticleSystem(const ParticleSystem& copy, const osg::CopyOp& copyop)
         : osgParticle::ParticleSystem(copy, copyop)
         , mQuota(copy.mQuota)
+        , mWorldSpace(copy.mWorldSpace)
     {
         mNormalArray = new osg::Vec3Array(1);
         mNormalArray->setBinding(osg::Array::BIND_OVERALL);
@@ -125,6 +126,15 @@ namespace NifOsg
     void ParticleSystem::setQuota(int quota)
     {
         mQuota = quota;
+    }
+
+    osg::BoundingBox ParticleSystem::computeBoundingBox() const
+    {
+        // Without particles this is a box around the origin, which in world space may be far from the object. All
+        // it is attached to would grow to include it, up to the cell.
+        if (mWorldSpace && numParticles() == numDeadParticles())
+            return osg::BoundingBox();
+        return osgParticle::ParticleSystem::computeBoundingBox();
     }
 
     osgParticle::Particle* ParticleSystem::createParticle(const osgParticle::Particle* ptemplate)

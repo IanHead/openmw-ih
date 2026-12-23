@@ -51,6 +51,8 @@ namespace MWRender
         void insertBegin(const MWWorld::Ptr& ptr);
 
     public:
+        static constexpr const char* sCellRootName = "Cell Root";
+
         Objects(Resource::ResourceSystem* resourceSystem, const osg::ref_ptr<osg::Group>& rootNode,
             SceneUtil::UnrefQueue& unrefQueue);
         ~Objects();

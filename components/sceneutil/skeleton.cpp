@@ -1,5 +1,8 @@
 #include "skeleton.hpp"
 
+#include <algorithm>
+#include <cstdint>
+
 #include <osg/MatrixTransform>
 
 #include <components/debug/debuglog.hpp>
@@ -94,8 +97,11 @@ namespace SceneUtil
 
     void Skeleton::updateBoneMatrices(unsigned int traversalNumber)
     {
-        if (traversalNumber != mLastFrameNumber)
+        if (traversalNumber != mLastFrameNumber && (mPoseChanged || !mPoseHeld))
+        {
             mNeedToUpdateBoneMatrices = true;
+            mPoseChanged = false;
+        }
 
         mLastFrameNumber = traversalNumber;
 
@@ -136,6 +142,19 @@ namespace SceneUtil
                 return;
             if (mActive == SemiActive && mLastFrameNumber != 0 && mLastCullFrameNumber + 3 <= nv.getTraversalNumber())
                 return;
+            const double now = nv.getFrameStamp() ? nv.getFrameStamp()->getSimulationTime() : 0;
+            // (Time runs backwards when another game is loaded.)
+            mPoseHeld = mUpdateInterval > 0 && mLastFrameNumber != 0 && now < mNextUpdate
+                && mNextUpdate - now <= mUpdateInterval;
+            if (mPoseHeld)
+                return;
+            if (mUpdateInterval > 0)
+            {
+                // Out of step with each other, or all would move in the same frame.
+                const double phase = mNextUpdate < 0 ? (reinterpret_cast<std::uintptr_t>(this) >> 6) % 16 / 16.0 : 1.0;
+                mNextUpdate = std::max((mNextUpdate < 0 ? now : mNextUpdate) + mUpdateInterval * phase, now);
+            }
+            mPoseChanged = true;
         }
         else if (nv.getVisitorType() == osg::NodeVisitor::CULL_VISITOR)
             mLastCullFrameNumber = nv.getTraversalNumber();

@@ -2,10 +2,13 @@
 
 #include <osg/PositionAttitudeTransform>
 
+#include <osgUtil/CullVisitor>
+
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
 
 #include <components/sceneutil/controller.hpp>
+#include <components/sceneutil/nodecallback.hpp>
 
 #include "animation.hpp"
 #include "util.hpp"
@@ -15,6 +18,35 @@
 
 namespace MWRender
 {
+    namespace
+    {
+        /// Updates an effect only while it is in some camera's view. Mods place hundreds around the player. Their
+        /// time runs in EffectManager and their particles stand still out of view anyway.
+        class VisibleEffectCallback : public SceneUtil::NodeCallback<VisibleEffectCallback>
+        {
+        public:
+            void operator()(osg::Node* node, osg::NodeVisitor* nv)
+            {
+                const unsigned frame = nv->getTraversalNumber();
+                if (nv->getVisitorType() == osg::NodeVisitor::CULL_VISITOR)
+                {
+                    // Emitters switch off the culling of all they are attached to, so test it here.
+                    osgUtil::CullVisitor* cv = static_cast<osgUtil::CullVisitor*>(nv);
+                    if (!cv->getCurrentCullingSet().isCulled(node->getBound()))
+                        mLastVisible = frame;
+                }
+                else if (!mFirst && mLastVisible + 3 <= frame)
+                    return;
+                else
+                    mFirst = false;
+                traverse(node, nv);
+            }
+
+        private:
+            unsigned mLastVisible = 0;
+            bool mFirst = true;
+        };
+    }
 
     EffectManager::EffectManager(osg::ref_ptr<osg::Group> parent, Resource::ResourceSystem* resourceSystem)
         : mParentNode(std::move(parent))
@@ -50,6 +82,10 @@ namespace MWRender
         trans->addChild(node);
 
         effect.mTransform = trans;
+
+        osg::ref_ptr<VisibleEffectCallback> visibleCallback = new VisibleEffectCallback;
+        trans->setUpdateCallback(visibleCallback);
+        trans->setCullCallback(visibleCallback);
 
         SceneUtil::AssignControllerSourcesVisitor assignVisitor(effect.mAnimTime);
         node->accept(assignVisitor);

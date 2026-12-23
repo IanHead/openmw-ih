@@ -229,6 +229,7 @@ namespace MWLua
         // Walked four times a frame, inserted into rarely, so a sorted vector beats a set here.
         // Sorted by container address; a duplicate would dispatch its handlers twice.
         std::vector<LuaUtil::ScriptsContainerWeakPtr> mActiveLocalScripts;
+        unsigned mActiveScriptsSweep = 0;
         std::vector<LuaUtil::ScriptsContainerWeakPtr> mQueuedAutoStartedScripts;
         ObjectLists mObjectLists;
 

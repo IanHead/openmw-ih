@@ -1,5 +1,8 @@
 #include "localscripts.hpp"
 
+#include <algorithm>
+#include <cstdint>
+
 #include "../mwbase/environment.hpp"
 #include "../mwbase/mechanicsmanager.hpp"
 #include "../mwmechanics/aicombat.hpp"
@@ -257,6 +260,28 @@ namespace MWLua
             else
                 callEngineHandlers(mOnInactiveHandlers);
         }
+    }
+
+    void LocalScripts::takeTurn(float dt, float realDt, float interval)
+    {
+        // A container with timers only never spends the time.
+        mPendingTime = hasUpdateHandlers() ? mPendingTime + dt : 0;
+        if (interval <= realDt)
+        {
+            mTurn = true;
+            mUntilTurn = -1;
+            return;
+        }
+        if (mUntilTurn < 0)
+        {
+            // Spread the actors over the interval, or they would all run in the same frame.
+            const std::uint32_t mixed = (mData.id().mIndex * 2654435761u) >> 16;
+            mUntilTurn = interval * static_cast<float>(mixed) / 65536.f;
+        }
+        mUntilTurn = std::min(mUntilTurn, interval) - realDt;
+        mTurn = mUntilTurn <= 0;
+        if (mTurn)
+            mUntilTurn = std::max(mUntilTurn + interval, 0.f);
     }
 
     void LocalScripts::applyStatsCache()

@@ -26,6 +26,10 @@ namespace Settings
         SettingValue<bool> mLogMemoryUsage{ mIndex, "Lua", "log memory usage" };
         SettingValue<std::uint64_t> mInstructionLimitPerCall{ mIndex, "Lua", "instruction limit per call",
             makeMaxSanitizerUInt64(1001) };
+        SettingValue<float> mActorFullUpdateDistance{ mIndex, "Lua", "actor full update distance",
+            makeMaxSanitizerFloat(0) };
+        SettingValue<float> mDistantActorUpdateInterval{ mIndex, "Lua", "distant actor update interval",
+            makeClampSanitizerFloat(0, 1) };
         SettingValue<int> mGcStepsPerFrame{ mIndex, "Lua", "gc steps per frame", makeMaxSanitizerInt(0) };
     };
 }

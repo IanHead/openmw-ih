@@ -778,8 +778,28 @@ namespace LuaUtil
         }
     }
 
+    bool ScriptsContainer::hasFrameWork() const
+    {
+        if (hasUpdateHandlers())
+            return true;
+        const LoadedData& data = std::get<LoadedData>(mData);
+        return !data.mSimulationTimersQueue.empty() || !data.mGameTimersQueue.empty()
+            || !data.mRealTimeTimersQueue.empty();
+    }
+
     void ScriptsContainer::processTimers(double simulationTime, double gameTime, double realTime, bool isPaused)
     {
+        // Entering Lua costs more than most frames' timers: only when one is due.
+        if (const LoadedData* data = std::get_if<LoadedData>(&mData))
+        {
+            const auto due = [](const std::vector<Timer>& queue, double time) {
+                return !queue.empty() && queue.front().mTime <= time;
+            };
+            if (!due(data->mRealTimeTimersQueue, realTime)
+                && (isPaused
+                    || (!due(data->mSimulationTimersQueue, simulationTime) && !due(data->mGameTimersQueue, gameTime))))
+                return;
+        }
         mLua.protectedCall([&](LuaView& view) {
             LoadedData& data = ensureLoaded();
             if (!isPaused)

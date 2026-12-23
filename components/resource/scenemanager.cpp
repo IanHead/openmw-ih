@@ -94,12 +94,10 @@ namespace
                 partsys->getParticle(i)->transformPositionVelocity(worldMat);
             }
 
-            // transform initial bounds to worldspace
-            osg::BoundingSphere sphere(partsys->getInitialBound());
-            SceneUtil::transformBoundingSphere(worldMat, sphere);
-            osg::BoundingBox box;
-            box.expandBy(sphere);
-            partsys->setInitialBound(box);
+            // The bounds are still those of the local positions.
+            osg::NodeVisitor nv;
+            partsys->update(0.0, nv);
+            partsys->dirtyBound();
         }
     };
 

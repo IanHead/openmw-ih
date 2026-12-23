@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <sstream>
+#include <thread>
 
 #include <osg/ClipControl>
 #include <osg/ComputeBoundsVisitor>
@@ -88,6 +89,7 @@
 #include "npcanimation.hpp"
 #include "objectpaging.hpp"
 #include "occlusionculling.hpp"
+#include "parallelskeletons.hpp"
 #include "pathgrid.hpp"
 #include "postprocessor.hpp"
 #include "recastmesh.hpp"
@@ -319,6 +321,12 @@ namespace MWRender
         mPathgrid = std::make_unique<Pathgrid>(mRootNode);
 
         mObjects = std::make_unique<Objects>(mResourceSystem, sceneContentRoot, unrefQueue);
+        if (Settings::game().mParallelActorAnimation)
+        {
+            const std::size_t workers = SceneUtil::ParallelWork::workersFor(std::thread::hardware_concurrency());
+            if (workers > 0)
+                sceneContentRoot->addUpdateCallback(new ParallelSkeletonsCallback(workers));
+        }
 
         if (Settings::video().mRenderer.get() != "vulkan" && getenv("OPENMW_DONT_PRECOMPILE") == nullptr)
         {
@@ -1139,10 +1147,36 @@ namespace MWRender
         void apply(osg::Transform& transform) override
         {
             if (skipTransform(transform))
-            {
                 return;
-            }
+            if (dynamic_cast<const SceneUtil::PositionAttitudeTransform*>(&transform) != nullptr
+                && missesObject(transform))
+                return;
             osgUtil::IntersectionVisitor::apply(transform);
+        }
+
+        void apply(osg::Group& group) override
+        {
+            if (group.getName() == Objects::sCellRootName && missesObject(group))
+                return;
+            osgUtil::IntersectionVisitor::apply(group);
+        }
+
+        // A flame or a skinned mesh makes OSG skip the bounds test of everything it is attached to, and the ray
+        // would search every actor and lit lamp around.
+        bool missesObject(const osg::Node& node) const
+        {
+            if (node.isCullingActive())
+                return false;
+            const auto* line = dynamic_cast<const osgUtil::LineSegmentIntersector*>(_intersectorStack.back().get());
+            const osg::BoundingSphere& bound = node.getBound();
+            if (!line || !bound.valid())
+                return false;
+            const osg::Vec3d start = line->getStart();
+            const osg::Vec3d along = line->getEnd() - start;
+            const osg::Vec3d centre(bound.center());
+            const double length2 = along.length2();
+            const double at = length2 > 0 ? std::clamp((centre - start) * along / length2, 0.0, 1.0) : 0.0;
+            return (start + along * at - centre).length2() > double(bound.radius()) * bound.radius();
         }
 
         void setIgnoreList(std::span<const MWWorld::Ptr> ignoreList) { mIgnoreList = ignoreList; }

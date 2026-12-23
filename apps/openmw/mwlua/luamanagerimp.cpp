@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <optional>
 
 #include <MyGUI_InputManager.h>
 
@@ -13,6 +14,7 @@
 #include <sol/types.hpp>
 
 #include <components/debug/debuglog.hpp>
+#include <components/debug/frametrace.hpp>
 
 #include <components/esm/luascripts.hpp>
 #include <components/esm3/effectlist.hpp>
@@ -31,9 +33,13 @@
 #include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
 
+#include "../mwmechanics/aisequence.hpp"
+#include "../mwmechanics/creaturestats.hpp"
+
 #include "../mwrender/bonegroup.hpp"
 #include "../mwrender/postprocessor.hpp"
 
+#include "../mwworld/class.hpp"
 #include "../mwworld/datetimemanager.hpp"
 #include "../mwworld/esmstore.hpp"
 #include "../mwworld/player.hpp"
@@ -268,17 +274,45 @@ namespace MWLua
         }
         mQueuedAutoStartedScripts.clear();
 
-        std::erase_if(mActiveLocalScripts, [](const LuaUtil::ScriptsContainerWeakPtr& ptr) {
-            LocalScripts* l = asLocal(ptr);
-            return l == nullptr || l->getPtrOrEmpty().isEmpty() || l->getPtrOrEmpty().mRef->isDeleted();
-        });
+        MWWorld::DateTimeManager& timeManager = *MWBase::Environment::get().getWorld()->getTimeManager();
+        {
+            Debug::Trace::Scope trace("Lua: active scripts");
+            const float realDt = MWBase::Environment::get().getFrameDuration();
+            const float dt = timeManager.isPaused() ? 0 : realDt;
+            const osg::Vec3f playerPos = mPlayer.getRefData().getPosition().asVec3();
+            const float nearDistance = Settings::lua().mActorFullUpdateDistance;
+            const float longestInterval = Settings::lua().mDistantActorUpdateInterval;
+            // Most of the objects around have scripts that wait for an event and nothing to run in a frame.
+            // Look at a share of them per frame for those whose object is gone.
+            constexpr unsigned sweepFrames = 32;
+            unsigned index = ++mActiveScriptsSweep;
+            std::erase_if(mActiveLocalScripts, [&](const LuaUtil::ScriptsContainerWeakPtr& ptr) {
+                if (*ptr != nullptr && !(*ptr)->hasFrameWork() && ++index % sweepFrames != 0)
+                    return false;
+                LocalScripts* l = asLocal(ptr);
+                if (l == nullptr || l->getPtrOrEmpty().isEmpty() || l->getPtrOrEmpty().mRef->isDeleted())
+                    return true;
+                float interval = 0;
+                const MWWorld::Ptr& object = l->getPtrOrEmpty();
+                if (longestInterval > 0 && object != mPlayer && object.getClass().isActor())
+                {
+                    const float distance = (object.getRefData().getPosition().asVec3() - playerPos).length();
+                    // Fighters, and actors a script steers, need every frame.
+                    if (distance > nearDistance && !l->getActorControls()->mDisableAI
+                        && !object.getClass().getCreatureStats(object).getAiSequence().isInCombat())
+                        interval = longestInterval * std::min(distance / std::max(nearDistance, 1.f) - 1, 1.f);
+                }
+                l->takeTurn(dt, realDt, interval);
+                return false;
+            });
+        }
 
         mGlobalScripts.statsNextFrame();
-        forEachActive(mActiveLocalScripts, [](LocalScripts* scripts) { scripts->statsNextFrame(); });
+        if (LuaUtil::LuaState::isProfilerEnabled())
+            forEachActive(mActiveLocalScripts, [](LocalScripts* scripts) { scripts->statsNextFrame(); });
 
         mLuaEvents.finalizeEventBatch();
 
-        MWWorld::DateTimeManager& timeManager = *MWBase::Environment::get().getWorld()->getTimeManager();
         const double realTime = LuaUtil::getRealTime();
 
         const bool timersPaused = timeManager.isPaused();
@@ -287,15 +321,18 @@ namespace MWLua
 
         // Always process real-time timers (runs even when paused), but only process game/simulation timers when not
         // paused
+        std::optional<Debug::Trace::Scope> trace(std::in_place, "Lua: timers");
         mMenuScripts.processTimers(simulationTime, gameTime, realTime, timersPaused);
         mGlobalScripts.processTimers(simulationTime, gameTime, realTime, timersPaused);
         forEachActive(mActiveLocalScripts,
             [&](LocalScripts* scripts) { scripts->processTimers(simulationTime, gameTime, realTime, timersPaused); });
 
         // Run event handlers for events that were sent before `finalizeEventBatch`.
+        trace.emplace("Lua: events");
         mLuaEvents.callEventHandlers();
 
         mLua.protectedCall([&](LuaUtil::LuaView& lua) {
+            trace.emplace("Lua: callbacks and engine events");
             // Run queued callbacks
             for (CallbackWithData& c : mQueuedCallbacks)
                 c.mCallback.tryCall(c.mArg);
@@ -306,8 +343,12 @@ namespace MWLua
             bool isPaused = timeManager.isPaused();
 
             float frameDuration = MWBase::Environment::get().getFrameDuration();
-            forEachActive(
-                mActiveLocalScripts, [&](LocalScripts* scripts) { scripts->update(isPaused ? 0 : frameDuration); });
+            trace.emplace("Lua: local onUpdate");
+            forEachActive(mActiveLocalScripts, [&](LocalScripts* scripts) {
+                if (scripts->hasUpdateHandlers())
+                    scripts->updateInTurn();
+            });
+            trace.emplace("Lua: global onUpdate");
             mGlobalScripts.update(isPaused ? 0 : frameDuration);
 
             mScriptTracker.unloadInactiveScripts(lua);
@@ -397,6 +438,7 @@ namespace MWLua
             float frameDuration = MWBase::Environment::get().getWorld()->getTimeManager()->isPaused()
                 ? 0.f
                 : MWBase::Environment::get().getFrameDuration();
+            Debug::Trace::Scope trace("Lua sync: onFrame");
             mInputActions.update(frameDuration);
             mMenuScripts.onFrame(frameDuration);
             if (playerScripts)
@@ -410,7 +452,10 @@ namespace MWLua
             windowManager->printToConsole(msg, "#" + color.toHex());
         mInGameConsoleMessages.clear();
 
-        applyDelayedActions();
+        {
+            Debug::Trace::Scope trace("Lua sync: delayed actions");
+            applyDelayedActions();
+        }
 
         if (mReloadAllScriptsRequested)
         {

@@ -7,6 +7,7 @@
 #include <components/esm3/esmwriter.hpp>
 
 #include <components/debug/debuglog.hpp>
+#include <components/debug/frametrace.hpp>
 #include <components/misc/mathutil.hpp>
 #include <components/misc/resourcehelpers.hpp>
 #include <components/misc/rng.hpp>
@@ -1561,6 +1562,7 @@ namespace MWMechanics
             }
             const int actorsProcessingRange = Settings::game().mActorsProcessingRange;
 
+            std::optional<Debug::Trace::Scope> trace(std::in_place, "Actors: AI and effects");
             // AI and magic effects update
             for (Actor& actor : mActors)
             {
@@ -1674,6 +1676,7 @@ namespace MWMechanics
                 }
             }
 
+            trace.emplace("Actors: avoid collisions");
             if (Settings::game().mNPCsAvoidCollisions)
                 predictAndAvoidCollisions(duration);
 
@@ -1682,8 +1685,11 @@ namespace MWMechanics
             mTimerUpdateHello += duration;
             mTimerDisposeSummonsCorpses += duration;
 
+            trace.emplace("Actors: animation and movement");
             // Animation/movement update
             CharacterController* playerCharacter = nullptr;
+            const float animationDistance = Settings::game().mActorFullAnimationDistance;
+            const float animationInterval = Settings::game().mDistantActorAnimationInterval;
             for (Actor& actor : mActors)
             {
                 if (actor.isInvalid())
@@ -1705,6 +1711,8 @@ namespace MWMechanics
 
                 CharacterController& ctrl = actor.getCharacterController();
                 ctrl.setActive(active);
+                ctrl.setAnimationInterval(
+                    isPlayer ? 0.f : animationInterval * std::clamp(dist / std::max(animationDistance, 1.f) - 1, 0.f, 1.f));
 
                 if (!inRange)
                 {
@@ -1742,6 +1750,7 @@ namespace MWMechanics
                 updateVisibility(actor.getPtr(), ctrl);
             }
 
+            trace.emplace("Actors: player and rest");
             if (playerCharacter)
             {
                 MWBase::Environment::get().getWorld()->applyDeferredPreviewRotationToPlayer(duration);

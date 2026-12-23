@@ -354,6 +354,9 @@ namespace MWRender
         /// 0 = Inactive, 1 = Active in place, 2 = Active
         void setActive(int active);
 
+        /// @see SceneUtil::Skeleton::setUpdateInterval
+        void setUpdateInterval(float seconds);
+
         osg::Group* getOrCreateObjectRoot();
 
         osg::Group* getObjectRoot();

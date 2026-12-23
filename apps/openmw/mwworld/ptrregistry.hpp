@@ -39,7 +39,12 @@ namespace MWWorld
 
         void insert(const Ptr& ptr)
         {
-            mIndex[ptr.getCellRef().getOrAssignRefNum(mLastGenerated)] = ptr;
+            Ptr& entry = mIndex[ptr.getCellRef().getOrAssignRefNum(mLastGenerated)];
+            // Scripts and AI register what they look at over and over, and each revision makes every script object
+            // look itself up again.
+            if (entry.mRef == ptr.mRef && entry.mCell == ptr.mCell && entry.mContainerStore == ptr.mContainerStore)
+                return;
+            entry = ptr;
             ++mRevision;
         }
 

@@ -56,6 +56,9 @@ namespace SceneUtil
 
         bool getActive() const;
 
+        /// The shortest time (seconds) between two poses. Distant actors hold each for longer than a frame.
+        void setUpdateInterval(float seconds) { mUpdateInterval = seconds; }
+
         void traverse(osg::NodeVisitor& nv) override;
 
         void markDirty();
@@ -75,6 +78,11 @@ namespace SceneUtil
         bool mNeedToUpdateBoneMatrices;
 
         ActiveType mActive;
+
+        float mUpdateInterval = 0;
+        double mNextUpdate = -1;
+        bool mPoseHeld = false;
+        bool mPoseChanged = true;
 
         unsigned int mLastFrameNumber;
         unsigned int mLastCullFrameNumber;

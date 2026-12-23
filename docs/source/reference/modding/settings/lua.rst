@@ -65,6 +65,26 @@ Lua Settings
    Functions exceeding this limit will be terminated.
 
 .. omw-setting::
+   :title: actor full update distance
+   :type: float32
+   :range: ≥ 0
+   :default: 2048
+
+   Scripts on actors further from the player than this (in game units) get
+   ``onUpdate`` less often than every frame, with the time since their last one.
+   Actors in combat, and those whose AI a script has disabled, always get it
+   every frame. Timers and events are not delayed.
+
+.. omw-setting::
+   :title: distant actor update interval
+   :type: float32
+   :range: 0 to 1
+   :default: 0.1
+
+   The longest time in seconds between two such updates, reached at twice the
+   distance above. 0 gives every actor ``onUpdate`` every frame.
+
+.. omw-setting::
    :title: gc steps per frame
    :type: int
    :range: ≥ 0

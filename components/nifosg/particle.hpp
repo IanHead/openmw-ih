@@ -37,6 +37,11 @@ namespace NifOsg
 
         void setQuota(int quota);
 
+        // The particles' positions are in world space, see InverseWorldMatrix.
+        void setWorldSpace(bool worldSpace) { mWorldSpace = worldSpace; }
+
+        osg::BoundingBox computeBoundingBox() const override;
+
         // Native renderers submit particle vertices without drawImplementation.
         // Preserve the existing updater's freeze-when-culled bookkeeping.
         void markRendered(unsigned frame) const
@@ -49,6 +54,7 @@ namespace NifOsg
 
     private:
         int mQuota;
+        bool mWorldSpace = false;
         osg::ref_ptr<osg::Vec3Array> mNormalArray;
     };
 

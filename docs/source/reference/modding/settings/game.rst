@@ -93,6 +93,34 @@ Game Settings
    and values above 500 will result in the player inflicting no damage.
 
 .. omw-setting::
+   :title: actor full animation distance
+   :type: float32
+   :range: ≥ 0
+   :default: 2048
+
+   Actors further from the player than this (in game units) move their skeletons
+   less often than every frame. Their movement through the world stays smooth.
+
+.. omw-setting::
+   :title: distant actor animation interval
+   :type: float32
+   :range: 0 to 1
+   :default: 0.05
+
+   The longest time in seconds such an actor holds a pose, reached at twice the
+   distance above. 0 moves every visible actor every frame.
+
+.. omw-setting::
+   :title: parallel actor animation
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Move the skeletons of actors on several processor cores at once. Without a
+   core to spare the main one does all the work, as with this off. Changing it
+   needs a restart.
+
+.. omw-setting::
    :title: actors processing range
    :type: int
    :range: 3584 to 7168
