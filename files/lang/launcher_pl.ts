@@ -482,7 +482,7 @@ do domyślnych czcionek Morrowind. Zaznacz to pole, jeśli nadal wolisz oryginal
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>Applies the next time you launch the game. Vulkan currently uses a basic material pipeline.</source>
+        <source>Applies the next time you launch the game.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

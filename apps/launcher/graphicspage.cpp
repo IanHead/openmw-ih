@@ -47,7 +47,7 @@ Launcher::GraphicsPage::GraphicsPage(
         model->item(1)->setToolTip(tr("The Vulkan renderer module is not installed with this build."));
     }
     mRendererSelector->setToolTip(
-        tr("Applies the next time you launch the game. Vulkan currently uses a basic material pipeline."));
+        tr("Applies the next time you launch the game."));
     gpuLayout->addRow(tr("Renderer"), mRendererSelector);
     mGpuSelector = new QComboBox(gpuBox);
     mGpuSelector->setToolTip(tr("Applies the next time you launch the game."));
