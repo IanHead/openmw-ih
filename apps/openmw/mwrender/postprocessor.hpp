@@ -231,6 +231,10 @@ namespace MWRender
         void createObjectsForFrame(size_t frameId);
         void resizeRenderTargets();
 
+        // Techniques and canvases are read while a frame is prepared, which
+        // may happen on another thread: call this before changing them.
+        void finishFrame();
+
         void dirtyTechniques(bool dirtyAttachments = false);
 
         void update(size_t frameId);

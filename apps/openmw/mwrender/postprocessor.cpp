@@ -291,6 +291,8 @@ namespace MWRender
 
     void PostProcessor::resizeRenderTargets()
     {
+        finishFrame();
+
         mHUDCamera->resize(mWidth, mHeight);
         size_t frameId = frame() % 2;
 
@@ -440,6 +442,7 @@ namespace MWRender
             //       If we move to a file watcher using native APIs this should be removed.
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
+            finishFrame();
             if (technique->compile())
                 Log(Debug::Info) << "Reloaded technique : " << technique->getFileName();
 
@@ -671,8 +674,16 @@ namespace MWRender
         mCanvases[frameId]->dirty();
     }
 
+    void PostProcessor::finishFrame()
+    {
+        if (auto* presentation = dynamic_cast<Render::Presentation*>(mViewer->getCamera()->getRenderer()))
+            presentation->finishFrame();
+    }
+
     void PostProcessor::dirtyTechniques(bool dirtyAttachments)
     {
+        finishFrame();
+
         size_t frameId = frame() % 2;
 
         mDirty = true;
@@ -985,6 +996,8 @@ namespace MWRender
 
     void PostProcessor::toggleMode()
     {
+        finishFrame();
+
         for (auto& technique : mTemplates)
         {
             if (technique->getStatus() == Fx::Technique::Status::File_Not_exists)

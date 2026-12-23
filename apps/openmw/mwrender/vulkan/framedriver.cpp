@@ -140,6 +140,12 @@ namespace MWRender
                 if (mStats)
                     mStats(level);
             }
+            std::function<void()> mFinishFrame;
+            void finishFrame() override
+            {
+                if (mFinishFrame)
+                    mFinishFrame();
+            }
             std::function<void(Render::PresentMode)> mPresentMode;
             std::function<Render::CapturedImage(bool)> mCapture;
             void setPresentMode(Render::PresentMode mode) override { mPresentMode(mode); }
@@ -968,6 +974,7 @@ namespace MWRender
                     mStats = std::make_unique<Vulkan::StatsOverlay>(backend());
                 mStats->setLevel(level);
             };
+            mRenderer->mFinishFrame = [this] { syncBackend(); };
             mRenderer->mPresentMode = [this](Render::PresentMode mode) {
                 syncBackend();
                 backend().setPresentMode(mode);
@@ -1069,6 +1076,7 @@ namespace MWRender
             mRenderer->mDevice = nullptr;
             mRenderer->mRender = {};
             mRenderer->mStats = {};
+            mRenderer->mFinishFrame = {};
             mRenderer->mPresentMode = {};
             mRenderer->mCapture = {};
             mSkinning.reset();

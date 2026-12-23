@@ -12,6 +12,9 @@ namespace Render
         virtual ~Presentation() = default;
         virtual void setPresentMode(PresentMode mode) = 0;
         virtual void setStatsLevel(int) {}
+        // Wait until no frame is being prepared on another thread. Needed
+        // before changing, outside of rendering, what such a frame reads.
+        virtual void finishFrame() {}
         virtual const DeviceInfo* nativeDeviceInfo() const { return nullptr; }
         virtual CapturedImage capture(bool includeGui = true) = 0;
     };
