@@ -265,16 +265,49 @@ def separate(picture, kind):
             return GPU.run("out[i] = 1.0;", {}, size), opacity
         # Clouds in hazy air have no clear edge to find: fade in proportion.
         clearness = "min(t * 1.08, 1.0)" if kind == "haze" else "smoothstep_(0.05, 0.92, t)"
-        opacity, light = GPU.run(
+        # A first guess: how grey it is. It finds the clouds, but bright cloud
+        # outshines the blue behind it long before it hides it.
+        parts = GPU.run(
             behind
             + f"""
             let here = vec3f(p[3 * i], p[3 * i + 1], p[3 * i + 2]);
             let blue = log(max(sky.z / sky.x, 1.67)); let grey = log(1.32);
             let t = clamp((log(here.z / max(here.x, 1e-5)) - grey) / (blue - grey), 0.0, 1.0);
-            let clearness = {clearness};
-            opacity[i] = 1.0 - clearness;
-            light[i] = max(dot(here - clearness * sky, vec3f(0.2126, 0.7152, 0.0722)), 0.0);""",
+            clearness[i] = {clearness};
+            let solid = smoothstep_(0.93, 1.0, 1.0 - t) * dot(here, vec3f(0.2126, 0.7152, 0.0722));
+            red[i] = solid * here.x / max(here.x + here.z, 1e-5);
+            blues[i] = solid * here.z / max(here.x + here.z, 1e-5);""",
             {"p": picture},
+            size,
+            ("clearness", "red", "blues"),
+            constants,
+        )
+        # The colour of the solid cloud nearby.
+        near = {}
+        for n, sigma in enumerate((3, 10, 40)):
+            near[f"r{n}"] = GPU.soften(parts[1], radius * sigma)
+            near[f"b{n}"] = GPU.soften(parts[2], radius * sigma)
+        if kind == "cloud":
+            # Inside a fair-weather cloud there is no sky: its shadows are blue.
+            whole = GPU.run("out[i] = 1.0 - p[i];", {"p": parts[0]}, size)
+            depth = GPU.depth(GPU.soften(whole, radius / 2), 0.5, 4 * radius + 1)
+            rim = GPU.run("out[i] = 1.0 - smoothstep_(k[0], k[1], d[i]);", {"d": depth}, size, constants=[radius, 4 * radius])
+        else:
+            rim = GPU.run("out[i] = 1.0;", {}, size)
+        # Then the light is that cloud's and the sky's, added up: the share of
+        # the sky follows from the two colours.
+        opacity, light = GPU.run(
+            behind
+            + """
+            let here = vec3f(p[3 * i], p[3 * i + 1], p[3 * i + 2]);
+            let r = r0[i] + r1[i] * 0.02 + r2[i] * 0.0004; let b = b0[i] + b1[i] * 0.02 + b2[i] * 0.0004;
+            let known = smoothstep_(1e-7, 1e-5, r + b);
+            let grey = min(b / max(r, 1e-9), 0.9 * sky.z / sky.x);
+            let share = clamp((here.z - grey * here.x) / max(sky.z - grey * sky.x, 1e-5), 0.0, 1.0);
+            let clear = mix(guess[i], max(guess[i], share), known) * rim[i];
+            opacity[i] = 1.0 - clear;
+            light[i] = max(dot(here - clear * sky, vec3f(0.2126, 0.7152, 0.0722)), 0.0);""",
+            {"p": picture, "guess": parts[0], "rim": rim, **near},
             size,
             ("opacity", "light"),
             constants,

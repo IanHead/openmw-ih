@@ -10,8 +10,11 @@
 // sun and there. One more row holds the colour of the sky overhead (its first
 // texel; physicalSkyZenith) and how much of the sun shows between the clouds
 // (its second; glowflare.glsl).
-const ivec2 SKY_RAY_TABLE = ivec2(256, 32);
-const int CLOUD_RAY_STEPS = 24;
+const ivec2 SKY_RAY_TABLE = ivec2(1024, 32);
+// Looks at the sky for each row of the table.
+const int CLOUD_RAY_STEPS = 3;
+// How softly: blurred clouds make blurred rays.
+const float CLOUD_RAY_LOD = 3.0;
 // Gaps within this angle of the sun (radians) shape the rays.
 const float CLOUD_RAY_GAPS = 0.42;
 const vec2 CLOUD_SHEET = vec2(4.0, 2.0);
@@ -200,22 +203,26 @@ void skyRayAxes(vec3 sun, out vec3 right, out vec3 up)
     up = cross(right, sun);
 }
 
-// A texel of the table.
-float skyRayOpenness(ivec2 texel)
+// Whether there are any rays.
+bool skyRaysShine()
+{
+    return pointShadows.skyCloudMotion.w > 0.0 && normalize(pointShadows.skySun.xyz).z >= -0.06;
+}
+
+// How open the sky is on the way from one row of the table to the next, at a
+// column of it.
+float skyRayOpenness(int column, int row)
 {
     vec3 sun = normalize(pointShadows.skySun.xyz);
-    if (pointShadows.skyCloudMotion.w <= 0.0 || sun.z < -0.06)
-        return 0.0;
     vec3 right, up;
     skyRayAxes(sun, right, up);
-    float around = (float(texel.x) + 0.5) / float(SKY_RAY_TABLE.x) * SKY_PI_2;
+    float around = (float(column) + 0.5) / float(SKY_RAY_TABLE.x) * SKY_PI_2;
     vec3 axis = right * cos(around) + up * sin(around);
-    float reach = CLOUD_RAY_GAPS * float(texel.y) / float(SKY_RAY_TABLE.y - 1);
     float open = 0.0;
     for (int i = 0; i < CLOUD_RAY_STEPS; ++i)
     {
-        float angle = reach * (float(i) + 0.5) / float(CLOUD_RAY_STEPS);
-        open += cloudOpenness(sun * cos(angle) + axis * sin(angle), 5.0);
+        float angle = CLOUD_RAY_GAPS / float(SKY_RAY_TABLE.y - 1) * (float(row) + (float(i) + 0.5) / float(CLOUD_RAY_STEPS));
+        open += cloudOpenness(sun * cos(angle) + axis * sin(angle), CLOUD_RAY_LOD);
     }
     return open / float(CLOUD_RAY_STEPS);
 }

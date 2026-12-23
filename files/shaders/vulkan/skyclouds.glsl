@@ -183,7 +183,13 @@ vec2 cloudRays(CloudLight light, vec3 direction)
     float away = acos(clamp(light.cosTheta, -1.0, 1.0));
     if (strength <= 0.0 || away > 1.4)
         return vec2(0.0);
-    float beam = smoothstep(0.05, 0.85, textureLod(skyRays, skyRayUV(light.sun, direction, away), 0.0).x);
+    vec2 at = skyRayUV(light.sun, direction, away);
+    float open = textureLod(skyRays, at, 0.0).x;
+    // Rays stand out from what is beside them, 3 and 8 degrees away.
+    vec2 beside = vec2(0.0083, 0.022);
+    float around = 0.25 * (textureLod(skyRays, at + vec2(beside.x, 0.0), 0.0).x + textureLod(skyRays, at - vec2(beside.x, 0.0), 0.0).x
+                       + textureLod(skyRays, at + vec2(beside.y, 0.0), 0.0).x + textureLod(skyRays, at - vec2(beside.y, 0.0), 0.0).x);
+    float beam = smoothstep(0.05, 0.85, open + 1.5 * (open - around));
     float fall = exp(-2.2 * away) * (1.0 - exp(-14.0 * away)) * (1.0 - smoothstep(1.0, 1.4, away));
     // The air scatters more of a low sun's long way through it; a high sun's
     // rays would only bleach the sky.

@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 // Once a frame, what every pixel of the clouds would work out alike: the sun's
 // rays between them and the colour of the sky overhead (skyrays.glsl).
-layout(local_size_x = 8, local_size_y = 8) in;
+layout(local_size_x = 8, local_size_y = 1) in;
 #define FRAME_STATE_BINDING set = 0, binding = 1
 #define PHYSICAL_SKY_TABLES
 layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D skyRayTable;
@@ -16,15 +16,25 @@ layout(set = 0, binding = 5) uniform sampler2D skyCloudSprites;
 
 void main()
 {
-    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(texel, SKY_RAY_TABLE + ivec2(0, 1))))
-        return;
-    if (texel == ivec2(1, SKY_RAY_TABLE.y))
+    // One line of work for the columns, and one for the row beyond them.
+    int column = int(gl_GlobalInvocationID.x);
+    if (gl_GlobalInvocationID.y == 0u)
     {
-        imageStore(skyRayTable, texel, vec4(skySunOpenness()));
-        return;
+        float open = 0.0;
+        bool shine = skyRaysShine();
+        for (int row = 0; row < SKY_RAY_TABLE.y; ++row)
+        {
+            // Up to this row: the way to the sun itself is the first stretch.
+            if (shine)
+                open += skyRayOpenness(column, max(row - 1, 0));
+            float ways = float(max(row, 1));
+            if (row == 1)
+                open *= 0.5; // (counted twice)
+            imageStore(skyRayTable, ivec2(column, row), vec4(open / ways));
+        }
     }
-    vec4 value = texel.y == SKY_RAY_TABLE.y ? vec4(physicalSkyBackground(vec3(0.0, 0.0, 1.0), 1.0), 1.0)
-                                            : vec4(skyRayOpenness(texel));
-    imageStore(skyRayTable, texel, value);
+    else if (column == 0)
+        imageStore(skyRayTable, ivec2(0, SKY_RAY_TABLE.y), vec4(physicalSkyBackground(vec3(0.0, 0.0, 1.0), 1.0), 1.0));
+    else if (column == 1)
+        imageStore(skyRayTable, ivec2(1, SKY_RAY_TABLE.y), vec4(skySunOpenness()));
 }

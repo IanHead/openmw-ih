@@ -4921,7 +4921,7 @@ namespace MWRender::Vulkan
                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
                 k.mViewLut->mSampler = k.mAzimuthRepeat;
                 // SKY_RAY_TABLE in skyrays.glsl, and a row for the zenith.
-                k.mRaysTable = createImage(256, 33, VK_FORMAT_R16G16B16A16_SFLOAT,
+                k.mRaysTable = createImage(1024, 33, VK_FORMAT_R16G16B16A16_SFLOAT,
                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
                 k.mRaysTable->mSampler = k.mAzimuthRepeat;
                 k.mWritten = false;
@@ -5064,7 +5064,7 @@ namespace MWRender::Vulkan
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, k.mRays);
             vkCmdBindDescriptorSets(
                 commands, VK_PIPELINE_BIND_POINT_COMPUTE, k.mRaysPipelineLayout, 0, 1, &set, 0, nullptr);
-            vkCmdDispatch(commands, (k.mRaysTable->mWidth + 7) / 8, (k.mRaysTable->mHeight + 7) / 8, 1);
+            vkCmdDispatch(commands, (k.mRaysTable->mWidth + 7) / 8, 2, 1);
             readable(*k.mRaysTable);
             k.mWritten = true;
             endTiming(frame, timing);
