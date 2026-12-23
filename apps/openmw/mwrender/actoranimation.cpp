@@ -167,15 +167,16 @@ namespace MWRender
             MWMechanics::CreatureStats& stats = cls.getCreatureStats(mPtr);
             if (cls.hasInventoryStore(mPtr) && stats.getDrawState() == MWMechanics::DrawState::Nothing)
             {
-                SceneUtil::FindByNameVisitor findVisitor("Bip01 AttachShield");
-                mObjectRoot->accept(findVisitor);
-                if (findVisitor.mFoundNode)
+                // The search goes through the whole skeleton, and torches ask every frame: shields only.
+                const MWWorld::InventoryStore& inv = cls.getInventoryStore(mPtr);
+                const MWWorld::ConstContainerStoreIterator shield
+                    = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
+                if (shield != inv.end() && shield->getType() == ESM::Armor::sRecordId
+                    && !getSheathedShieldMesh(*shield).empty())
                 {
-                    const MWWorld::InventoryStore& inv = cls.getInventoryStore(mPtr);
-                    const MWWorld::ConstContainerStoreIterator shield
-                        = inv.getSlot(MWWorld::InventoryStore::Slot_CarriedLeft);
-                    if (shield != inv.end() && shield->getType() == ESM::Armor::sRecordId
-                        && !getSheathedShieldMesh(*shield).empty())
+                    SceneUtil::FindByNameVisitor findVisitor("Bip01 AttachShield");
+                    mObjectRoot->accept(findVisitor);
+                    if (findVisitor.mFoundNode)
                         return false;
                 }
             }
