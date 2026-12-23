@@ -1,6 +1,8 @@
 #ifndef OPENMW_COMPONENTS_NIFOSG_PARTICLE_H
 #define OPENMW_COMPONENTS_NIFOSG_PARTICLE_H
 
+#include <atomic>
+
 #include <optional>
 
 #include <osgParticle/Counter>
@@ -52,9 +54,27 @@ namespace NifOsg
 
         void drawImplementation(osg::RenderInfo& renderInfo) const override;
 
+        // Where the emitter is, from its own space to that of the particles.
+        // Kept from the first time a renderer asks for it, under the lock of
+        // the particles.
+        const osg::Matrix* followEmitter() const
+        {
+            mFollowEmitter.store(true, std::memory_order_relaxed);
+            return mHasEmitter ? &mEmitterToPs : nullptr;
+        }
+        bool emitterFollowed() const { return mFollowEmitter.load(std::memory_order_relaxed); }
+        void setEmitter(const osg::Matrix& emitterToPs)
+        {
+            mEmitterToPs = emitterToPs;
+            mHasEmitter = true;
+        }
+
     private:
         int mQuota;
         bool mWorldSpace = false;
+        mutable std::atomic<bool> mFollowEmitter{ false };
+        bool mHasEmitter = false;
+        osg::Matrix mEmitterToPs;
         osg::ref_ptr<osg::Vec3Array> mNormalArray;
     };
 

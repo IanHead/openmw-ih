@@ -1795,6 +1795,8 @@ namespace MWRender
         mHasMagicEffects = true;
 
         overrideFirstRootTexture(VFS::Path::toNormalized(texture), mResourceSystem, *node);
+        if (bonename.empty())
+            replaceSpellModel(*trans, *node, model, findMaxLengthVisitor.getMaxLength(), loop, 1.f, loop);
     }
 
     void Animation::removeEffect(std::string_view effectId)

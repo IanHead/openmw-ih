@@ -509,6 +509,40 @@ namespace Render
         // (rain.glsl) from the pass's RainFrame. Or mist, from its
         // DistantLandFrame (mist.glsl).
         bool mRain = false;
+        // Steps of the bloom (bloom.glsl): what emits light, tested against the
+        // scene's depth in the shader, and the blur of the image they leave.
+        enum class Bloom : std::uint8_t
+        {
+            None,
+            Source,
+            Shrink,
+            Grow,
+            Show
+        };
+        Bloom mBloom = Bloom::None;
+        // Particles whose shapes the shader draws (fireandsmoke.glsl).
+        // mEmission[0] holds the time in seconds.
+        enum class ParticleStyle : std::uint8_t
+        {
+            Texture,
+            Flame,
+            Smoke,
+            // Spells (particleMagic).
+            Mote,
+            Blast,
+            Vapour,
+            Arc,
+            Frost,
+            Bolt,
+            Flow,
+            WildFlow,
+            // A whole spell in a box (SceneUtil::SpellVolume, spell.glsl).
+            Volume,
+            // The shimmer of an enchanted thing (enchant.glsl).
+            Enchantment
+        };
+        ParticleStyle mParticleStyle = ParticleStyle::Texture;
+        std::array<float, 3> mEnchantment{};
         // Water interprets opacity at an optical depth of 128 world units;
         // it fades continuously to clear at the shoreline and opaque at depth.
         float mOpacity = 1;
@@ -875,6 +909,8 @@ namespace Render
         inline constexpr std::uint32_t Caustics = 512;
         // The view's water takes the frame's Pass::mRipples.
         inline constexpr std::uint32_t Ripples = 1024;
+        // Bloom sources: the scene's depth is the window's own.
+        inline constexpr std::uint32_t BloomWindow = 2048;
         // Developer diagnostics (OPENMW_VULKAN_FEATURE_CYCLE): skip sun shadow
         // sampling; shade lit surfaces as plain albedo.
         inline constexpr std::uint32_t DebugNoSunShadows = 1u << 30;
@@ -971,6 +1007,10 @@ namespace Render
         // With GPU timings on, also time this pass's draws by content kind
         // (Draw::mCategory and material), reported as "<label>: <kind>".
         bool mCategoryTimings = false;
+        // Bloom sources: draws sample the opaque depth of the frame's scene
+        // pass (the last before this one with mBloomDepth).
+        bool mBloomSources = false;
+        bool mBloomDepth = false;
     };
 
     // GPU occlusion input: farthest view distance per screen tile (row 0 at the
@@ -1222,7 +1262,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 51;
+    inline constexpr std::uint32_t BackendAbi = 52;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

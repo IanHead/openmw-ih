@@ -464,7 +464,10 @@ namespace NifOsg
     void Emitter::emitParticles(double dt)
     {
         int n = mCounter->numParticlesToCreate(dt);
-        if (n == 0)
+        auto* followed = dynamic_cast<ParticleSystem*>(getParticleSystem());
+        if (followed && !followed->emitterFollowed())
+            followed = nullptr;
+        if (n == 0 && !followed)
             return;
 
         osg::Matrix worldToPs;
@@ -479,6 +482,10 @@ namespace NifOsg
 
         const osg::Matrix& ltw = getLocalToWorldMatrix();
         osg::Matrix emitterToPs = ltw * worldToPs;
+        if (followed)
+            followed->setEmitter(emitterToPs);
+        if (n == 0)
+            return;
 
         osg::ref_ptr<osg::Vec3Array> geometryVertices = nullptr;
 

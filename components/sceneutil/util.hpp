@@ -1,6 +1,8 @@
 #ifndef OPENMW_COMPONENTS_SCENEUTIL_UTIL_H
 #define OPENMW_COMPONENTS_SCENEUTIL_UTIL_H
 
+#include <string_view>
+
 #include <osg/Camera>
 #include <osg/Matrixf>
 #include <osg/Texture2D>
@@ -96,6 +98,11 @@ namespace SceneUtil
     float makeOsgColorComponent(unsigned int value, unsigned int shift);
 
     bool hasUserDescription(const osg::Node* node, std::string_view pattern);
+
+    /// What an enchantment's shimmer should look like (enchant.glsl), from the id and the school of its effect.
+    /// Passed as the alpha of its colour, which nothing else reads: 2 + 0 fire, 1 frost, 2 shock, 3 poison and
+    /// disease, 4 restoration, 5 conjuration, 6 alteration and mysticism, 7 illusion, 8 what drains and harms.
+    float enchantmentLook(std::string_view effect, std::string_view school);
 
     osg::ref_ptr<GlowUpdater> addEnchantedGlow(osg::ref_ptr<osg::Node> node, Resource::ResourceSystem* resourceSystem,
         const osg::Vec4f& glowColor, float glowDuration = -1);

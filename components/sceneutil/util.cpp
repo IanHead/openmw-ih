@@ -12,6 +12,8 @@
 #include <osgUtil/RenderStage>
 #include <osgViewer/Renderer>
 
+#include <components/misc/strings/algorithm.hpp>
+#include <components/misc/strings/lower.hpp>
 #include <components/resource/imagemanager.hpp>
 #include <components/resource/scenemanager.hpp>
 #include <components/sceneutil/texturetype.hpp>
@@ -200,9 +202,41 @@ namespace SceneUtil
         return false;
     }
 
-    osg::ref_ptr<GlowUpdater> addEnchantedGlow(osg::ref_ptr<osg::Node> node, Resource::ResourceSystem* resourceSystem,
-        const osg::Vec4f& glowColor, float glowDuration)
+    float enchantmentLook(std::string_view effect, std::string_view school)
     {
+        const std::string name = Misc::StringUtils::lowerCase(effect);
+        const auto has = [&](std::string_view word) { return name.find(word) != std::string::npos; };
+        const auto of = [&](std::string_view word) { return Misc::StringUtils::ciEqual(school, word); };
+        if (has("summon") || has("bound"))
+            return 2 + 5;
+        if (has("fire") || has("sundamage"))
+            return 2 + 0;
+        if (has("frost"))
+            return 2 + 1;
+        if (has("shock") || has("lightning"))
+            return 2 + 2;
+        if (has("poison") || has("disease") || has("corprus"))
+            return 2 + 3;
+        if (has("absorb") && !has("spellabsorption"))
+            return 2 + 8;
+        if (of("restoration"))
+            return 2 + 4;
+        if (of("conjuration"))
+            return 2 + 5;
+        if (of("illusion"))
+            return 2 + 7;
+        if (of("destruction"))
+            return 2 + 8;
+        return 2 + 6;
+    }
+
+    osg::ref_ptr<GlowUpdater> addEnchantedGlow(osg::ref_ptr<osg::Node> node, Resource::ResourceSystem* resourceSystem,
+        const osg::Vec4f& glowColorIn, float glowDuration)
+    {
+        // Told from the pictures that some models mirror (NiTextureEffect) by its alpha.
+        osg::Vec4f glowColor = glowColorIn;
+        if (glowColor.w() < 2)
+            glowColor.w() = 2 + 6;
         std::vector<osg::ref_ptr<osg::Texture2D>> textures;
         for (const VFS::Path::Normalized& name : glowTextureNames)
         {

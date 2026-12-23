@@ -720,6 +720,7 @@ namespace SceneUtil
         , mRadius(copy.mRadius)
         , mActorFade(copy.mActorFade)
         , mLastAppliedFrame(copy.mLastAppliedFrame)
+        , mCastsShadows(copy.mCastsShadows)
     {
         mId = sLightId++;
     }

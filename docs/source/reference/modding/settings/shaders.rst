@@ -480,6 +480,45 @@ Shaders Settings
    physical sky.
 
 .. omw-setting::
+   :title: vulkan bloom
+   :type: float32
+   :range: 0 to 2
+   :default: 1.0
+
+   Vulkan renderer only. Light spilling over around what emits it: surfaces with a glow
+   map, and particles whose texture's file name tells that they are fire, sparks,
+   lightning, a glow or a flare. Never the sky, water, smoke or lit surfaces. Not
+   available with FSR upscaling.
+
+.. omw-setting::
+   :title: vulkan flames
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan renderer only. Particles whose texture is one of fire are drawn as moving
+   flames by a shader, which takes their colour from that texture.
+
+.. omw-setting::
+   :title: vulkan smoke
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan renderer only. Particles whose texture is one of smoke or steam are drawn as
+   curling wisps by a shader, lit by the sun and nearby lamps.
+
+.. omw-setting::
+   :title: vulkan magic
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan renderer only. Spell effects whose texture (``vfx_``) is one of flares, fire,
+   frost, vapour, lightning or energy are drawn as moving light by a shader, which takes
+   their colour from that texture.
+
+.. omw-setting::
    :title: vulkan light glow shadows
    :type: boolean
    :range: true, false

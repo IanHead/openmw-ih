@@ -7,6 +7,7 @@
 #include <components/esm3/loadmgef.hpp>
 #include <components/esm3/loadsoun.hpp>
 #include <components/misc/resourcehelpers.hpp>
+#include <components/sceneutil/util.hpp>
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/windowmanager.hpp"
@@ -551,6 +552,8 @@ namespace MWWorld
         result.x() = magicEffect->mData.mRed / 255.f;
         result.y() = magicEffect->mData.mGreen / 255.f;
         result.z() = magicEffect->mData.mBlue / 255.f;
+        result.w() = SceneUtil::enchantmentLook(
+            magicEffect->mId.getRefIdString(), magicEffect->mData.mSchool.getRefIdString());
         return result;
     }
 

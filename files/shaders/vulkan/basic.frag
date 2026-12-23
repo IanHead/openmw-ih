@@ -446,6 +446,10 @@ float softParticleFade(vec3 viewPos, vec3 viewNormal)
 
 #ifndef NATIVE_PBR
 #include "rain.glsl"
+#include "fireandsmoke.glsl"
+#include "spell.glsl"
+#include "enchant.glsl"
+#include "bloom.glsl"
 #endif
 
 void main()
@@ -456,6 +460,13 @@ void main()
         outColor = rainFragment();
         if (outColor.a <= 0.0)
             discard;
+        if (writeNormals)
+            outNormals = vec4(0.0);
+        return;
+    }
+    if (materialShader == 22u) // MaterialShader::Bloom
+    {
+        outColor = bloomFragment();
         if (writeNormals)
             outNormals = vec4(0.0);
         return;
@@ -864,7 +875,31 @@ void main()
         else if (pass == 6)
             result = skyDiffuse;
     }
-    if (surfaceShader != 4u)
+    // An enchanted thing that is lit is only drawn plainly.
+    bool ownShape = (surfaceShader == 0u || surfaceShader == 5u) && mapData.w != 0u
+        && (mapData.w != 12u || (uint(alphaPolicy.z) & 1u) == 0u);
+    if (ownShape)
+    {
+        if (mapData.w == 1u)
+            result = particleFlame() * wispSoft(uv2.x * 0.12);
+        else if (mapData.w == 11u)
+            result = spellVolume(texelFetch(opaqueSceneDepth,
+                clamp(ivec2(gl_FragCoord.xy), ivec2(0), textureSize(opaqueSceneDepth, 0) - 1), 0).r, 28.0);
+        else if (mapData.w == 12u)
+            result = enchantShimmer();
+        else if (mapData.w >= 3u)
+        {
+            result = particleMagic();
+            if (skyMoon.y == 0.0)
+                result *= wispSoft(uv2.x * 0.5);
+        }
+        else
+        {
+            result = particleSmoke();
+            result.a *= wispSoft(uv2.x * 0.7);
+        }
+    }
+    else if (surfaceShader != 4u)
         result.rgb += specularColor;
     if ((surfaceShader == 0u || surfaceShader == 5u) && legacyMapPresent(3u))
         result.rgb += sampleLegacyMap(3u).rgb;
@@ -928,7 +963,7 @@ void main()
     }
     // Vertex lighting arrives summed: occlude all of it but the sunlight
     // (ambient, lamps and emission; the nearest to "ambient only" here).
-    if ((lightingExtras & 1u) != 0u && (surfaceShader == 0u || surfaceShader == 5u) && (fog.features.x & 32u) != 0u)
+    if (!ownShape && (lightingExtras & 1u) != 0u && (surfaceShader == 0u || surfaceShader == 5u) && (fog.features.x & 32u) != 0u)
     {
         vec3 sunlight = receivesShadows ? sampled.rgb * sunDiffuseColor + sunSpecularColor : vec3(0.0);
         result.rgb = max(result.rgb - sunlight, vec3(0.0)) * screenAmbientOcclusion(viewPosition, occlusionSlope)
@@ -987,6 +1022,9 @@ void main()
 #ifdef NATIVE_PBR
     if ((fog.features.x & 8u) != 0u && (flags & PbrFlagTerrainBlend) != 0u)
         result = terrainBlend(result, (uint(alphaPolicy.z) & 8u) != 0u, surfaceNormal); // Reversed depth bit.
+#endif
+#ifndef NATIVE_PBR
+    if (!ownShape)
 #endif
     if (surfaceShader == 0u || surfaceShader == 5u)
         result.a *= softParticleFade(viewPosition, viewNormal);

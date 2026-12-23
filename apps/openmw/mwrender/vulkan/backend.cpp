@@ -591,6 +591,8 @@ namespace MWRender::Vulkan
             ShadowSolid,
             // Falling rain (Render::Draw::mRain); rain.glsl tests this value.
             Rain,
+            // Steps of the bloom (Render::Draw::mBloom); bloom.glsl tests this value.
+            Bloom,
             Count
         };
         constexpr bool isInstanced(MaterialShader shader)
@@ -628,6 +630,7 @@ namespace MWRender::Vulkan
         static_assert(static_cast<unsigned>(MaterialShader::DepthOnly) == 14);
         static_assert(static_cast<unsigned>(MaterialShader::DepthShell) == 19);
         static_assert(static_cast<unsigned>(MaterialShader::Rain) == 21);
+        static_assert(static_cast<unsigned>(MaterialShader::Bloom) == 22);
         constexpr bool isSolidSurface(MaterialShader shader)
         {
             return shader == MaterialShader::SolidSurface || shader == MaterialShader::SolidSurfaceShadowed
@@ -798,6 +801,7 @@ namespace MWRender::Vulkan
             bool mTerrainSnapshot = false;
             // Samples the frame's rain cover map.
             bool mRain = false;
+            bool mBloomSources = false, mBloomDepth = false;
             // Soft particles in this pass sample its opaque depth snapshot.
             bool mSoftParticles = false;
             std::shared_ptr<Image> mSoftDepth{};
@@ -3841,6 +3845,7 @@ namespace MWRender::Vulkan
             for (std::size_t i = 0; i < mPreparedPasses.size(); ++i)
             {
                 auto& pass = mPreparedPasses[i];
+                pass.mSoftParticles |= pass.mBloomDepth;
                 if (!pass.mSoftParticles)
                     continue;
                 if (pass.mTarget && !pass.mTarget->mDepth)
@@ -6780,6 +6785,7 @@ namespace MWRender::Vulkan
                         formats.push_back(static_cast<Render::TargetFormat>(slot));
             if (mOptions.mPbr)
                 formats.push_back(Render::TargetFormat::ColorRGBA8); // PBR map baking
+            formats.push_back(Render::TargetFormat::ColorRGBA16F); // Bloom
             std::sort(formats.begin(), formats.end());
             formats.erase(std::unique(formats.begin(), formats.end()), formats.end());
             std::vector<std::size_t> targets;
@@ -6806,6 +6812,10 @@ namespace MWRender::Vulkan
                 {
                     for (const auto blend : allBlends)
                         add(target, MaterialShader::Distortion, blend);
+                    if (format == Render::TargetFormat::ColorRGBA16F)
+                        for (const auto blend :
+                            { BlendMode::Opaque, BlendMode::Additive, BlendMode::PremultipliedAlpha })
+                            add(target, MaterialShader::Bloom, blend);
                     if (mOptions.mPbr && format == Render::TargetFormat::ColorRGBA8)
                         for (const auto blend : pbrBlends)
                             add(target, MaterialShader::PbrBake, blend);
@@ -6846,8 +6856,11 @@ namespace MWRender::Vulkan
                 }
                 // Overlay (interface) draws are window-only.
                 if (!target)
+                {
                     for (const auto blend : allBlends)
                         add(target, MaterialShader::Overlay, blend);
+                    add(target, MaterialShader::Bloom, BlendMode::Additive);
+                }
             }
             return result;
         }
@@ -7638,6 +7651,8 @@ namespace MWRender::Vulkan
                     && mDynamicRaster && mGroupDraws && mOptions.mSortOpaqueDraws && (!target || target->mDepth);
                 mPreparedPasses.back().mOcclusionTag = pass.mEffect ? 0 : pass.mOcclusionTag;
                 mPreparedPasses.back().mCategoryTimings = pass.mCategoryTimings && !pass.mEffect && mDiagnostics;
+                mPreparedPasses.back().mBloomSources = pass.mBloomSources;
+                mPreparedPasses.back().mBloomDepth = pass.mBloomDepth;
                 if (pass.mOverwrite && (!pass.mEffect || pass.mEffectBlend.mEnabled || (target && target->mDepth)))
                     throw std::invalid_argument("Only color-only fullscreen effects can overwrite a target");
                 Render::reserveFor(mFrameDraws, mFrameDraws.size() + pass.mDraws.size());
@@ -7916,6 +7931,7 @@ namespace MWRender::Vulkan
                                 || draw.mAlphaCompare != Render::AlphaCompare::Always
                             ? MaterialShader::Shadow
                             : MaterialShader::ShadowSolid)
+                    : draw.mBloom != Render::Draw::Bloom::None ? MaterialShader::Bloom
                     : draw.mDistortion ? MaterialShader::Distortion
                     : draw.mSky                     ? MaterialShader::Sky
                     : draw.mWater                   ? MaterialShader::Water
@@ -8275,7 +8291,9 @@ namespace MWRender::Vulkan
                 instance.mClipFromModel = draw.mClipFromModel;
                 instance.mTint = linear ? toLinear(draw.mTint) : draw.mTint;
                 instance.mParameters = { draw.mAlphaCutoff, static_cast<float>(draw.mAlphaCompare),
-                    draw.mDistortion ? draw.mDistortionStrength : draw.mOpacity,
+                    draw.mBloom != Render::Draw::Bloom::None ? static_cast<float>(draw.mBloom)
+                        : draw.mDistortion                   ? draw.mDistortionStrength
+                                                             : draw.mOpacity,
                     draw.mDistortion        ? 3.f
                         : draw.mSky         ? (draw.mSkyPass >= 0 ? 4.f + draw.mSkyPass : 11.f)
                         // Water: +.25 planar reflection, +.5 screen-space reflection.
@@ -8322,7 +8340,8 @@ namespace MWRender::Vulkan
                     }
                     // Water w: bit 0 refraction, bits 1-2 rain ripple detail,
                     // bits 8-15 rain intensity.
-                    std::uint32_t water = 0;
+                    // Particles w: their style.
+                    std::uint32_t water = static_cast<std::uint32_t>(draw.mParticleStyle);
                     if (draw.mWater)
                         water = (draw.mRefraction ? 1u : 0u) | (std::uint32_t(draw.mRainRippleDetail & 3u) << 1)
                             | (static_cast<std::uint32_t>(std::lround(std::clamp(draw.mRainIntensity, 0.f, 1.f) * 255.f))
@@ -8338,6 +8357,10 @@ namespace MWRender::Vulkan
                         = { prepared.mSoftParticles ? draw.mParticleSize : 0.f,
                               prepared.mSoftParticles ? draw.mSoftFalloffDepth : 0.f,
                               prepared.mSoftParticles ? draw.mWaterHeight : 0.f, std::bit_cast<float>(flags) };
+                    // enchantsurface.glsl: the time, what kind, its colour.
+                    if (draw.mParticleStyle == Render::Draw::ParticleStyle::Enchantment && !prepared.mSoftParticles)
+                        instance.mSoftParams = { draw.mEnchantment[0], draw.mEnchantment[1], draw.mEnchantment[2],
+                            std::bit_cast<float>(flags) };
                 }
                 if (const auto shader
                     = static_cast<MaterialShader>((prepared.mPipeline % PipelinesPerTarget) / RasterKeys);
@@ -8469,6 +8492,7 @@ namespace MWRender::Vulkan
             if (mRipples.mFrame)
                 recordRipples(frame);
             initializeSnapshots(frame);
+            const Image* bloomDepth = nullptr;
             bool windowWritten = mSwapchainInitialized[imageIndex];
             // The window depth image is left sampled once a compute pass reads it.
             bool windowDepthReadable = false;
@@ -9204,7 +9228,9 @@ namespace MWRender::Vulkan
                     }
                     {
                         const VkDescriptorSet softDepthSet
-                            = savedSoftDepth && view.mSoftDepth ? view.mSoftDepth->mDescriptor : mEmptySoftDepthSet;
+                            = savedSoftDepth && view.mSoftDepth ? view.mSoftDepth->mDescriptor
+                            : view.mBloomSources && bloomDepth  ? bloomDepth->mDescriptor
+                                                                : mEmptySoftDepthSet;
                         const bool pbrLayout = draw.mPbrDescriptor != VK_NULL_HANDLE;
                         if (boundSoftDepth != softDepthSet || boundSoftDepthPbr != pbrLayout)
                         {
@@ -9316,6 +9342,14 @@ namespace MWRender::Vulkan
                     vkCmdDrawIndexed(frame.mCommands, 3, 1, 0, 0, 0);
                 }
                 vkCmdEndRenderPass(frame.mCommands);
+                if (view.mBloomDepth && view.mSoftDepth)
+                {
+                    // Nothing in this pass needed its depth before.
+                    if (!savedSoftDepth)
+                        copyDepth(frame.mCommands, view.mTarget ? *view.mTarget->mDepth : *mDepthImages[mFrameIndex],
+                            *view.mSoftDepth, softDepthInitialized, &scissor);
+                    bloomDepth = view.mSoftDepth.get();
+                }
                 if (view.mPreserveWorldDepth && view.mTarget && view.mTarget->mWorldDepth && !savedWorldDepth)
                     copyWorldDepth(frame.mCommands, *view.mTarget, &scissor);
                 if (view.mTarget)

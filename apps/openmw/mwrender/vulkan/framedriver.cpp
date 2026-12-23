@@ -104,11 +104,13 @@
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <random>
 #include <set>
 #include <span>
 #include <sstream>
 
 #include <components/sceneutil/shadow.hpp>
+#include <components/sceneutil/spellvolume.hpp>
 #include <components/sceneutil/shadowcasterculling.hpp>
 #include <thread>
 #include <tuple>
@@ -987,6 +989,21 @@ namespace MWRender
             };
             const std::array<std::byte, 4> transparent{};
             mTransparent = backend().createTexture(1, 1, transparent, false, false);
+            {
+                // rollNoise (fireandsmoke.glsl).
+                constexpr unsigned side = 256;
+                std::vector<std::byte> own(side * side), texels(side * side * 4, std::byte{ 255 });
+                std::minstd_rand random(7);
+                for (auto& value : own)
+                    value = static_cast<std::byte>(random() >> 8);
+                for (unsigned y = 0; y < side; ++y)
+                    for (unsigned x = 0; x < side; ++x)
+                    {
+                        texels[(y * side + x) * 4] = own[y * side + x];
+                        texels[(y * side + x) * 4 + 1] = own[(y + 17) % side * side + (x + 37) % side];
+                    }
+                mAirNoise = backend().createTexture(side, side, texels, false, false);
+            }
             mSkinning = std::make_unique<Vulkan::GpuSkinning>(backend());
             // Developer aid: per-pass GPU timestamps without the stats overlay
             // (reported with "Vulkan slow frame" warnings).
@@ -1048,6 +1065,7 @@ namespace MWRender
             {
             }
             mSubmit.shutdown();
+            releaseBloom();
             mRenderer->mDevice = nullptr;
             mRenderer->mRender = {};
             mRenderer->mStats = {};
@@ -1057,9 +1075,11 @@ namespace MWRender
             mMeshes.clear();
             mGuiMeshes.clear();
             mParticleMeshes.clear();
+            mPlumes.clear();
             mTextures.clear();
             mTargets.clear();
             backend().releaseTexture(mTransparent);
+            backend().releaseTexture(mAirNoise);
             logMeshConversion(Debug::Info, false);
         }
 
@@ -1334,6 +1354,178 @@ namespace MWRender
                 }) != name.end();
             };
             return (has("rock") || has("cliff") || has("boulder")) && !has("ingred") && !has("atronach");
+        }
+
+        // What the texture of a particle or another transparent effect says it
+        // is, by its file name. Only names that leave no doubt; anything else
+        // is Unknown and drawn as ever, without bloom.
+        enum class EffectKind : std::uint8_t
+        {
+            Unknown,
+            Flame,
+            Spark,
+            // Lightning, flares and glows of spells and the like.
+            Glow,
+            // Smoke and steam: no light of their own.
+            Smoke,
+            // Sheets of specks above a fire, left out with its new flames.
+            FireAsh,
+        };
+
+        static EffectKind effectKind(std::string_view path)
+        {
+            std::string name(path.substr(path.find_last_of("/\\") + 1));
+            name.resize(std::min(name.size(), name.find_last_of('.')));
+            Misc::StringUtils::lowerCaseInPlace(name);
+            const auto any = [&](std::initializer_list<std::string_view> words) {
+                return std::ranges::any_of(
+                    words, [&](std::string_view word) { return name.find(word) != std::string::npos; });
+            };
+            const bool spell = name.starts_with("vfx_");
+            if (name.starts_with("tx_fireash"))
+                return EffectKind::FireAsh;
+            if (!spell && any({ "smoke", "steam" }) && !any({ "centurion", "gem_", "glass", "smokey" }))
+                return EffectKind::Smoke;
+            if (any({ "smoke", "steam", "ash", "dust", "cloud", "mist", "fog", "water", "splash", "spray", "foam",
+                    "bubble", "rain", "snow", "blood", "leaf", "leaves", "menu_", "sky", "place", "brick", "pit",
+                    "fern", "salt", "flower", "atronach", "crust", "rock", "noglow" }))
+                return EffectKind::Unknown;
+            if (any({ "spark", "ember" }))
+                return spell ? EffectKind::Glow : EffectKind::Spark;
+            if (any({ "lightning", "electric", "flare", "glow", "firelight", "fireball", "energy" }))
+                return EffectKind::Glow;
+            if (any({ "firealpha", "bluealpha", "flame", "lava", "vfx_fire", "werefire", "innerfire" }) || name == "fire"
+                || name.starts_with("fire_"))
+                return spell ? EffectKind::Glow : EffectKind::Flame;
+            return EffectKind::Unknown;
+        }
+
+        // Remembered by image: names never change.
+        EffectKind effectKind(const osg::Texture2D* texture)
+        {
+            const osg::Image* image = texture ? texture->getImage() : nullptr;
+            if (!image || image->getFileName().empty())
+                return EffectKind::Unknown;
+            const auto found = mEffectKinds.find(image->getFileName());
+            if (found != mEffectKinds.end())
+                return found->second;
+            return mEffectKinds.emplace(image->getFileName(), effectKind(image->getFileName())).first->second;
+        }
+        std::unordered_map<std::string, EffectKind> mEffectKinds;
+
+        // What a shader draws in place of the picture of a spell, by the name
+        // of that picture; Texture leaves it as it is.
+        using MagicForm = Render::Draw::ParticleStyle;
+        static MagicForm magicForm(std::string_view path)
+        {
+            std::string name(path.substr(path.find_last_of("/\\") + 1));
+            name.resize(std::min(name.size(), name.find_last_of('.')));
+            Misc::StringUtils::lowerCaseInPlace(name);
+            const auto any = [&](std::initializer_list<std::string_view> words) {
+                return std::ranges::any_of(
+                    words, [&](std::string_view word) { return name.find(word) != std::string::npos; });
+            };
+            // Creatures and the like with clouds of light about them.
+            if (any({ "tx_death_blight01", "tx_alpha_bolt", "tx_alpha_heart", "tx_alpha_firehrt" })
+                || name == "tx_flare")
+                return MagicForm::Mote;
+            if (any({ "tx_dremora_bluecloud", "tx_dagoth_cloud", "tx_death_blight", "tx_bonewalker_greenglow",
+                    "tx_greenglow", "tx_frostalpha" }))
+                return MagicForm::Vapour;
+            if (any({ "tx_stormalpha" }))
+                return MagicForm::Arc;
+            if (!name.starts_with("vfx_"))
+                return MagicForm::Texture;
+            if (any({ "crystal", "letter", "drain", "pattern", "smokey", "blood" }))
+                return MagicForm::Texture;
+            if (any({ "lightningrod" }))
+                return MagicForm::Bolt;
+            if (any({ "lightning_shield" }))
+                return MagicForm::WildFlow;
+            if (any({ "lightning", "electric", "liteglow" }))
+                return MagicForm::Arc;
+            if (any({ "frostflare" }))
+                return MagicForm::Frost;
+            if (any({ "firealpha01", "frost_shield", "greenalpha", "levitate", "purplehaze", "conjure", "restbolt",
+                    "frostblast", "blulite", "myst_glow" }))
+                return MagicForm::Flow;
+            if (any({ "fireball", "firecloud", "redglow", "firealpha" }))
+                return MagicForm::Blast;
+            if (any({ "poison", "alt_glow", "ill_glow", "map02", "particle064", "smokegreen", "steam", "blight",
+                    "corprus" })
+                && !any({ "alt_glow02" }))
+                return MagicForm::Vapour;
+            if (any({ "flare", "star", "hilite", "firelight", "glow", "summon", "greenball", "map39" }))
+                return MagicForm::Mote;
+            return name == "vfx_shield" ? MagicForm::Vapour : MagicForm::Texture;
+        }
+
+        MagicForm magicForm(const osg::Texture2D* texture)
+        {
+            const osg::Image* image = texture ? texture->getImage() : nullptr;
+            if (!image || image->getFileName().empty())
+                return MagicForm::Texture;
+            const auto found = mMagicForms.find(image->getFileName());
+            if (found != mMagicForms.end())
+                return found->second;
+            return mMagicForms.emplace(image->getFileName(), magicForm(image->getFileName())).first->second;
+        }
+        std::unordered_map<std::string, MagicForm> mMagicForms;
+
+        // One picture on one flat square, from edge to edge.
+        static bool showsOnePicture(const osg::Geometry& geometry, unsigned unit)
+        {
+            const auto* uv = dynamic_cast<const osg::Vec2Array*>(geometry.getTexCoordArray(unit));
+            if (!uv || uv->empty() || uv->size() > 6)
+                return false;
+            osg::Vec2f low((*uv)[0]), high((*uv)[0]);
+            for (const auto& at : *uv)
+                for (unsigned i = 0; i < 2; ++i)
+                {
+                    low[i] = std::min(low[i], at[i]);
+                    high[i] = std::max(high[i], at[i]);
+                }
+            return std::abs(low.x()) < 0.03f && std::abs(low.y()) < 0.03f && std::abs(high.x() - 1) < 0.03f
+                && std::abs(high.y() - 1) < 0.03f;
+        }
+
+        // Draws a spell's picture as light in motion instead.
+        void magicDraw(Render::Draw& draw, MagicForm form, const osg::Geometry* geometry, unsigned unit)
+        {
+            if (form == MagicForm::Texture || draw.mBlend != Render::BlendMode::Additive)
+                return;
+            const bool flows = form == MagicForm::Flow || form == MagicForm::WildFlow;
+            float own = 0;
+            if (geometry)
+            {
+                if (!flows && form != MagicForm::Bolt && !showsOnePicture(*geometry, unit))
+                {
+                    if (form == MagicForm::Mote)
+                        return;
+                    form = form == MagicForm::Arc ? MagicForm::WildFlow : MagicForm::Flow;
+                }
+                own = 0.01f + 0.98f * static_cast<float>((reinterpret_cast<std::uintptr_t>(geometry) >> 5) % 1021) / 1021;
+                // They shine by themselves.
+                if (draw.mLighting)
+                    for (unsigned i = 0; i < 3; ++i)
+                        draw.mDiffuse[i] = std::clamp(
+                            draw.mEmission[i] * draw.mEmissiveMult + std::max(draw.mDiffuse[i], draw.mAmbient[i]), 0.f, 1.f);
+                draw.mLighting = false;
+                draw.mLights.reset();
+                draw.mShadows.reset();
+            }
+            else if (flows)
+                form = MagicForm::Vapour;
+            if (form != MagicForm::Flow && form != MagicForm::WildFlow)
+            {
+                draw.mUVTransform = { 1, 0, 0, 0, 1, 0 };
+                draw.mBlend = Render::BlendMode::PremultipliedAlpha;
+            }
+            draw.mParticleStyle = form;
+            draw.mMaskTexture = mAirNoise;
+            draw.mEmission = { static_cast<float>(std::fmod(mFrame.mSimulationTime, 3600.0)), own, 0, 1 };
+            if (!geometry)
+                draw.mSoftParticles = true;
         }
 
         template <class StateSet>
@@ -2494,6 +2686,11 @@ namespace MWRender
             RenderAssets::OsgStateView mState;
             Render::Draw mDraw;
             MaterialTextures mTextures;
+            EffectKind mEffectKind = EffectKind::Unknown;
+            MagicForm mMagicForm = MagicForm::Texture;
+            // What is mirrored in it, or shimmers over it; none if its alpha is 0.
+            std::array<float, 4> mShimmer{};
+            Render::TextureHandle mShimmerTexture;
             std::shared_ptr<const Render::LightSet> mLights;
             unsigned mUVUnit = 0;
             bool mLightsPrepared = false;
@@ -2915,6 +3112,18 @@ namespace MWRender
                 draw.mRainRippleDetail
                     = static_cast<std::uint8_t>(std::clamp(Settings::water().mRainRippleDetail.get(), 0, 2));
             }
+            cached.mShimmer = {};
+            cached.mShimmerTexture = {};
+            if (const auto* uniform = RenderAssets::nativeUniform(resolved, NativeUniform::EnvMapColor); uniform && !water)
+                if (const auto unit = RenderAssets::textureUnit(resolved, "envMap"))
+                {
+                    osg::Vec4f color;
+                    if (uniform->get(color))
+                        std::copy_n(color.ptr(), 4, cached.mShimmer.begin());
+                    if (cached.mShimmer[3] < 2 || !Settings::shaders().mVulkanMagic)
+                        cached.mShimmerTexture = texture(dynamic_cast<const osg::Texture2D*>(
+                            resolved.getTextureAttribute(*unit, osg::StateAttribute::TEXTURE)), false);
+                }
             const auto diffuseUnit = textures.mDiffuse;
             if (diffuseUnit)
             {
@@ -2922,6 +3131,10 @@ namespace MWRender
                     resolved.getTextureAttribute(*diffuseUnit, osg::StateAttribute::TEXTURE));
                 draw.mTexture = texture(image, false, mStreamMaterialTextures && !water);
                 draw.mCraggy = image && image->getImage() && rockTexture(image->getImage()->getFileName());
+                cached.mEffectKind
+                    = draw.mBlend != Render::BlendMode::Opaque && !water ? effectKind(image) : EffectKind::Unknown;
+                cached.mMagicForm
+                    = draw.mBlend != Render::BlendMode::Opaque && !water ? magicForm(image) : MagicForm::Texture;
                 cached.mUVUnit = *diffuseUnit;
                 draw.mUVTransform = RenderAssets::textureTransform(resolved, cached.mUVUnit);
                 if (water)
@@ -3178,10 +3391,29 @@ namespace MWRender
             RenderAssets::ParticleOrder mOrder;
         };
 
-        void particles(const osgParticle::ParticleSystem& source, const osgUtil::RenderLeaf& leaf, Render::Draw& draw)
+        void particles(const osgParticle::ParticleSystem& source, const osgUtil::RenderLeaf& leaf, Render::Draw& draw,
+            EffectKind kind)
         {
             PrepareTimer timer{ mPrepare.mParticles };
-            auto& record = mParticleMeshes[{ &source, mCurrentStage, mParticleOccurrences[&source]++ }];
+            if (kind == EffectKind::FireAsh && Settings::shaders().mVulkanFlames)
+            {
+                draw.mIndexCount = 0;
+                return;
+            }
+            const unsigned occurrence = mParticleOccurrences[&source]++;
+            auto& record = mParticleMeshes[{ &source, mCurrentStage, occurrence }];
+            // One fire for all views, and for both stages of a view, which
+            // take turns: each with its own would be two fires in one place.
+            auto& plumeRecord = mPlumes[{ &source, occurrence }];
+            if (plumeRecord.first + 16 < mSerial)
+                plumeRecord.second = {};
+            plumeRecord.first = mSerial;
+            auto& flow = plumeRecord.second;
+            if (mPlumes.size() > 256 && mSerial > mPlumesSwept + 512)
+            {
+                mPlumesSwept = mSerial;
+                std::erase_if(mPlumes, [&](const auto& item) { return item.second.first + 16 < mSerial; });
+            }
             if (!record.mMesh || record.mMesh->mSource.get() != &source)
             {
                 record = {};
@@ -3191,9 +3423,51 @@ namespace MWRender
             record.mMesh->mSeen = mSerial;
             if (const auto* nif = dynamic_cast<const NifOsg::ParticleSystem*>(&source))
                 nif->markRendered(mFrame.mFrameNumber);
+            const bool smoke = kind == EffectKind::Smoke && Settings::shaders().mVulkanSmoke;
+            const bool embers = kind == EffectKind::Spark && Settings::shaders().mVulkanFlames;
+            const bool plume = smoke || embers || (kind == EffectKind::Flame && Settings::shaders().mVulkanFlames);
+            flow.mGrow = smoke;
+            // The way the grass bends (groundcoverDisplacement).
+            flow.mWind = mFrameExterior
+                ? osg::Matrixd::transform3x3(osg::Vec3d(0.7071, 0.7071, 0) * (0.25 + 0.75 * mFrameWind), mFrame.mView)
+                : osg::Vec3d();
+            flow.mUp = osg::Matrixd::transform3x3(osg::Vec3d(0, 0, 1), mFrame.mView);
+            flow.mEmbers = embers;
+            flow.mFire = kind == EffectKind::Flame;
+            // The fires drawn in the last frame tell its smoke how wide it is.
+            if (mFiresSerial != mSerial)
+            {
+                mFires.swap(mFiresBefore);
+                mFires.clear();
+                mFiresSerial = mSerial;
+            }
+            const osg::Matrixd worldFromModel = osg::Matrixd(*leaf._modelview) * osg::Matrixd::inverse(mFrame.mView);
+            const double scale = osg::Matrixd::transform3x3(osg::Vec3d(0, 0, 1), worldFromModel).length();
+            flow.mWorldFromModel = worldFromModel;
+            if (smoke && scale > 0)
+            {
+                flow.mOverFire = 0;
+                if (flow.mBurning)
+                {
+                    const osg::Vec3d base = flow.mBase * worldFromModel;
+                    for (const auto& [at, half] : mFiresBefore)
+                    {
+                        const osg::Vec3d off = base - at;
+                        if (std::hypot(off.x(), off.y()) < 1.5 * half && off.z() > -2 * half && off.z() < 6 * half)
+                            if (half / scale > flow.mOverFire)
+                            {
+                                flow.mOverFire = half / scale;
+                                flow.mFireBase = at * osg::Matrixd::inverse(worldFromModel);
+                            }
+                    }
+                }
+            }
             draw.mIndexCount = RenderAssets::importParticles(
-                source, *leaf._modelview, record.mVertices, record.mIndices, record.mOrder);
+                source, *leaf._modelview, record.mVertices, record.mIndices, record.mOrder,
+                plume ? &flow : nullptr, mFrame.mSimulationTime);
             mPrepare.mParticleWait += record.mOrder.mLockWaitMs;
+            if (plume && flow.mFire && flow.mBurning && draw.mIndexCount)
+                mFires.emplace_back(flow.mBase * worldFromModel, flow.mHalf * scale);
             if (!draw.mIndexCount)
                 return;
             record.mMesh->upload(record.mVertices, record.mIndices, true, std::size_t(draw.mIndexCount / 6) * 4);
@@ -3530,7 +3804,8 @@ namespace MWRender
                         return LeafResult::Pending;
                 }
                 else if (particleSystem)
-                    particles(*particleSystem, leaf, draw);
+                    particles(*particleSystem, leaf, draw,
+                        mShadowCasting || sky ? EffectKind::Unknown : cached.mEffectKind);
                 else if (const auto skinned = request.mRig
                         ? mSkinning->mesh(static_cast<const SceneUtil::RigGeometry::RenderGeometry&>(*geometry), uvUnit)
                         : Render::MeshHandle{})
@@ -3620,6 +3895,10 @@ namespace MWRender
                         draw.mClusteredLights = false;
                     }
                 }
+                if (geometry && typeid(*geometry) == typeid(SceneUtil::SpellVolume))
+                    if (mShadowCasting || sky
+                        || !spellDraw(draw, static_cast<const SceneUtil::SpellVolume&>(*geometry), *leaf._modelview))
+                        return LeafResult::Dropped;
                 if (mPbrActive && !mShadowCasting && !particleSystem && geometry && draw.mLighting
                     && (draw.mTerrainLayer || draw.mBlend == Render::BlendMode::Opaque
                         || draw.mBlend == Render::BlendMode::Alpha))
@@ -3661,9 +3940,29 @@ namespace MWRender
                     draw.mDepthWrite = false;
                     draw.mVertexColorMode = 4;
                     draw.mUseVertexColor = true;
+                    const bool flame = Settings::shaders().mVulkanFlames
+                        && (cached.mEffectKind == EffectKind::Spark
+                            || (cached.mEffectKind == EffectKind::Flame && draw.mBlend == Render::BlendMode::Additive));
+                    const bool smoke = cached.mEffectKind == EffectKind::Smoke && Settings::shaders().mVulkanSmoke;
+                    if ((flame || smoke) && !mShadowCasting && !sky)
+                    {
+                        draw.mParticleStyle
+                            = flame ? Render::Draw::ParticleStyle::Flame : Render::Draw::ParticleStyle::Smoke;
+                        draw.mUVTransform = draw.mMaskUVTransform = draw.mUV2Transform = { 1, 0, 0, 0, 1, 0 };
+                        draw.mEmission = { static_cast<float>(std::fmod(mFrame.mSimulationTime, 3600.0)), 0, 0, 1 };
+                        draw.mSoftParticles = true;
+                        draw.mBlend = flame ? Render::BlendMode::PremultipliedAlpha : Render::BlendMode::Alpha;
+                        draw.mMaskTexture = mAirNoise;
+                        // Light falls on smoke (basic.vert).
+                        draw.mLighting = smoke;
+                    }
                 }
                 if (!mShadowCasting && !sky && !water && !particleSystem && geometry)
                     resolveSecondaryMaps(draw, cached, *geometry, uvUnit);
+                if (cached.mMagicForm != MagicForm::Texture && !mShadowCasting && !sky && !water
+                    && !request.mDistortion && draw.mParticleStyle == Render::Draw::ParticleStyle::Texture
+                    && Settings::shaders().mVulkanMagic)
+                    magicDraw(draw, cached.mMagicForm, particleSystem ? nullptr : geometry, uvUnit);
                 draw.mSky = sky;
                 draw.mShadows.reset();
                 if (!mShadowCasting && !sky && !water && !particleSystem && draw.mLighting)
@@ -3771,6 +4070,8 @@ namespace MWRender
                 }
                 if (mDepthReplay && request.mDepthSorted && !mShadowCasting && !request.mDistortion && !sky && !water
                     && !particleSystem && !draw.mInstances && draw.mDiffuse[3] >= 0.5f
+                    // The box of a spell would hide the world behind it from the culling.
+                    && draw.mParticleStyle == Render::Draw::ParticleStyle::Texture
                     && leaf.getDrawable()->getNodeMask() != Mask_ParticleSystem
                     && (draw.mBlend != Render::BlendMode::Opaque
                         || draw.mAlphaCompare != Render::AlphaCompare::Always || !draw.mDepthWrite))
@@ -3811,7 +4112,26 @@ namespace MWRender
                     replay.mFogEnd = 0;
                     mDepthReplay->push_back(std::move(replay));
                 }
+                if (mBloomOutput && !sky && !water && !terrain && !instanced && !request.mDistortion)
+                    bloomSource(draw, cached.mEffectKind, particleSystem != nullptr);
                 emit.mKeep = true;
+                if (cached.mShimmer[3] > 0 && !mShadowCasting && !sky && !water && !terrain && !instanced
+                    && !particleSystem && geometry && !request.mDistortion && draw.mDepthTest)
+                {
+                    if (draw.mPbr && draw.mLighting && cached.mShimmer[3] >= 2 && Settings::shaders().mVulkanMagic)
+                    {
+                        // Worked into its surface.
+                        const auto byte = [&](unsigned i) {
+                            return static_cast<unsigned>(std::lround(std::clamp(cached.mShimmer[i], 0.f, 1.f) * 255));
+                        };
+                        draw.mParticleStyle = Render::Draw::ParticleStyle::Enchantment;
+                        draw.mEnchantment = { static_cast<float>(std::fmod(mFrame.mSimulationTime, 3600.0)),
+                            cached.mShimmer[3] - 2 + (request.mRig ? 16.f : 0.f),
+                            static_cast<float>(byte(0) | byte(1) << 8 | byte(2) << 16) };
+                    }
+                    else
+                        shimmer(Render::Draw(draw), cached, draws);
+                }
                 return LeafResult::Emitted;
             }
             catch (const std::invalid_argument& error)
@@ -3822,6 +4142,136 @@ namespace MWRender
                     Log(Debug::Warning) << "Vulkan geometry: " << error.what();
             }
             return LeafResult::Pending;
+        }
+
+        // Draws the thing once more, only what shimmers over it.
+        void shimmer(Render::Draw over, const State& cached, std::vector<Render::Draw>& draws)
+        {
+            const bool own = cached.mShimmer[3] >= 2 && Settings::shaders().mVulkanMagic;
+            if (!own && !cached.mShimmerTexture)
+                return;
+            const bool solid = over.mBlend == Render::BlendMode::Opaque
+                && over.mAlphaCompare == Render::AlphaCompare::Always;
+            over.mParticleStyle = Render::Draw::ParticleStyle::Enchantment;
+            over.mMaskTexture = own ? mAirNoise : cached.mShimmerTexture;
+            over.mBlend = Render::BlendMode::PremultipliedAlpha;
+            over.mAlphaCompare = Render::AlphaCompare::Always;
+            over.mAlphaCutoff = 0;
+            over.mDepthWrite = over.mLighting = over.mUseVertexColor = false;
+            over.mDepthCompare = Render::AlphaCompare::LessEqual;
+            over.mVertexColorMode = 0;
+            over.mPbr = over.mTerrainBlend = over.mClusteredLights = over.mSoftParticles = false;
+            over.mClearDepthBefore = false;
+            over.mLights.reset();
+            over.mShadows.reset();
+            over.mLegacyMaps = {};
+            over.mLegacyUVChannels = {};
+            over.mPbrMaps = {};
+            over.mPbrUVChannels = {};
+            over.mTint = { 1, 1, 1, 1 };
+            over.mDiffuse = { cached.mShimmer[0], cached.mShimmer[1], cached.mShimmer[2], solid ? 1.f : 0.5f };
+            over.mEmission = { static_cast<float>(std::fmod(mFrame.mSimulationTime, 3600.0)), 0, 0, 1 };
+            over.mEmissiveMult = own ? cached.mShimmer[3] - 2 : 15;
+            if (mBloomOutput && own)
+                bloomSource(over, EffectKind::Unknown, false);
+            draws.push_back(std::move(over));
+        }
+
+        // False once it is over.
+        bool spellDraw(Render::Draw& draw, const SceneUtil::SpellVolume& spell, const osg::Matrixd& viewFromModel)
+        {
+            const double now = mFrame.mSimulationTime, start = spell.getStart() < 0 ? now : spell.getStart();
+            const auto& look = spell.getLook();
+            double age = std::max(0.0, now - start), gone = 0;
+            const bool lasting = spell.getDuration() <= 0;
+            if (!lasting)
+                gone = age / spell.getDuration();
+            else if (look.mPhase != SceneUtil::SpellVolume::Phase::Shield
+                && look.mPhase != SceneUtil::SpellVolume::Phase::Bolt)
+            {
+                // Lasting ones begin anew.
+                age = std::fmod(age, 2.2);
+                gone = age / 2.2;
+            }
+            const auto modelFromView = osg::Matrixd::inverse(viewFromModel);
+            if (gone >= 1 || !modelFromView.valid())
+                return false;
+            const osg::Vec3d eye = modelFromView.getTrans();
+            draw.mParticleStyle = Render::Draw::ParticleStyle::Volume;
+            draw.mMaskTexture = mAirNoise;
+            draw.mBlend = Render::BlendMode::PremultipliedAlpha;
+            draw.mSoftParticles = true;
+            draw.mLighting = draw.mUseVertexColor = false;
+            draw.mVertexColorMode = 0;
+            draw.mLights.reset();
+            draw.mShadows.reset();
+            draw.mAlphaCompare = Render::AlphaCompare::Always;
+            // The shader ends its rays where the scene begins.
+            draw.mDepthTest = draw.mDepthWrite = draw.mDoubleSided = false;
+            draw.mDiffuse = { look.mHue[0], look.mHue[1], look.mHue[2],
+                spell.getStrength() * static_cast<float>(lasting ? std::min(1.0, (now - start) * 3) : 1.0) };
+            draw.mAmbient = { static_cast<float>(eye.x()), static_cast<float>(eye.y()), static_cast<float>(eye.z()),
+                0 };
+            const float own
+                = 0.02f + 0.95f * static_cast<float>((reinterpret_cast<std::uintptr_t>(&spell) >> 5) % 1021) / 1021;
+            draw.mEmission = { static_cast<float>(std::fmod(now, 600.0)), static_cast<float>(age),
+                static_cast<float>(gone), 1 };
+            draw.mEmissiveMult
+                = static_cast<float>(static_cast<unsigned>(look.mSchool) * 8 + static_cast<unsigned>(look.mPhase)) + own;
+            return true;
+        }
+
+        // Whatever emits light is drawn again into the bloom's own image.
+        void bloomSource(const Render::Draw& draw, EffectKind kind, bool particles)
+        {
+            const bool map = !particles && (draw.mLegacyMaps[3] || (draw.mPbr && draw.mPbrMaps[3]));
+            // Materials that shine at full strength: lantern paper, lit windows,
+            // lava. Many ordinary ones are only brightened a little.
+            const bool shining = !particles && draw.mLighting && draw.mVertexColorMode != 1
+                && std::max({ draw.mEmission[0], draw.mEmission[1], draw.mEmission[2] }) * draw.mEmissiveMult >= 0.9f;
+            const bool named = kind != EffectKind::Unknown && kind != EffectKind::Smoke && kind != EffectKind::FireAsh
+                && (particles || draw.mBlend == Render::BlendMode::Additive);
+            const bool magic = draw.mParticleStyle > Render::Draw::ParticleStyle::Smoke;
+            if (!map && !shining && !named && !magic)
+                return;
+            auto& source = mBloomOutput->emplace_back(draw);
+            source.mBloom = Render::Draw::Bloom::Source;
+            // Dark and detail maps shape the light of the surface itself: the
+            // windows of Glow in the Dahrk are a plain gradient without theirs.
+            if (map)
+            {
+                source.mLegacyMaps = {};
+                source.mLegacyUVChannels = {};
+                const bool pbr = draw.mPbr && draw.mPbrMaps[3];
+                source.mLegacyMaps[3] = pbr ? draw.mPbrMaps[3] : draw.mLegacyMaps[3];
+                source.mLegacyUVChannels[3] = pbr ? draw.mPbrUVChannels[3] : draw.mLegacyUVChannels[3];
+            }
+            else if (shining)
+            {
+                // Less than full, or the paper of a lantern washes out.
+                constexpr float part = 0.55f;
+                source.mDiffuse = { part * draw.mEmission[0], part * draw.mEmission[1], part * draw.mEmission[2],
+                    draw.mDiffuse[3] };
+                source.mUseVertexColor = false;
+            }
+            // The alpha of a solid surface may hold anything.
+            if (!particles && draw.mBlend == Render::BlendMode::Opaque)
+                source.mTint[3] = 64;
+            source.mPbrMaps = {};
+            source.mPbrUVChannels = {};
+            if (draw.mParticleStyle == Render::Draw::ParticleStyle::Texture)
+                source.mMaskTexture = {}; // Else the noise its shape is made of.
+            source.mPbr = source.mLighting = source.mTerrainBlend = source.mSoftParticles = false;
+            source.mLights.reset();
+            source.mShadows.reset();
+            source.mClip = source.mClearDepthBefore = false;
+            // The shader looks at the scene's depth; the image has none.
+            source.mDepthTest = source.mDepthWrite = false;
+            source.mBlend = draw.mParticleStyle != Render::Draw::ParticleStyle::Texture
+                    && draw.mBlend == Render::BlendMode::PremultipliedAlpha
+                ? Render::BlendMode::PremultipliedAlpha
+                : Render::BlendMode::Additive;
+            source.mAlphaCompare = Render::AlphaCompare::Always;
         }
 
         // The drawable's bound as its cull saw it. A rig's is rewritten by
@@ -4037,6 +4487,8 @@ namespace MWRender
             std::vector<Render::Draw> mDistortion;
             // Depth-only replay draws for post-processing depth (window view).
             std::vector<Render::Draw> mDepthReplay;
+            // What emits light in the window view (bloomSource).
+            std::vector<Render::Draw> mBloom;
             DrawPlan mScenePlan, mDistortionPlan;
             const osgUtil::RenderStage* mStage = nullptr;
             std::optional<std::array<float, 4>> mClip;
@@ -4470,6 +4922,27 @@ namespace MWRender
             plan.mRanges.apply([&](std::size_t draw) { draws[draw].mClearDepthBefore = true; });
             if (mPhysicalSky && !mShadowCasting)
                 skyBehindWorld(draws);
+            if (!mShadowCasting && !mFrameUnderwater)
+                effectsOverWater(draws);
+        }
+
+        // Water is sorted by the middle of its plane, wherever that is, so it
+        // often covered fires and smoke before it. Above the surface nothing
+        // of these lies behind it.
+        static void effectsOverWater(std::vector<Render::Draw>& draws)
+        {
+            const auto world = std::find_if(
+                draws.begin(), draws.end(), [](const auto& draw) { return draw.mClearDepthBefore; });
+            const auto water = std::find_if(std::make_reverse_iterator(world), draws.rend(),
+                [](const auto& draw) { return draw.mWater; });
+            if (water == draws.rend())
+                return;
+            const auto effect = [](const Render::Draw& draw) {
+                return draw.mParticleStyle != Render::Draw::ParticleStyle::Texture;
+            };
+            const auto first = std::find_if(draws.begin(), water.base(), effect);
+            if (first != water.base())
+                std::stable_partition(first, water.base(), [&](const auto& draw) { return !effect(draw); });
         }
 
         // The physical sky costs too much to shade where the world covers it:
@@ -4559,7 +5032,11 @@ namespace MWRender
                 mStreamMaterialTextures = view.mStreamTextures;
                 mJitterActive = view.mWindow && mUpscaleActive;
                 mClusteredView = view.mWindow && mFrame.mClustered;
+                view.mBloom.clear();
+                mBloomOutput = view.mWindow && !mUpscaleActive && Settings::shaders().mVulkanBloom > 0 ? &view.mBloom
+                                                                                                    : nullptr;
                 assemble(view.mScenePlan, view.mDraws, view);
+                mBloomOutput = nullptr;
                 assemble(view.mDistortionPlan, view.mDistortion, view);
                 mJitterActive = false;
                 mClusteredView = false;
@@ -5261,7 +5738,7 @@ namespace MWRender
             for (const auto& transform : manager->getLights())
             {
                 auto* source = transform.mLightSource;
-                if (!source || source->getEmpty() || !(source->getRadius() > 0))
+                if (!source || source->getEmpty() || !source->getCastsShadows() || !(source->getRadius() > 0))
                     continue;
                 const auto& diffuse = source->getLight(frame)->getDiffuse();
                 // Negative (darkening) lights and nearly black lights cast nothing.
@@ -6054,6 +6531,9 @@ namespace MWRender
                 // In-game settings apply on the next frame without a restart.
                 auto* post = dynamic_cast<PostProcessor*>(camera->getUserData());
                 mFrameExterior = post && post->isExterior();
+                if (mFrameExterior)
+                    mFrameWind = std::clamp(
+                        static_cast<double>(MWBase::Environment::get().getWorld()->getWindSpeed()), 0.0, 1.0);
                 mFrameUnderwater = post && post->isUnderwater();
                 if (mFeatureCycle.active())
                 {
@@ -6356,6 +6836,8 @@ namespace MWRender
                     mPasses[windowPassIndex].mDraws = draws;
                 }
             }
+            if (windowViewIndex < mViewCount && windowPassIndex < mPasses.size())
+                appendBloom(mViews[windowViewIndex], windowPassIndex);
             // Interface colors and text remain outside the scene effects.
             {
                 PrepareTimer timer{ mPrepare.mOverlay };
@@ -6766,6 +7248,8 @@ namespace MWRender
         std::map<std::tuple<const osgParticle::ParticleSystem*, const osgUtil::RenderStage*, unsigned>, ParticleRecord>
             mParticleMeshes;
         std::map<const osgParticle::ParticleSystem*, unsigned> mParticleOccurrences;
+        std::map<std::pair<const osgParticle::ParticleSystem*, unsigned>, std::pair<std::uint64_t, RenderAssets::Plume>> mPlumes;
+        std::uint64_t mPlumesSwept = 0;
         const osgUtil::RenderStage* mCurrentStage = nullptr;
         std::shared_ptr<const Render::GroundcoverState> mGroundcoverState;
         std::uint64_t mGroundcoverFrame = 0;
@@ -6827,6 +7311,7 @@ namespace MWRender
         std::unordered_map<const osg::Uniform*, LightRecord> mLightSets;
         State mDefaultState;
         Render::TextureHandle mTransparent;
+        Render::TextureHandle mAirNoise{};
         std::vector<CapturedView> mViews;
         // Destination for transparent-bin depth replay draws while assembling
         // the window view (null elsewhere).
@@ -6844,6 +7329,7 @@ namespace MWRender
         std::map<const osg::Texture2D*, TargetRecord> mTargets;
         std::vector<Render::Draw> mGuiDraws;
         DrawPlan* mDistortionOutput = nullptr;
+        std::vector<Render::Draw>* mBloomOutput = nullptr;
         std::optional<osg::Matrixd>* mProjectionOutput = nullptr;
         std::optional<osg::Matrixd> mSkyProjection;
         std::vector<Render::TextureLevel> mLevels;
@@ -8035,6 +8521,88 @@ namespace MWRender
                 std::make_move_iterator(rain.end()));
         }
 
+        // [Shaders] vulkan bloom (bloom.glsl): what emits light, drawn into an
+        // image of half the window's size, blurred ever wider in smaller ones
+        // and laid over the finished scene.
+        void appendBloom(CapturedView& view, std::size_t scenePass)
+        {
+            if (view.mBloom.empty() || view.mViewport[2] < 64 || view.mViewport[3] < 64)
+                return;
+            const std::uint32_t width = view.mViewport[2], height = view.mViewport[3];
+            if (mBloomSize != std::array{ width, height })
+            {
+                releaseBloom();
+                Render::SamplerState sampler;
+                sampler.mWrapS = sampler.mWrapT = Render::TextureWrap::Clamp;
+                sampler.mUseMipmaps = false;
+                for (unsigned i = 0; i < mBloomImages.size(); ++i)
+                    mBloomImages[i] = backend().createRenderTarget(std::max(width >> (i + 1), 2u),
+                        std::max(height >> (i + 1), 2u), sampler, Render::TargetFormat::ColorRGBA16F, false);
+                mBloomSize = { width, height };
+            }
+            if (!mBloomQuad)
+            {
+                std::vector<Render::Vertex> vertices(4);
+                for (unsigned corner = 0; corner < 4; ++corner)
+                {
+                    const float x = corner == 1 || corner == 2 ? 1.f : 0.f, y = corner >= 2 ? 1.f : 0.f;
+                    vertices[corner].mPosition = { 2 * x - 1, 2 * y - 1, 0 };
+                    vertices[corner].mUV = { x, y };
+                }
+                mBloomQuad = quadMesh(vertices);
+            }
+            constexpr std::size_t levels = std::tuple_size_v<decltype(mBloomImages)>;
+            mBloomSteps.clear();
+            const auto step = [&](Render::Draw::Bloom kind, Render::TextureHandle from, float strength) {
+                auto& draw = mBloomSteps.emplace_back();
+                draw.mMesh = mBloomQuad->mHandle;
+                draw.mTexture = from;
+                draw.mBloom = kind;
+                draw.mTint = { strength, strength, strength, 1 };
+                draw.mUseVertexColor = false;
+                draw.mDoubleSided = true;
+                draw.mDepthTest = draw.mDepthWrite = false;
+                draw.mBlend
+                    = kind == Render::Draw::Bloom::Shrink ? Render::BlendMode::Opaque : Render::BlendMode::Additive;
+            };
+            for (std::size_t i = 1; i < levels; ++i)
+                step(Render::Draw::Bloom::Shrink, mBloomImages[i - 1], 1);
+            for (std::size_t i = levels - 1; i > 1; --i)
+                step(Render::Draw::Bloom::Grow, mBloomImages[i], 0.9f);
+            step(Render::Draw::Bloom::Show, mBloomImages[1], 0.75f * Settings::shaders().mVulkanBloom);
+
+            mPasses[scenePass].mBloomDepth = true;
+            auto environment = mPasses[scenePass].mEnvironment;
+            // The scene's other features need the scene's own data.
+            environment.mFeatures[0] = (environment.mFeatures[0] & Render::SceneFeature::PhysicalSky)
+                | (mPasses[scenePass].mTarget ? 0u : Render::SceneFeature::BloomWindow);
+            mPasses.push_back({ view.mBloom, mBloomImages[0], { 0, 0, 0, 0 }, true });
+            mPasses.back().mReversedDepth = view.mReversedDepth;
+            mPasses.back().mEnvironment = environment;
+            mPasses.back().mBloomSources = true;
+            mPasses.back().mLabel = "Bloom sources";
+            std::span<const Render::Draw> steps(mBloomSteps);
+            const auto pass = [&](Render::TextureHandle target, bool overwrite) {
+                mPasses.push_back({ steps.first(1), target, { 0, 0, 0, 0 }, overwrite });
+                mPasses.back().mLabel = "Bloom blur";
+                steps = steps.subspan(1);
+            };
+            for (std::size_t i = 1; i < levels; ++i)
+                pass(mBloomImages[i], true);
+            for (std::size_t i = levels - 1; i > 1; --i)
+                pass(mBloomImages[i - 1], false);
+            pass({}, false);
+            mPasses.back().mLabel = "Bloom";
+        }
+
+        void releaseBloom()
+        {
+            for (auto& image : mBloomImages)
+                if (image)
+                    backend().releaseTexture(std::exchange(image, {}));
+            mBloomSize = {};
+        }
+
         // After all else in the window's scene but the player's hands.
         void appendGlow(CapturedView& view)
         {
@@ -8106,6 +8674,11 @@ namespace MWRender
         std::shared_ptr<const Render::WaterLightFrame> mWaterLight;
         std::shared_ptr<const Render::RippleFrame> mRipples;
         osg::ref_ptr<osg::Texture2D> mCaustics, mWaterWaves;
+        // The bloom's images, each half as wide as the one before.
+        std::array<Render::TextureHandle, 6> mBloomImages{};
+        std::array<std::uint32_t, 2> mBloomSize{};
+        std::unique_ptr<GpuRainMesh> mBloomQuad;
+        std::vector<Render::Draw> mBloomSteps;
         // Tiles of the window for the glow of lamps and the lens flare.
         std::unique_ptr<GpuRainMesh> mGlowMesh;
         bool mNativeGlow = false;
@@ -8130,6 +8703,10 @@ namespace MWRender
 
         // Per-frame settings snapshot (wareya PBR, parallax, terrain blending).
         bool mFrameExterior = false;
+        double mFrameWind = 0;
+        // Where fires burn, in the world, and half their width.
+        std::vector<std::pair<osg::Vec3d, double>> mFires, mFiresBefore;
+        std::uint64_t mFiresSerial = 0;
         // The camera is below the water surface this frame (fog.glsl's rule).
         bool mFrameUnderwater = false;
         // Water on the lens (prepareSplashLens).

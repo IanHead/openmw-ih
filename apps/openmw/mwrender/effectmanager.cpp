@@ -105,6 +105,13 @@ namespace MWRender
 
         mResourceSystem->getSceneManager()->setUpNormalsRTForStateSet(node->getOrCreateStateSet(), false);
 
+        if (replaceSpellModel(*trans, *node, model.value(), effect.mMaxControllerLength, loop, scale))
+        {
+            // Its light falls into view though it may be out of it.
+            trans->setUpdateCallback(nullptr);
+            trans->setCullCallback(nullptr);
+        }
+
         mEffects.push_back(std::move(effect));
     }
 

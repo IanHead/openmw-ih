@@ -40,6 +40,7 @@ namespace RenderAssets
         DiffuseMap,
         DistortionStrength,
         EmissiveMap,
+        EnvMapColor,
         FogColor,
         FogEnd,
         FogStart,

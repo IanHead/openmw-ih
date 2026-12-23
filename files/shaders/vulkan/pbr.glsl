@@ -197,6 +197,7 @@ uint pbrMapUVChannel(uint index)
 
 // The PBR lighting model: the port of wareya's OpenMW-PBR (pbrwareya.glsl).
 #include "wetsurface.glsl"
+#include "enchantsurface.glsl"
 
 vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, mat2 tertiary, vec3 dx, vec3 dy)
 {
@@ -272,6 +273,9 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, mat2 t
         sceneDistantLand.open *= distantCragRelief(viewPosition, dx, dy, normal, s.roughness);
     sceneAmbientOcclusion *= sceneDistantLand.open;
 
+    vec3 enchantment = vec3(0.0), film = vec3(0.0);
+    if (mapData.w == 12u)
+        enchantment = enchantSurface(s, albedo, normal, film);
     s.albedo = albedo;
     s.vertexColor = color.rgb;
     s.ambientColor = sunDiffuseColor * data.tint.rgb;
@@ -280,6 +284,7 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, mat2 t
     s.indoors = (fog.features.x & 1u) != 0u;
     s.f90 = vec3(1.0) + specularTint;
     s.f0 = mix(vec3(0.04) * s.f90, max(vec3(0.01), albedo), s.metallicity);
+    s.f0 = max(s.f0, film);
 
     // Sun visibility (cascade filtering, parallax self-shadowing) is only read
     // where the sun contributes: wpbrLight returns before using it on surfaces
@@ -308,6 +313,6 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, mat2 t
         vec3 glow = samplePbr(pbrEmissive, primary, secondary, tertiary, pbrMapUVChannel(3u)).rgb;
         result += (flags & 8192u) != 0u ? glow : decodeSrgb(glow);
     }
-    result = max(result, vec3(0.0));
+    result = max(result + enchantment, vec3(0.0));
     return (flags & 4096u) != 0u ? encodeSrgb(result) : result;
 }

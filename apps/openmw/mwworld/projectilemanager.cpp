@@ -334,6 +334,9 @@ namespace MWWorld
         state.mNode->accept(assignVisitor);
 
         MWRender::overrideFirstRootTexture(texture, mResourceSystem, *projectile);
+        // Arrows and the like keep their model.
+        if (createLight)
+            MWRender::replaceSpellModel(*state.mNode, *projectile, model.value(), 0, true);
     }
 
     void ProjectileManager::update(State& state, float duration)

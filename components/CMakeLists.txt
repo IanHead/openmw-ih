@@ -155,7 +155,7 @@ add_component_dir (sceneutil
     detourdebugdraw navmesh agentpath animblendrules shadow mwshadowtechnique recastmesh shadowsbin osgacontroller rtt
     screencapture depth color riggeometryosgaextension extradata unrefqueue lightcommon clearcolor
     enhancedsettings occlusiontraversal screencoverage occlusioncallback occlusionorder occlusionplan viewpreparation paginganalysis renderstageinventory occlusionpreparation
-    cullsafeboundsvisitor keyframe nodecallback templateref textkeymap userdata glextensions fog texmat material occlusionculling shadowcasterculling
+    cullsafeboundsvisitor keyframe nodecallback templateref textkeymap userdata glextensions fog texmat material occlusionculling shadowcasterculling spellvolume
     )
 
 add_component_dir (nif

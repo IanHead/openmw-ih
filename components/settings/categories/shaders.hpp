@@ -76,6 +76,10 @@ namespace Settings
             makeClampSanitizerFloat(0, 1) };
         SettingValue<float> mVulkanWaterFoam{ mIndex, "Shaders", "vulkan water foam", makeClampSanitizerFloat(0, 1) };
         SettingValue<float> mVulkanLightGlow{ mIndex, "Shaders", "vulkan light glow", makeClampSanitizerFloat(0, 2) };
+        SettingValue<float> mVulkanBloom{ mIndex, "Shaders", "vulkan bloom", makeClampSanitizerFloat(0, 2) };
+        SettingValue<bool> mVulkanFlames{ mIndex, "Shaders", "vulkan flames" };
+        SettingValue<bool> mVulkanSmoke{ mIndex, "Shaders", "vulkan smoke" };
+        SettingValue<bool> mVulkanMagic{ mIndex, "Shaders", "vulkan magic" };
         SettingValue<bool> mVulkanLightGlowShadows{ mIndex, "Shaders", "vulkan light glow shadows" };
         SettingValue<float> mVulkanLensFlare{ mIndex, "Shaders", "vulkan lens flare", makeClampSanitizerFloat(0, 2) };
         SettingValue<float> mVulkanSunGlare{ mIndex, "Shaders", "vulkan sun glare", makeClampSanitizerFloat(0, 2) };

@@ -1577,6 +1577,54 @@
                                         <UserString key="VStretch" value="false"/>
                                         <Widget type="AutoSizedButton" skin="MW_Button">
                                             <UserString key="SettingCategory" value="Shaders"/>
+                                            <UserString key="SettingName" value="vulkan flames"/>
+                                            <UserString key="SettingType" value="CheckButton"/>
+                                        </Widget>
+                                        <Widget type="AutoSizedTextBox" skin="SandText">
+                                            <Property key="Caption" value="#{OMWEngine:VulkanFlames}"/>
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanFlamesTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+
+                                    <Widget type="HBox" align="Stretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <UserString key="VStretch" value="false"/>
+                                        <Widget type="AutoSizedButton" skin="MW_Button">
+                                            <UserString key="SettingCategory" value="Shaders"/>
+                                            <UserString key="SettingName" value="vulkan smoke"/>
+                                            <UserString key="SettingType" value="CheckButton"/>
+                                        </Widget>
+                                        <Widget type="AutoSizedTextBox" skin="SandText">
+                                            <Property key="Caption" value="#{OMWEngine:VulkanSmoke}"/>
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanSmokeTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+
+                                    <Widget type="HBox" align="Stretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <UserString key="VStretch" value="false"/>
+                                        <Widget type="AutoSizedButton" skin="MW_Button">
+                                            <UserString key="SettingCategory" value="Shaders"/>
+                                            <UserString key="SettingName" value="vulkan magic"/>
+                                            <UserString key="SettingType" value="CheckButton"/>
+                                        </Widget>
+                                        <Widget type="AutoSizedTextBox" skin="SandText">
+                                            <Property key="Caption" value="#{OMWEngine:VulkanMagic}"/>
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanMagicTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+
+                                    <Widget type="HBox" align="Stretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <UserString key="VStretch" value="false"/>
+                                        <Widget type="AutoSizedButton" skin="MW_Button">
+                                            <UserString key="SettingCategory" value="Shaders"/>
                                             <UserString key="SettingName" value="vulkan rain lens drops"/>
                                             <UserString key="SettingType" value="CheckButton"/>
                                         </Widget>
@@ -1735,6 +1783,29 @@
                                         <UserString key="SettingMax" value="2"/>
                                         <UserString key="SettingLabelWidget" value="VulkanLightGlowText"/>
                                         <UserString key="SettingLabelCaption" value="VulkanLightGlowValue"/>
+                                    </Widget>
+
+                                    <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Widget type="TextBox" skin="SandText" position_real="0 0 1 1" align="Stretch" name="VulkanBloomText">
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanBloomTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+                                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 0 0 18" align="HStretch Top">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Property key="Range" value="41"/>
+                                        <Property key="Page" value="1"/>
+                                        <Property key="WheelPage" value="1"/>
+                                        <UserString key="SettingType" value="Slider"/>
+                                        <UserString key="SettingCategory" value="Shaders"/>
+                                        <UserString key="SettingName" value="vulkan bloom"/>
+                                        <UserString key="SettingValueType" value="Float"/>
+                                        <UserString key="SettingMin" value="0"/>
+                                        <UserString key="SettingMax" value="2"/>
+                                        <UserString key="SettingLabelWidget" value="VulkanBloomText"/>
+                                        <UserString key="SettingLabelCaption" value="VulkanBloomValue"/>
                                     </Widget>
 
                                     <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">

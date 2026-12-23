@@ -5,8 +5,11 @@
 
 #include <osg/NodeCallback>
 
+#include <string_view>
+
 namespace osg
 {
+    class Group;
     class Node;
 }
 
@@ -36,6 +39,13 @@ namespace MWRender
     };
 
     bool shouldAddMSAAIntermediateTarget();
+
+    // Hides one of the game's spell models and has a shader draw a new effect in its place (SceneUtil::SpellVolume).
+    // Any other model stays. length: how long the original lasts in seconds; scale: that of the parent;
+    // worn: stays on somebody for as long as an effect works on them.
+    // Returns whether it did.
+    bool replaceSpellModel(osg::Group& parent, osg::Node& original, std::string_view model, double length, bool loop,
+        float scale = 1.f, bool worn = false);
 }
 
 #endif

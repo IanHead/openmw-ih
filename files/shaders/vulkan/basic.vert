@@ -344,10 +344,11 @@ void main()
     // surfaces in those passes need neither a view transform nor normalized
     // normals; fog already uses reciprocal clip W in the fragment shader.
     // The physical sky's fog (vaiofog.glsl) needs every surface's position.
-    viewPosition = litSurface || clipping || softSurface || surfaceShader == 1u || surfaceShader == 2u
+    bool shimmer = data.mapData.w == 12u && (surfaceShader == 0u || surfaceShader == 5u || surfaceShader == 22u);
+    viewPosition = litSurface || shimmer || clipping || softSurface || surfaceShader == 1u || surfaceShader == 2u || surfaceShader == 22u
             || fog.heightFog.x > 0.0 || (fog.features.x & 128u) != 0u
         ? (data.viewFromModel * vec4(modelPosition, 1.0)).xyz : vec3(0.0);
-    viewNormal = litSurface || softSurface || surfaceShader == 1u || (writeNormals && surfaceShader != 2u)
+    viewNormal = litSurface || shimmer || softSurface || surfaceShader == 1u || (writeNormals && surfaceShader != 2u)
         ? safeNormal(mat3(data.normalFromModel) * modelNormal) : vec3(0.0, 0.0, 1.0);
     if (receivesShadows)
     {
@@ -364,9 +365,32 @@ void main()
     sunSpecularColor = emission;
     specularColor = specular;
 #else
+#ifndef INSTANCED
+    if ((surfaceShader == 0u || surfaceShader == 5u || surfaceShader == 22u) && data.mapData.w == 1u)
+        sunDiffuseColor = inNormal; // Its place in the fire (fireandsmoke.glsl).
+    if ((surfaceShader == 0u || surfaceShader == 5u || surfaceShader == 22u) && data.mapData.w >= 11u)
+        sunDiffuseColor = modelPosition; // spell.glsl, enchant.glsl
+#endif
     if (surfaceShader == 1u || surfaceShader == 2u || (data.lighting.z & 1u) == 0u)
         return;
 
+#ifndef INSTANCED
+    // Smoke (fireandsmoke.glsl) takes light from every side.
+    if ((surfaceShader == 0u || surfaceShader == 5u) && data.mapData.w == 2u)
+    {
+        // A whole plume: by the light in its middle, not at its quad's rim.
+        vec3 lit = viewPosition;
+        if (inUV2.y < 0.0)
+            lit.x += (inUV.x * 2.0 - 1.0) * inUV2.y * inUV2.x;
+        vec3 lamps = rainLamps(data, lit, pointLightRange(data.lighting, lit), 24u);
+        specularColor = min(data.sunAmbient.rgb + 0.15 * data.sunDiffuse.rgb + 0.7 * lamps, vec3(1.2));
+        skyDiffuse = vec4(min(data.sunDiffuse.rgb, vec3(1.2)), 0.0);
+        // Its place in the cloud, and the way to the sun or, without one, up.
+        sunDiffuseColor = inNormal;
+        sunSpecularColor = dot(data.sunDiffuse.rgb, vec3(1.0)) > 0.03 ? safeNormal(data.sunPosition.xyz) : fog.worldUp.xyz;
+        return;
+    }
+#endif
     vec3 position = viewPosition;
     vec3 normal = viewNormal;
     bool hasSpecular = data.specular.w > 0.0 && any(notEqual(specular, vec3(0.0)));

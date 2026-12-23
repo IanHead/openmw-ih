@@ -143,6 +143,7 @@ namespace SceneUtil
         size_t mLastAppliedFrame;
 
         bool mEmpty = false;
+        bool mCastsShadows = true;
 
     public:
         META_Node(SceneUtil, LightSource)
@@ -174,6 +175,10 @@ namespace SceneUtil
         void setEmpty(bool empty) { mEmpty = empty; }
 
         bool getEmpty() const { return mEmpty; }
+
+        /// Brief lights should not take a shadow map from a lamp that stays.
+        void setCastsShadows(bool casts) { mCastsShadows = casts; }
+        bool getCastsShadows() const { return mCastsShadows; }
 
         /// Get the Light safe for modification in the given frame.
         /// @par May be used externally to animate the light's color/attenuation properties,
