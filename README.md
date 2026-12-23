@@ -89,6 +89,10 @@ shaders and can't load them.
 - **Glow and lens flare** in the scene itself, so leaves and cloth cover them properly.
 - **Calmer flames** and **terrain blending**, which fades rocks and buildings into the ground.
 - **Ambient occlusion** for about 0.4 ms outdoors.
+- **Darker interiors** from a slider, *Maximum Interior Brightness* under Video > Lights. It lowers the background light
+  of bright rooms and keeps its colour, with either renderer. If all you want is darker interiors, that is enough, with
+  no plugin to generate again when your mods change. To change the lamps themselves, such as their colour or reach, use
+  [S3LightFixes](https://github.com/DreamWeave-MP/S3LightFixes).
 
 ### Sky and weather
 
