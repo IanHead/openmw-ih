@@ -13,9 +13,7 @@ is still experimental and has to be switched on; the OpenGL renderer remains the
 
 ![Sunset over Balmora, with rays of sun between the clouds](enhanced/docs/images/sky-sunset.jpg)
 
-| Fair weather | Thunderstorm |
-|---|---|
-| ![Clouds over the hills at noon](enhanced/docs/images/sky-noon.jpg) | ![Rain under heavy cloud](enhanced/docs/images/sky-storm.jpg) |
+*The pictures show the next release, which is on its way.*
 
 Contents: [How it differs from OpenMW](#how-it-differs-from-openmw) · [Trade-offs](#trade-offs) ·
 [Using it](#using-it) · [Building on Linux](#building-on-linux) · [Credits](#credits) · [Licence](#licence)
@@ -82,6 +80,8 @@ since then has made it faster outdoors. The physical sky and rain came later sti
 
 ### Lighting and materials
 
+![Lamp shadows and glow, off and on](enhanced/docs/images/lamps.gif)
+
 - **Physically based shading** for every lit surface, ported from wareya's
   [OpenMW-PBR](https://github.com/wareya/OpenMW-PBR), with parallax occlusion mapping. Most Morrowind textures have no
   PBR data, so a model that estimates roughness sensibly mattered more than one that needs new assets. A second
@@ -97,6 +97,10 @@ since then has made it faster outdoors. The physical sky and rain came later sti
 
 ### Sky and weather
 
+![Sky, off and on](enhanced/docs/images/sky.gif)
+
+![Rain and wet ground, off and on](enhanced/docs/images/rain.gif)
+
 - **Atmosphere** ported from VAIO in Rafael's Shader Pack. Building it into the renderer lets fog, water and lighting
   share one sky, and costs less than a separate post-processing pass.
 - **Clouds from photographs.** Procedural and ray-marched clouds were tried first, and looked like flat layers or cost
@@ -109,10 +113,15 @@ since then has made it faster outdoors. The physical sky and rain came later sti
 - **Mist** drifts through valleys and over water in the distance, and clouds gather around mountains. It hides how simple
   distant land is and adds depth. Soft sprites rather than ray marching, placed by a map of the world from above.
   Mountains are found by how far they rise above the land around them, so small and large ones both work.
+
+![Mist indoors, off and on](enhanced/docs/images/indoor-mist.gif)
+
 - **Mist indoors** lies on the floors of caves, tombs, sewers and ruins, lit by nearby lamps. The fork tells these places
   from homes and shops by the pieces they are built of, so it works with new places from mods too, but it can guess wrong.
 
 ### Distant land
+
+![Distant land, off and on](enhanced/docs/images/distant-land.gif)
 
 Past the reach of the shadow maps, Morrowind's hills look like smooth clay, most of all at dawn and dusk.
 
@@ -135,6 +144,8 @@ Wet ground costs more as well: about 2 ms over land at dusk after rain. `vulkan 
 `vulkan wet surfaces = false` under `[Shaders]` turn these off.
 
 ### Water
+
+![Water, off and on](enhanced/docs/images/water.gif)
 
 Reflections can be planar (the scene drawn twice), screen-space, or a mix of the two, which is the default. A mix avoids
 most of the cost of the second drawing while still reflecting what is off screen.
