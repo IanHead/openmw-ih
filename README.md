@@ -78,6 +78,21 @@ So Vulkan is faster for the same picture, and spends that lead when the heavier 
 since then has made it faster outdoors. The physical sky and rain came later still, and cost more again; see
 [Sky and weather](#sky-and-weather).
 
+### Why effects are built in
+
+Several effects here began as other people's shaders. They work well as mods in OpenMW, and the links below lead to the
+originals. They were brought into the renderer for two reasons.
+
+- **Speed.** Post-processing shaders each run over the whole screen, after everything is drawn. The set used while this
+  fork was developed took 5 to 6 ms a frame at 3440x1440. Inside the renderer, effects can share their work, skip what
+  is hidden, and do some of it once per frame instead of once per pixel.
+- **Fewer glitches.** A post-processing shader sees only the finished picture and one depth per pixel, so fog left dark
+  rectangles around leaves and glass. It also can't tell the water, lamps or distant land what the sky looks like. Built
+  in, they all use the same sky and fog.
+
+Mods that replace OpenMW's own shader files, as water mods do, are written for OpenGL. The Vulkan renderer has its own
+shaders and can't load them.
+
 ### Lighting and materials
 
 ![Lamp shadows and glow, off and on](enhanced/docs/images/lamps.gif)
@@ -108,8 +123,7 @@ Commons contributors ([all of them](files/data/textures/omw/sky/CREDITS.md)).
 The wet ground is based on [Wetness Effects](https://www.nexusmods.com/skyrimspecialedition/mods/112739)
 from Skyrim's Community Shaders, by riverwood, doodlez and profjack.
 
-- **Atmosphere.** Building it into the renderer lets fog, water and lighting
-  share one sky, and costs less than a separate post-processing pass.
+- **Atmosphere.** One sky colours the fog, the water and the light on the ground.
 - **Clouds from photographs.** Procedural and ray-marched clouds were tried first, and looked like flat layers or cost
   too much. The photographs are split beforehand into how opaque and how bright each cloud is, then lit by the game's
   own sun, sky and moons. Clouds near the horizon fade into the same colour as distant land.
@@ -235,7 +249,7 @@ Where things are:
 - [wareya](https://github.com/wareya/OpenMW-PBR), for OpenMW-PBR ([details](files/shaders/vulkan/PBR-CREDITS.md)).
 - [Rafael's Shader Pack](https://www.nexusmods.com/morrowind/mods/53667), whose VAIO shader the atmosphere, fog, star map and
   moons are ported from, and whose water shader and normal map the waves and foam come from (GPLv3). VAIO's atmosphere
-  model is by Fernando García Liñán (MIT).
+  model is by Fernando García Liñán (MIT), after Sébastien Hillaire's 2020 paper.
 - [Poly Haven](https://polyhaven.com) and photographers on Wikimedia Commons, for the clouds
   ([full list](files/data/textures/omw/sky/CREDITS.md)).
 - riverwood, doodlez and profjack, for [Wetness Effects](https://www.nexusmods.com/skyrimspecialedition/mods/112739) in
