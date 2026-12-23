@@ -142,7 +142,7 @@ target_include_directories(openmw_ffx
         "${FFX_SDK_DIR}/src/components"
         "${FFX_SHADER_OUT}")
 target_compile_definitions(openmw_ffx PRIVATE FFX_FSR3UPSCALER FFX_FI FFX_OF)
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     target_compile_definitions(openmw_ffx PUBLIC FFX_GCC)
     # AMD's sources are not warning-clean under GCC/Clang; keep the OpenMW build log readable.
     target_compile_options(openmw_ffx PRIVATE -include "${CMAKE_CURRENT_SOURCE_DIR}/omw/ffx_linux_compat.h" -w)

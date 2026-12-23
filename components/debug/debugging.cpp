@@ -27,7 +27,7 @@
 #include <components/files/conversion.hpp>
 #include <components/misc/windows.hpp>
 
-#include <Knownfolders.h>
+#include <KnownFolders.h>
 
 #pragma push_macro("FAR")
 #pragma push_macro("NEAR")
