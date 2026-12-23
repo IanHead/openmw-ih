@@ -721,6 +721,7 @@ namespace SceneUtil
         , mActorFade(copy.mActorFade)
         , mLastAppliedFrame(copy.mLastAppliedFrame)
         , mCastsShadows(copy.mCastsShadows)
+        , mSpellHollow(copy.mSpellHollow)
     {
         mId = sLightId++;
     }

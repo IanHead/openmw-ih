@@ -275,7 +275,11 @@ vec3 shadePbr(vec4 base, inout vec3 normal, mat2 primary, mat2 secondary, mat2 t
 
     vec3 enchantment = vec3(0.0), film = vec3(0.0);
     if (mapData.w == 12u)
-        enchantment = enchantSurface(s, albedo, normal, film);
+    {
+        mat3 turn = mat3(data.viewFromModel);
+        vec3 model = transpose(turn) * (viewPosition - data.viewFromModel[3].xyz) / max(dot(turn[0], turn[0]), 1e-6);
+        enchantment = enchantSurface(enchantPlace(model, pbrSurfaceUV), pbrSurfaceUV, s, albedo, normal, film);
+    }
     s.albedo = albedo;
     s.vertexColor = color.rgb;
     s.ambientColor = sunDiffuseColor * data.tint.rgb;

@@ -47,7 +47,17 @@ vec4 bloomSource()
             place.y = 1.0 - place.y;
         ivec2 size = textureSize(opaqueSceneDepth, 0);
         vec4 spell = spellVolume(texelFetch(opaqueSceneDepth, clamp(ivec2(place * vec2(size)), ivec2(0), size - 1), 0).r, 14.0);
-        return vec4(spell.rgb * (uint(skyMoon.w) >> 3u == 3u ? 0.0 : 0.45), spell.a); // Poison is dirt.
+        return vec4(spell.rgb * (uint(skyMoon.w) >> 3u == 3u ? 0.0 : uint(skyMoon.w) >> 3u == 8u ? 0.15 : 0.45), spell.a); // Poison is dirt.
+    }
+    if (mapData.w == 12u && skyMoon.w > 15.5)
+    {
+        // Worked into a surface: the light it gives off, and nothing else of it.
+        WareyaSurface s;
+        s.metallicity = 0.0;
+        s.roughness = 1.0;
+        vec3 albedo = vec3(0.0), film, normal = normalize(viewNormal);
+        vec3 light = enchantSurface(enchantPlace(sunDiffuseColor, uv), uv, s, albedo, normal, film);
+        return vec4(min(light, vec3(1.5)) * visible * 0.9, 0.0);
     }
     if (mapData.w == 12u)
         return vec4(enchantShimmer().rgb * visible * (skyMoon.w > 14.5 ? 0.0 : 0.5), 0.0);

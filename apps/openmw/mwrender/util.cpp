@@ -145,12 +145,12 @@ namespace MWRender
             return false;
         const bool lasting = loop || look->mPhase == Phase::Bolt || look->mPhase == Phase::Shield;
         // Nobody wants to stand in fireworks all day.
-        const float strength = worn && look->mPhase != Phase::Shield ? 0.09f : worn ? 0.6f : 1.f;
+        const float strength = worn && look->mPhase != Phase::Shield ? 0.045f : worn ? 0.6f : 1.f;
         osg::ref_ptr<SceneUtil::SpellVolume> volume = new SceneUtil::SpellVolume(
             *look, lasting ? 0 : std::min(length, look->mPhase == Phase::Area ? 1.7 : 1.4), strength);
         osg::Matrixf place;
         // How far its light reaches and how strong it is.
-        float reach = 380, power = 1.1f, high = 80;
+        float reach = 380, power = 1.1f, high = 80, hollow = 90;
         switch (look->mPhase)
         {
             case Phase::Cast:
@@ -170,13 +170,16 @@ namespace MWRender
                 place = osg::Matrixf::scale(radius, radius, radius);
                 reach = std::clamp(radius * scale * 3.5f, 400.f, 1100.f);
                 power = 1.6f;
-                high = 0;
+                // Off the ground, or it would only graze it.
+                high = radius * 0.45f;
+                hollow = 30;
                 break;
             }
             case Phase::Bolt:
                 place = osg::Matrixf::scale(95, 95, 95);
                 reach = 420;
                 high = 0;
+                hollow = 45;
                 break;
         }
         osg::ref_ptr<osg::MatrixTransform> stand = new osg::MatrixTransform(place);
@@ -193,10 +196,13 @@ namespace MWRender
         osg::ref_ptr<SceneUtil::LightSource> source = new SceneUtil::LightSource;
         source->setNodeMask(Mask_Lighting);
         source->setRadius(reach);
-        source->setCastsShadows(false);
+        source->setCastsShadows(!worn);
+        source->setSpell(hollow);
         source->setLight(light);
         source->addUpdateCallback(new SpellLight(
-            *volume, power * strength * (look->mSchool == SceneUtil::SpellVolume::School::Poison ? 0.18f : 1.f)));
+            *volume, power * strength * (look->mSchool == SceneUtil::SpellVolume::School::Poison ? 0.18f
+                    : look->mSchool == SceneUtil::SpellVolume::School::Drain ? 0.45f
+                                                                          : 1.f)));
         osg::ref_ptr<osg::MatrixTransform> lamp = new osg::MatrixTransform(osg::Matrixf::translate(0, 0, high));
         lamp->addChild(source);
         parent.addChild(lamp);

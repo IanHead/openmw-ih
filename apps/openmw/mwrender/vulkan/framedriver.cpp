@@ -4128,6 +4128,12 @@ namespace MWRender
                         draw.mEnchantment = { static_cast<float>(std::fmod(mFrame.mSimulationTime, 3600.0)),
                             cached.mShimmer[3] - 2 + (request.mRig ? 16.f : 0.f),
                             static_cast<float>(byte(0) | byte(1) << 8 | byte(2) << 16) };
+                        if (mBloomOutput)
+                        {
+                            Render::Draw glow(draw);
+                            glow.mEmissiveMult = 16; // bloom.glsl: not laid over it.
+                            bloomSource(glow, EffectKind::Unknown, false);
+                        }
                     }
                     else
                         shimmer(Render::Draw(draw), cached, draws);
@@ -4210,6 +4216,11 @@ namespace MWRender
             draw.mDepthTest = draw.mDepthWrite = draw.mDoubleSided = false;
             draw.mDiffuse = { look.mHue[0], look.mHue[1], look.mHue[2],
                 spell.getStrength() * static_cast<float>(lasting ? std::min(1.0, (now - start) * 3) : 1.0) };
+            // Filth has no light of its own: that of the scene instead of a hue.
+            if (look.mSchool == SceneUtil::SpellVolume::School::Poison
+                && look.mPhase != SceneUtil::SpellVolume::Phase::Shield)
+                for (unsigned i = 0; i < 3; ++i)
+                    draw.mDiffuse[i] = std::clamp(draw.mSunAmbient[i] + 0.45f * draw.mSunDiffuse[i], 0.22f, 1.1f);
             draw.mAmbient = { static_cast<float>(eye.x()), static_cast<float>(eye.y()), static_cast<float>(eye.z()),
                 0 };
             const float own
@@ -5279,6 +5290,7 @@ namespace MWRender
             const SceneUtil::LightSource* mSource = nullptr;
             osg::Vec3d mWorld;
             double mRadius = 0;
+            float mHollow = 0;
             float mStrength = 0;
             // Shadow caching per cube face: a face stays valid while the light,
             // the casters it sees and their transforms are unchanged. A moving
@@ -5716,9 +5728,10 @@ namespace MWRender
             frustum.setToUnitFrustum();
             frustum.transformProvidingInverse(mViewer.getCamera()->getViewMatrix()
                 * mViewer.getCamera()->getProjectionMatrix());
-            const unsigned limit = pointShadowLimit();
+            // Spells have slots of their own after those of lasting lights.
+            const unsigned limit = pointShadowLimit(), rows = pointShadowRows();
             // Lowering the count frees slots beyond it (their atlas rows go away).
-            for (unsigned i = limit; i < mPointSlots.size(); ++i)
+            for (unsigned i = rows; i < mPointSlots.size(); ++i)
             {
                 mPointSlots[i].mSource = nullptr;
                 mPointSlots[i].mStrength = 0;
@@ -5758,9 +5771,16 @@ namespace MWRender
                     score *= 1.5;
                 mPointCandidates.push_back({ source, position, radius, visible ? score : 0.0 });
             }
-            const auto wanted = std::min<std::size_t>(limit, mPointCandidates.size());
-            std::partial_sort(mPointCandidates.begin(), mPointCandidates.begin() + wanted, mPointCandidates.end(),
-                [](const auto& a, const auto& b) { return a.mScore > b.mScore; });
+            std::sort(mPointCandidates.begin(), mPointCandidates.end(), [](const auto& a, const auto& b) {
+                return a.mSource->isSpell() != b.mSource->isSpell() ? b.mSource->isSpell() : a.mScore > b.mScore;
+            });
+            // The best of each kind first.
+            const std::size_t lasting = std::count_if(mPointCandidates.begin(), mPointCandidates.end(),
+                [](const auto& candidate) { return !candidate.mSource->isSpell(); });
+            if (lasting > limit)
+                mPointCandidates.erase(mPointCandidates.begin() + limit, mPointCandidates.begin() + lasting);
+            const std::size_t wanted
+                = std::min<std::size_t>(std::min<std::size_t>(lasting, limit) + rows - limit, mPointCandidates.size());
             const auto desired = [&](const SceneUtil::LightSource* source) {
                 for (std::size_t i = 0; i < wanted; ++i)
                     if (mPointCandidates[i].mSource == source && mPointCandidates[i].mScore > 0)
@@ -5808,15 +5828,18 @@ namespace MWRender
                     || std::any_of(mPointSlots.begin(), mPointSlots.end(),
                         [&](const auto& slot) { return slot.mSource == candidate.mSource; }))
                     continue;
-                const auto end = mPointSlots.begin() + limit;
-                const auto free = std::find_if(mPointSlots.begin(), end, [](const auto& slot) { return !slot.mSource; });
+                const bool spell = candidate.mSource->isSpell();
+                const auto begin = mPointSlots.begin() + (spell ? limit : 0);
+                const auto end = mPointSlots.begin() + (spell ? rows : limit);
+                const auto free = std::find_if(begin, end, [](const auto& slot) { return !slot.mSource; });
                 if (free == end)
-                    break; // Waits for an outgoing light to finish fading.
+                    continue; // Waits for an outgoing light to finish fading.
                 free->mSource = candidate.mSource;
                 free->mClean = false;
                 free->mWorld = candidate.mPosition;
                 free->mRadius = candidate.mRadius;
-                free->mStrength = elapsed > 0 ? 0.f : 1.f;
+                free->mStrength = elapsed > 0 && !spell ? 0.f : 1.f;
+                free->mHollow = spell ? candidate.mSource->getSpellHollow() : 0.f;
                 // A reassigned row must render every face for the new light
                 // before any tile can be reused.
                 free->mRenderedSignature = {};
@@ -5890,7 +5913,7 @@ namespace MWRender
         // rows of 512-pixel faces would be a ~100 MiB depth image.
         void ensurePointAtlas(unsigned faceSize)
         {
-            const unsigned rows = pointShadowLimit();
+            const unsigned rows = pointShadowRows();
             if (mPointAtlas && mPointAtlasFace == faceSize && mPointAtlasRows == rows)
                 return;
             if (mPointAtlasDepth)
@@ -5938,11 +5961,15 @@ namespace MWRender
             SDL_PumpEvents();
         }
 
+        static unsigned spellShadows() { return Settings::shaders().mVulkanMagic ? 2 : 0; }
+
         static unsigned pointShadowLimit()
         {
-            return static_cast<unsigned>(
-                std::clamp<int>(Settings::shadows().mPointLightShadowCount, 1, Render::PointShadowSet::MaxLights));
+            return static_cast<unsigned>(std::clamp<int>(Settings::shadows().mPointLightShadowCount, 1,
+                static_cast<int>(Render::PointShadowSet::MaxLights - spellShadows())));
         }
+
+        static unsigned pointShadowRows() { return pointShadowLimit() + spellShadows(); }
 
         unsigned pointFaceSize() const
         {
@@ -6166,6 +6193,9 @@ namespace MWRender
             {
                 const auto& [modelView, bound] = slot.mCasters[j];
                 if (bound.valid() && !pointFaceVisible(face, bound.center(), bound.radius()))
+                    continue;
+                // Whoever a spell is around does not stand in its light.
+                if (slot.mHollow > 0 && bound.valid() && bound.center().length() < slot.mHollow && bound.radius() < 120)
                     continue;
                 auto& draw = draws.emplace_back(slot.mDraws[j]);
                 draw.mClipFromModel = matrix(*modelView * projection);

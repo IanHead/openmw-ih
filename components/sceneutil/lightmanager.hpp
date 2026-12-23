@@ -144,6 +144,7 @@ namespace SceneUtil
 
         bool mEmpty = false;
         bool mCastsShadows = true;
+        float mSpellHollow = -1;
 
     public:
         META_Node(SceneUtil, LightSource)
@@ -179,6 +180,12 @@ namespace SceneUtil
         /// Brief lights should not take a shadow map from a lamp that stays.
         void setCastsShadows(bool casts) { mCastsShadows = casts; }
         bool getCastsShadows() const { return mCastsShadows; }
+
+        /// The light of a spell: brief, and takes no shadow from a lasting light.
+        /// \param hollow what is centred this near to it casts none, such as whoever it is around.
+        void setSpell(float hollow) { mSpellHollow = hollow; }
+        bool isSpell() const { return mSpellHollow >= 0; }
+        float getSpellHollow() const { return mSpellHollow; }
 
         /// Get the Light safe for modification in the given frame.
         /// @par May be used externally to animate the light's color/attenuation properties,

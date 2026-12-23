@@ -449,6 +449,7 @@ float softParticleFade(vec3 viewPos, vec3 viewNormal)
 #include "fireandsmoke.glsl"
 #include "spell.glsl"
 #include "enchant.glsl"
+#include "enchantsurface.glsl"
 #include "bloom.glsl"
 #endif
 

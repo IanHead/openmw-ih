@@ -9,9 +9,15 @@
 // age: seconds since it began; gone: 0 to 1, how much of it is over.
 const float spellTurn = 6.2831853;
 
+// Less detail from within: how many sizes of noise.
+int spellFine = 5;
+
 float spellHash(float n)
 {
-    return fract(sin(n * 127.1 + 11.7) * 43758.5453);
+    // Without a sine: the loops below ask for hundreds of these.
+    n = fract(n * 0.1031 + 0.117);
+    n *= n + 33.33;
+    return fract(n * (n + n));
 }
 vec3 spellWay(float n)
 {
@@ -75,10 +81,12 @@ vec3 spellStuff(vec3 p, int school, int phase, float age, float gone, float time
             rel = length(vec3(p.xy, (p.z + sag) * (p.z + sag > 0.0 ? 1.35 : 0.95))) / front;
             rel += 0.75 * rollNoise(normalize(p + 1e-4) * 1.7 + seed * 3.0) + 0.12;
         }
+        else if (school == 0 || school == 1)
+            rel += (school == 0 ? 0.95 : 0.5) * rollNoise(normalize(p + 1e-4) * 1.9 + vec3(seed * 5.0, 0.0, -age * 0.6)) + 0.1;
         // Hollows out as it cools.
         shape = 1.0 - rel - 0.9 * smoothstep(0.15, 0.9, gone) * (1.0 - 0.8 * rel);
         // To nothing before the rim.
-        shape += 0.12 - 1.6 * smoothstep(0.72, 1.0, r);
+        shape += 0.12 - 1.9 * smoothstep(0.66, 0.98, r + (school == 0 ? 0.22 * rollNoise(p * 2.6 + seed) : 0.0));
     }
     else if (phase == 3)
     {
@@ -103,7 +111,7 @@ vec3 spellStuff(vec3 p, int school, int phase, float age, float gone, float time
     vec3 curl = vec3(rollNoise(q * 1.4 + 3.0), rollNoise(q * 1.4 + 13.0), rollNoise(q * 1.4 + 23.0));
     q += curl * (school == 3 ? 1.6 : 1.1);
     q.z -= time * speed * 0.35;
-    float n = spellRolls(q * 1.9, school == 3 ? 5 : school == 0 ? 4 : 3);
+    float n = spellRolls(q * 1.9, min(school == 3 ? 5 : school == 0 ? 4 : 3, spellFine));
     float field = shape * 1.15 + n * (school == 0 ? 2.2 : school == 3 ? 2.0 : 1.5);
     float thick = smoothstep(0.05, school == 3 ? 0.5 : 0.45, field);
     if (school == 0 && phase != 3)
@@ -180,7 +188,7 @@ float spellArcs(vec3 eye, vec3 dir, float limit, int phase, float age, float tim
 vec2 spellIce(vec3 eye, vec3 dir, float limit, int phase, float age, float gone, float seed, float pixel)
 {
     vec2 found = vec2(0.0);
-    int count = phase == 2 ? 26 : 14;
+    int count = phase == 2 ? (spellFine < 5 ? 15 : 26) : 14;
     float front = 1.0 - exp(-age * 7.0);
     for (int i = 0; i < count; ++i)
     {
@@ -221,11 +229,11 @@ vec2 spellIce(vec3 eye, vec3 dir, float limit, int phase, float age, float gone,
 }
 
 // Lava (fire) or slime (poison) thrown about in gobs that fall. Premultiplied.
-vec4 spellGobs(vec3 eye, vec3 dir, float limit, int school, int phase, float age, float gone, float time, float seed)
+vec4 spellGobs(vec3 eye, vec3 dir, float limit, int school, int phase, float age, float gone, float time, float seed, vec3 hue)
 {
     vec4 found = vec4(0.0);
     float nearest = 1e6;
-    int count = phase == 2 ? 26 : phase == 3 ? 9 : 14;
+    int count = phase == 2 ? (spellFine < 5 ? 14 : 26) : phase == 3 ? 9 : 14;
     for (int i = 0; i < count; ++i)
     {
         float own = float(i) * 4.3 + seed * 70.0, size = (0.014 + 0.045 * pow(spellHash(own + 2.0), 3.0)) * (phase == 2 ? 0.8 : 1.1);
@@ -258,11 +266,14 @@ vec4 spellGobs(vec3 eye, vec3 dir, float limit, int school, int phase, float age
             pace = way * fast * 3.0 * exp(-age * 3.2) - vec3(0.0, 0.0, 1.24 * age);
             left = 1.0 - smoothstep(0.55, 1.0, gone);
         }
-        size *= 0.4 + 0.6 * left;
+        // Passes far from it?
+        if (dot(cross(at - eye, dir), cross(at - eye, dir)) > (school == 3 ? 0.32 : 0.06))
+            continue;
+        size *= (0.4 + 0.6 * left) * (school == 0 ? 0.62 : 1.0);
         // Drawn out along its flight.
-        vec3 line = spellLine(eye, dir, at, at - pace * (0.05 + 0.03 * spellHash(own + 8.0)) * (school == 3 ? 2.2 : 1.0), limit);
+        vec3 line = spellLine(eye, dir, at, at - pace * (0.05 + 0.03 * spellHash(own + 8.0)) * (school == 3 ? 2.2 : 0.4), limit);
         // Slime draws strings.
-        float wide = size * (school == 3 ? mix(1.0, 0.16, smoothstep(0.0, 0.4, line.y)) : 1.0 - 0.6 * line.y);
+        float wide = size * (school == 3 ? mix(1.0, 0.16, smoothstep(0.0, 0.4, line.y)) : 1.0 - 0.45 * line.y);
         if (line.x < wide * 1.8)
         {
             // Torn and lumpy, not round.
@@ -278,10 +289,10 @@ vec4 spellGobs(vec3 eye, vec3 dir, float limit, int school, int phase, float age
         vec3 here = eye + dir * line.z, skin = (here - at) / size;
         if (school == 0)
         {
-            // Molten: white-hot at heart, dull and dark at its skin as it cools.
-            float heat = in_ * (0.35 + 0.9 * left) + 0.35 * rollNoise(skin * 1.3 + own);
-            vec3 melt = mix(vec3(0.16, 0.025, 0.01), vec3(1.0, 0.3, 0.04), smoothstep(0.15, 0.55, heat));
-            melt = mix(melt, vec3(1.15, 0.68, 0.2), smoothstep(0.65, 1.2, heat));
+            // A dark skin that cracks over what is molten.
+            float heat = 0.1 + 0.75 * left * left - 0.25 * in_ + 1.1 * exp(-abs(rollNoise(skin * 1.5 + own)) * 11.0) * (0.35 + 0.65 * left);
+            vec3 melt = mix(vec3(0.03, 0.014, 0.01), vec3(0.95, 0.2, 0.02), smoothstep(0.3, 0.85, heat));
+            melt = mix(melt, vec3(1.1, 0.55, 0.13), smoothstep(0.95, 1.6, heat));
             found = vec4(melt, 1.0) * smoothstep(0.0, 0.35, in_) * min(left * 3.0, 1.0);
         }
         else
@@ -289,7 +300,7 @@ vec4 spellGobs(vec3 eye, vec3 dir, float limit, int school, int phase, float age
             // Glistens above, dark within, lit through at its rim.
             float shine = smoothstep(0.55, 0.9, in_) * exp(-dot(skin - vec3(0.0, 0.0, 0.6), skin - vec3(0.0, 0.0, 0.6)) * 2.0);
             vec3 slime = mix(vec3(0.3, 0.3, 0.06), vec3(0.085, 0.075, 0.022), in_) * (0.75 + 0.9 * rollNoise(skin * 2.2 + own)) + vec3(0.42, 0.43, 0.3) * shine * 0.7;
-            found = vec4(slime, 0.97) * smoothstep(0.0, 0.3, in_) * min(left * 3.0, 1.0);
+            found = vec4(hue * slime, 0.97) * smoothstep(0.0, 0.3, in_) * min(left * 3.0, 1.0);
         }
     }
     return found;
@@ -321,11 +332,11 @@ vec2 spellRibbon(vec3 p, int school, float age, float gone, float time, float se
         for (int i = 0; i < 5; ++i)
         {
             float own = float(i) * 1.257 + seed * 6.0;
-            float at = 0.1 + 0.62 * smoothstep(0.0, 0.85, abs(p.z + 0.1 * sin(own * 3.0))) + 0.1 * rollNoise(vec3(p.z * 2.3, own, time * 0.6));
-            float wind = own + p.z * 2.4 + time * 1.3 + 1.6 * rollNoise(vec3(p.z * 1.5, own + 5.0, time * 0.35));
+            float at = 0.13 + 0.09 * sin(own * 5.0) + 0.55 * smoothstep(0.0, 0.85, abs(p.z + 0.3 * sin(own * 3.0))) + 0.1 * rollNoise(vec3(p.z * 2.3, own, time * 0.6));
+            float wind = own + 0.9 * sin(own * 7.0) + p.z * (2.4 + 1.6 * sin(own * 2.0)) + time * 1.3 + 1.6 * rollNoise(vec3(p.z * 1.5, own + 5.0, time * 0.35));
             vec2 d = p.xy - vec2(cos(wind), sin(wind)) * at;
             float phase_ = fract(time * 1.3 - (1.0 - abs(p.z)) * 1.1 + float(i) * 0.37);
-            float throb = 0.35 + 1.1 * exp(-phase_ * 5.0);
+            float throb = 0.35 + 1.7 * exp(-phase_ * 5.0) * smoothstep(0.0, 0.22, phase_);
             power += exp(-dot(d, d) * (620.0 - 260.0 * throb)) * throb * smoothstep(0.95, 0.6, abs(p.z));
         }
         return vec2(power * 1.6 * (1.0 - exp(-age * 7.0)), 0.0);
@@ -393,7 +404,7 @@ float spellRings(vec3 eye, vec3 dir, float limit, float age, float time, float s
 float spellMotes(vec3 eye, vec3 dir, float limit, int school, int phase, float age, float time, float seed)
 {
     float power = 0.0;
-    int count = phase == 3 ? 16 : 22;
+    int count = phase == 3 ? 16 : spellFine < 5 ? 11 : 22;
     for (int i = 0; i < count; ++i)
     {
         float own = float(i) * 5.7 + seed * 90.0;
@@ -424,6 +435,8 @@ float spellMotes(vec3 eye, vec3 dir, float limit, int school, int phase, float a
 // solid. Premultiplied colour and cover.
 vec4 spellLight(vec3 eye, vec3 dir, float limit, int school, int phase, float age, float gone, float time, float seed, vec3 hue, float dither, int steps)
 {
+    bool sparks = steps > 0; // Fewer than none: without sparks.
+    steps = abs(steps);
     float b = dot(eye, dir), c = dot(eye, eye) - 1.0, h = b * b - c;
     if (h <= 0.0)
         return vec4(0.0);
@@ -489,7 +502,7 @@ vec4 spellLight(vec3 eye, vec3 dir, float limit, int school, int phase, float ag
     float dim = school == 0 ? 9.0 : school == 1 ? 1.8 : school == 3 ? 9.0 : school >= 6 ? 0.9 : 1.8;
     if (phase == 3)
         dim *= 2.2;
-    for (int i = 0; i < steps && through > 0.03 && step_ > 0.0; ++i, t += step_)
+    for (int i = 0; i < steps && through > 0.05 && step_ > 0.0; ++i, t += step_)
     {
         vec3 p = eye + dir * t;
         vec3 stuff = spellStuff(p, school, phase, age, gone, time, seed);
@@ -503,7 +516,7 @@ vec4 spellLight(vec3 eye, vec3 dir, float limit, int school, int phase, float ag
                 float out_ = phase == 3 ? clamp(-p.y * 1.3, 0.0, 1.0) : min(length(p) / max(1.02 - 0.85 * exp(-age * 5.0), 0.2), 1.0);
                 float cooled = phase == 3 ? 0.25 + out_ : out_ * 0.5 + 1.1 * smoothstep(0.05, 0.75, gone);
                 // Slabs of it from the first.
-                cooled += 1.2 * (0.72 - min(stuff.y, 1.0)) + 1.0 * rollNoise(p * (phase == 2 ? 4.6 : 3.2) + seed);
+                cooled += 1.2 * (0.84 - min(stuff.y, 1.0)) + 1.25 * rollNoise(p * (phase == 2 ? 4.6 : 3.2) + seed);
                 float heat = clamp(1.5 - 1.35 * cooled + 0.3 * stuff.y, 0.0, 1.8);
                 float crack = stuff.z * smoothstep(1.7, 0.7, cooled);
                 float crust = smoothstep(0.35, 0.95, cooled) * (1.0 - crack);
@@ -524,10 +537,10 @@ vec4 spellLight(vec3 eye, vec3 dir, float limit, int school, int phase, float ag
                 float above = rollNoise(at + vec3(0.12, 0.0, 0.3)) + 0.5 * rollNoise(at * 2.6 + vec3(4.2, 4.0, 4.5));
                 float lit = clamp(0.62 + 2.6 * (lump - above) + 0.3 * p.z, 0.12, 1.7);
                 float grit = 0.72 + 0.8 * rollNoise(at * 9.0);
-                vec3 dirt = mix(vec3(0.075, 0.055, 0.026), vec3(0.145, 0.17, 0.055), smoothstep(-0.3, 0.12, lump));
-                dirt = mix(dirt, vec3(0.34, 0.42, 0.12), smoothstep(0.05, 0.4, lump + 0.12 * stuff.z) * 0.85);
+                vec3 dirt = mix(vec3(0.07, 0.05, 0.028), vec3(0.17, 0.145, 0.066), smoothstep(-0.3, 0.12, lump));
+                dirt = mix(dirt, vec3(0.37, 0.355, 0.15), smoothstep(0.05, 0.4, lump + 0.12 * stuff.z) * 0.85);
                 // Paler where it thins out to gas.
-                glow = mix(vec3(0.17, 0.195, 0.08), dirt * lit * grit * 1.7, 0.35 + 0.65 * stuff.x);
+                glow = hue * mix(vec3(0.19, 0.18, 0.1), dirt * lit * grit * 1.7, 0.35 + 0.65 * stuff.x);
             }
             else
                 // No more than a haze where ribbons or rings carry the look.
@@ -535,7 +548,14 @@ vec4 spellLight(vec3 eye, vec3 dir, float limit, int school, int phase, float ag
             light += through * take * glow;
             through *= 1.0 - take * (school == 0 || school == 3 ? 1.0 : school == 1 || phase == 3 ? 0.6 : 0.15);
         }
-        if (ribbons)
+        if (school == 8 && phase != 3)
+        {
+            // Blood: thick and dark, and only so much light in it.
+            float r = spellRibbon(p, school, age, gone, time, seed).x, take = 1.0 - exp(-r * 13.0 * step_);
+            light += through * take * mix(vec3(0.11, 0.003, 0.005), vec3(0.52, 0.03, 0.024), smoothstep(0.35, 1.7, r));
+            through *= 1.0 - take * 0.85;
+        }
+        else if (ribbons)
         {
             float r = spellRibbon(p, school, age, gone, time, seed).x;
             light += through * spellHeat(school == 7 ? mix(hue, 0.5 + 0.5 * cos(spellTurn * (p.z * 0.45 + time * 0.2 + vec3(0.0, 0.33, 0.67))), 0.5) : hue, min(r, school == 4 ? 0.85 : school == 8 ? 0.72 : 1.4)) * step_ * (school == 4 ? 4.4 : school == 8 ? 6.5 : 4.0);
@@ -553,9 +573,9 @@ vec4 spellLight(vec3 eye, vec3 dir, float limit, int school, int phase, float ag
         light += spellHeat(hue, min(spellNear(eye, dir, vec3(0.0, 0.03, 0.0), 0.06, limit), 2.0) * 0.6);
     if (phase != 3 && school == 6)
         light += spellHeat(hue, min(spellRings(eye, dir, limit, age, time, seed) * 1.3, 1.7));
-    if (school == 0 || school == 3)
+    if (sparks && (school == 0 || school == 3))
     {
-        vec4 gobs = spellGobs(eye, dir, limit, school, phase, age, gone, time, seed);
+        vec4 gobs = spellGobs(eye, dir, limit, school, phase, age, gone, time, seed, hue);
         // Dimmed by what is before them, about half of it.
         gobs *= mix(1.0, through, 0.5);
         light = light * (1.0 - gobs.a) + gobs.rgb;
@@ -564,7 +584,7 @@ vec4 spellLight(vec3 eye, vec3 dir, float limit, int school, int phase, float ag
     // The flash as it goes off.
     if ((phase == 1 || phase == 2) && school != 3)
         light += pale * spellNear(eye, dir, vec3(0.0), 0.22, limit) * exp(-age * 13.0) * 0.8;
-    float motes = spellMotes(eye, dir, limit, school, phase, age, time, seed);
+    float motes = sparks ? spellMotes(eye, dir, limit, school, phase, age, time, seed) : 0.0;
     if (school == 3)
     {
         // Specks of dirt.
@@ -590,10 +610,13 @@ vec4 spellVolume(float raw, float steps)
     uint kind = uint(skyMoon.w);
     // Fewer steps the more of the view it fills.
     float away = length(skyAtmosphere.xyz);
-    int count = int(steps * mix(0.5, 1.0, smoothstep(1.0, 3.5, away)));
+    spellFine = away < 1.2 ? 3 : 5;
+    // The bloom of what one stands in needs no sparks.
+    bool sparks = steps > 20.0 || away > 1.6;
+    int count = int(steps * mix(0.3, 1.0, smoothstep(0.9, 3.5, away)));
     float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     vec4 light = spellLight(skyAtmosphere.xyz, dir, limit, int(kind >> 3u), int(kind & 7u), skyMoon.y, skyMoon.z, skyMoon.x,
-        fract(skyMoon.w), skyDiffuse.rgb, dither, count);
+        fract(skyMoon.w), skyDiffuse.rgb, dither, sparks ? count : -count);
     // It would dazzle whoever stands in it.
     return light * mix(0.45, 1.0, smoothstep(0.6, 1.6, away)) * clamp(skyDiffuse.a, 0.0, 1.0);
 }

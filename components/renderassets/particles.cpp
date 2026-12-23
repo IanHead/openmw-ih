@@ -290,6 +290,15 @@ namespace RenderAssets
                 // ribbon, which would show as the flat thing it is.
                 double level = std::clamp((end - 0.62) / 0.2, 0.0, 1.0);
                 level *= level * (3 - 2 * level);
+                // A plume that the wind bends to the viewer is not looked down
+                // into: there the cuts are seen edge on, as stripes.
+                const auto steep = [&](osg::Vec3d at) {
+                    at.normalize();
+                    return std::clamp((std::abs(along * at) - 0.3) / 0.25, 0.0, 1.0);
+                };
+                // At each height as much of the ribbon as the cuts lack.
+                const auto cutAt = [&](double y) { return level * steep(center + along * (y * tall * scale)); };
+                const bool ribbon = std::min(cutAt(0), cutAt(1)) < 1;
                 // One flat strip along the plume: its rows lie alike, evenly
                 // spaced, and only shift to the sides. Following each bend in
                 // depth as well, they would fold over one another on screen.
@@ -298,7 +307,7 @@ namespace RenderAssets
                 if (across.normalize() < 1e-3)
                     across = right;
                 std::array<osg::Vec3d, storeys + 1> spine;
-                if (level < 1)
+                if (ribbon)
                     for (unsigned i = 0; i <= storeys; ++i)
                     {
                         const double y = static_cast<double>(i) / storeys;
@@ -308,7 +317,7 @@ namespace RenderAssets
                 // Not while the viewer stands in it.
                 const double before = std::clamp((osg::Vec3d(center + along * (0.3 * tall * scale)).length()
                     / (half * scale) - 3) / 6, 0.0, 1.0);
-                const unsigned rows = level < 1 ? storeys : 0;
+                const unsigned rows = ribbon ? storeys : 0;
                 for (unsigned storey = 0; storey < rows; ++storey)
                     for (unsigned j = 0; j < 4; ++j)
                     {
@@ -317,7 +326,7 @@ namespace RenderAssets
                         packVertex(vertex, spine[storey + (j >= 2 ? 1 : 0)] + across * ((x * 2 - 1) * wide * half * scale));
                         vertex.mUV = { static_cast<float>(x), static_cast<float>(y) };
                         vertex.mColor = packed;
-                        vertex.mAlpha = static_cast<float>(alive * before * (1 - level));
+                        vertex.mAlpha = static_cast<float>(alive * before * (1 - cutAt(y)));
                         vertex.mMaskUV = { dense, static_cast<float>(heads) };
                         vertex.mUV2 = { static_cast<float>(half * scale), static_cast<float>(-wide) };
                         vertex.mNormal = { static_cast<float>(plume.mPhase), own, 0 };
@@ -340,7 +349,8 @@ namespace RenderAssets
                     constexpr std::array<std::array<float, 2>, 4> uv{ { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } } };
                     // Not one that fills the view.
                     const double clear = std::clamp(middle.length() / reach - 1.3, 0.0, 1.0);
-                    if (clear <= 0)
+                    const double shows = cutAt(y) * clear;
+                    if (shows <= 0)
                         continue;
                     for (unsigned j = 0; j < 4; ++j)
                     {
@@ -348,7 +358,7 @@ namespace RenderAssets
                         packVertex(vertex, corners[j]);
                         vertex.mUV = uv[j];
                         vertex.mColor = packed;
-                        vertex.mAlpha = static_cast<float>(alive * before * level * clear);
+                        vertex.mAlpha = static_cast<float>(alive * before * shows);
                         vertex.mMaskUV = { dense, static_cast<float>(heads) };
                         vertex.mUV2 = { static_cast<float>(half * scale), static_cast<float>(-1.6 * broad) };
                         // From 1 up: a level cut at that height (plumeSmoke).

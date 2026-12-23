@@ -3,6 +3,20 @@
 // Enchanted things: the enchantment is worked into what they are made of, so
 // that the light of the scene falls on it. (enchant.glsl does without this
 // lighting, laid over the thing.)
+#ifndef NATIVE_PBR
+// The bloom only wants the light.
+struct WareyaSurface
+{
+    float metallicity;
+    float roughness;
+};
+const float WPBR_ROUGHNESS_FLOOR = 0.01;
+vec3 pbrUnit(vec3 value)
+{
+    return value * inversesqrt(max(dot(value, value), 1e-12));
+}
+#endif
+
 float enchantHash(vec3 q)
 {
     q = fract(q * 0.1031);
@@ -20,6 +34,33 @@ float enchantNoise(vec3 p)
     return mix(mix(v.x, v.y, f.x), mix(v.z, v.w, f.x), f.y) - 0.5;
 }
 
+// How far p is from the nearest border between two shards, as if it had burst.
+float enchantBreak(vec3 p)
+{
+    vec3 cell = floor(p), f = fract(p);
+    float first = 9.0, second = 9.0;
+    vec3 a = vec3(0.0), b = vec3(0.0);
+    for (int i = 0; i < 27; ++i)
+    {
+        vec3 at = vec3(i % 3, (i / 3) % 3, i / 9) - 1.0, id = cell + at;
+        vec3 d = at + 0.15 + 0.7 * vec3(enchantHash(id), enchantHash(id + 41.0), enchantHash(id + 83.0)) - f;
+        float far_ = dot(d, d);
+        if (far_ < first)
+        {
+            second = first;
+            b = a;
+            first = far_;
+            a = d;
+        }
+        else if (far_ < second)
+        {
+            second = far_;
+            b = d;
+        }
+    }
+    return (second - first) / max(2.0 * length(b - a), 1e-3);
+}
+
 // How far p is from where the noise n is 0, so that lines are as wide where it
 // changes slowly.
 float enchantOff(float n, vec3 p)
@@ -30,18 +71,12 @@ float enchantOff(float n, vec3 p)
 
 // Changes the surface; returns the light it gives off itself (linear).
 // film: how much of it mirrors in the colours of a thin film.
-vec3 enchantSurface(inout WareyaSurface s, inout vec3 albedo, inout vec3 normal, out vec3 film)
+// p: the place on the thing; st: that in its texture.
+vec3 enchantSurface(vec3 p, vec2 st, inout WareyaSurface s, inout vec3 albedo, inout vec3 normal, out vec3 film)
 {
     film = vec3(0.0);
-    InstanceData data = instances[pbrInstance];
     float time = softParams.x;
-    int school = int(softParams.y + 0.5);
-    bool skinned = school >= 16;
-    school &= 15;
-    // On the thing: in its own space, or in that of its texture if it bends.
-    mat3 turn = mat3(data.viewFromModel);
-    vec3 p = skinned ? vec3(pbrSurfaceUV * 7.0, 0.0)
-                     : transpose(turn) * (viewPosition - data.viewFromModel[3].xyz) / max(dot(turn[0], turn[0]), 1e-6) * 0.14;
+    int school = int(softParams.y + 0.5) & 15;
     vec3 dx = dFdx(viewPosition), dy = dFdy(viewPosition);
     float fine = 1.0 - smoothstep(0.12, 0.5, length(fwidth(p)));
     if (fine <= 0.0)
@@ -49,7 +84,7 @@ vec3 enchantSurface(inout WareyaSurface s, inout vec3 albedo, inout vec3 normal,
     // What the texture has there, against what is around it: patterns keep to
     // its grooves.
     vec3 grey = vec3(0.3, 0.59, 0.11);
-    float around = dot(textureLod(diffuseMap, pbrSurfaceUV, 5.0).rgb, grey), here = dot(textureLod(diffuseMap, pbrSurfaceUV, 1.0).rgb, grey);
+    float around = dot(textureLod(diffuseMap, st, 5.0).rgb, grey), here = dot(textureLod(diffuseMap, st, 1.0).rgb, grey);
     float groove = clamp((around - here) / (around + 0.05), -1.0, 1.0);
     vec3 curl = vec3(enchantNoise(p * 0.9 + 3.0), enchantNoise(p * 0.9 + 13.0), enchantNoise(p * 0.9 + 23.0));
     vec3 light = vec3(0.0);
@@ -57,10 +92,18 @@ vec3 enchantSurface(inout WareyaSurface s, inout vec3 albedo, inout vec3 normal,
     if (school == 0)
     {
         // Burnt cracks, and heat that runs through the depth of them.
-        float n = enchantNoise(p * 1.25 + curl * 1.6) + 0.35 * enchantNoise(p * 3.4 + curl) + 0.1 * groove;
-        float where = smoothstep(-0.3, 0.02, enchantNoise(p * 0.45 + 7.0) + 0.15 * groove);
-        float off = enchantOff(n, p);
-        float char_ = exp(-off / 0.1) * where, crack = smoothstep(0.05, 0.012, off) * where;
+        // It has burst into shards, with finer cracks between some of them.
+        vec3 rough = p + curl * 0.5 + 0.14 * vec3(enchantNoise(p * 4.0), enchantNoise(p * 4.0 + 9.0), enchantNoise(p * 4.0 + 18.0));
+        float where = smoothstep(-0.28, 0.1, enchantNoise(p * 0.45 + 7.0) + 0.25 * groove);
+        float main_ = enchantBreak(rough * 0.62), fine_ = enchantBreak(rough * 1.7 + 5.0);
+        // Across the surface: where a break runs along beneath it, none shows.
+        float scale = max(length(vec2(length(dFdx(p)), length(dFdy(p)))), 1e-6);
+        main_ /= clamp(length(vec2(dFdx(main_), dFdy(main_))) / scale / 0.62, 0.06, 1.0);
+        fine_ /= clamp(length(vec2(dFdx(fine_), dFdy(fine_))) / scale / 1.7, 0.1, 1.0);
+        float wide = where * (0.35 + 1.1 * smoothstep(-0.25, 0.3, enchantNoise(p * 0.8 + 29.0)));
+        float crack = smoothstep(0.042 * wide + 0.003, 0.006 * wide, main_) * smoothstep(0.02, 0.2, wide);
+        crack = max(crack, 0.55 * smoothstep(0.03 * wide + 0.002, 0.0, fine_) * smoothstep(0.55, 0.1, main_) * smoothstep(0.1, 0.5, wide));
+        float char_ = max(exp(-main_ / (0.025 + 0.1 * wide)) * where, crack);
         float heat = smoothstep(-0.2, 0.28, enchantNoise(p * 0.55 - vec3(time * 0.12, time * 0.07, time * 0.3)) + 0.05 * sin(time * 2.7 + p.y * 2.0));
         heat = 0.12 + 0.88 * heat;
         albedo *= mix(vec3(1.0), vec3(0.09, 0.07, 0.06), char_ * 0.92);
@@ -124,7 +167,7 @@ vec3 enchantSurface(inout WareyaSurface s, inout vec3 albedo, inout vec3 normal,
     {
         // Gold let into it, along which a light goes.
         float n = enchantNoise(p * 1.0 + curl * 2.0);
-        float line = smoothstep(0.05, 0.022, enchantOff(n, p)) + 0.8 * smoothstep(0.028, 0.012, enchantOff(n - 0.1, p));
+        float line = smoothstep(0.05, 0.022, enchantOff(n, p) * (1.0 + 1.6 * smoothstep(-0.1, 0.3, enchantNoise(p * 1.4 + 19.0)))) + 0.8 * smoothstep(0.028, 0.012, enchantOff(n - 0.1, p));
         line = min(line, 1.0) * smoothstep(-0.2, 0.05, enchantNoise(p * 0.5 + 5.0));
         albedo = mix(albedo, vec3(1.0, 0.66, 0.24), line * 0.9);
         s.roughness = mix(s.roughness, 0.24, line);
@@ -151,14 +194,19 @@ vec3 enchantSurface(inout WareyaSurface s, inout vec3 albedo, inout vec3 normal,
         // Veins under its skin, that beat.
         float n = enchantNoise(p * 1.15 + curl * 1.5) + 0.12 * groove;
         float where = smoothstep(-0.2, 0.1, enchantNoise(p * 0.5 + 11.0));
-        float vein = smoothstep(0.085, 0.0, enchantOff(n, p)) * where;
+        // They branch thinner, and lie deeper in places.
+        float wide = 0.02 + 0.09 * smoothstep(-0.25, 0.3, enchantNoise(p * 0.9 + 31.0));
+        float vein = smoothstep(wide, 0.0, enchantOff(n, p)) * where;
+        float small = enchantNoise(p * 3.1 + curl * 2.0 + 17.0);
+        vein = max(vein, 0.55 * smoothstep(0.03, 0.0, enchantOff(small, p)) * where * smoothstep(0.5, 0.1, enchantOff(n, p)));
         float phase = fract(time * 0.7 - dot(p, vec3(0.06)));
         float throb = exp(-phase * 6.0) + 0.6 * exp(-abs(phase - 0.24) * 16.0);
-        albedo = mix(albedo, vec3(0.1, 0.006, 0.009), min(vein * 1.6, 0.95));
+        albedo = mix(albedo, albedo * vec3(0.5, 0.25, 0.27), 0.6 * where * smoothstep(0.3, 0.0, enchantOff(n, p))); // Bruised about them.
+        albedo = mix(albedo, vec3(0.06, 0.004, 0.007), min(vein * 1.5, 0.92));
         s.roughness = mix(s.roughness, 0.28, vein);
         s.metallicity *= 1.0 - vein;
         height = vein * (0.2 + 0.1 * throb);
-        light = vec3(0.42, 0.008, 0.012) * vein * vein * (0.05 + 0.5 * throb);
+        light = vec3(0.3, 0.005, 0.008) * vein * vein * (0.02 + 0.45 * throb);
     }
     else
     {
@@ -182,5 +230,11 @@ vec3 enchantSurface(inout WareyaSurface s, inout vec3 albedo, inout vec3 normal,
     normal = pbrUnit(abs(det) * normal - slope * 1.6);
     s.roughness = clamp(s.roughness, WPBR_ROUGHNESS_FLOOR, 1.0);
     return light * fine;
+}
+
+// On the thing: in its own space, or in that of its texture if it bends.
+vec3 enchantPlace(vec3 model, vec2 st)
+{
+    return softParams.y > 15.5 ? vec3(st * 7.0, 0.0) : model * 0.14;
 }
 #endif
