@@ -105,6 +105,12 @@ CloudLight cloudLight(vec3 direction)
     return light;
 }
 
+// What is left of a dissolving cloud is too thin to have a dark base.
+float cloudThinShade(float shade, float amount)
+{
+    return mix(max(shade, 1.15), shade, smoothstep(0.0, 0.6, amount));
+}
+
 // A heaped cloud. shade: its own light and dark; soft: the opacity around it;
 // relief: how much more cloud there is here than towards the sun (sides
 // facing the sun are brighter).
@@ -252,8 +258,10 @@ CloudLayers physicalSkyClouds(vec3 direction, CloudLight light, vec3 hazeDisplay
         else
         {
             if (look.z < 1.0)
-                cloud.y = cloudGrown(cloud.y, look.z,
-                    cloudCore(soft.x, cloudPattern(cloudSpritePattern(look.x, uv.xy), spriteLod)), 0.12);
+            {
+                cloud.y = cloudGrown(cloud.y, look.z, cloudSpriteCore(look.x, uv.xy, spriteLod), 0.12);
+                shade = cloudThinShade(shade, look.z);
+            }
             if (cloud.y <= 0.002)
                 continue;
             lit = cloudHeapColor(light, shade, cloud.y, soft.x, relief);
@@ -292,16 +300,20 @@ CloudLayers physicalSkyClouds(vec3 direction, CloudLight light, vec3 hazeDisplay
         vec4 around = textureLod(skyCloudMapA, at, lod + 4.0);
         vec4 ahead = textureLod(skyCloudMapA, cloudMapUV(towards, motion.x), lod + 4.0);
         bool changing = max(amount.x * (1.0 - amount.x), amount.y * (1.0 - amount.y)) > 0.0;
+        vec4 wide = changing ? textureLod(skyCloudMapA, at, max(lod, CLOUD_CORE_LOD)) : vec4(0.0);
+        float billows = changing ? cloudBillows(at * CLOUD_MAP_BILLOWS) : 0.0;
         float pattern = changing ? cloudPattern(cloudMapUV(direction, motion.x + CLOUD_HEAP_PATTERN), lod) : 0.0;
         for (int i = 1; i >= 0; --i)
         {
             vec2 cloud = i == 0 ? maps.xy : maps.zw;
             vec2 soft = i == 0 ? vec2(around.y, ahead.y) : vec2(around.w, ahead.w);
             float shown = i == 0 ? amount.x : amount.y;
-            float opacity = changing ? cloudGrown(cloud.y, shown, cloudCore(soft.x, pattern), 0.12) : cloud.y * shown;
+            float opacity = changing ? cloudGrown(cloud.y, shown,
+                                             cloudCore(i == 0 ? wide.xy : wide.zw, pattern, billows), 0.12)
+                                      : cloud.y * shown;
             if (opacity <= 0.0)
                 continue;
-            vec3 lit = cloudHeapColor(light, cloud.x * CLOUD_SHADE_RANGE, opacity, soft.x, 0.55 * (soft.x - soft.y));
+            vec3 lit = cloudHeapColor(light, cloudThinShade(cloud.x * CLOUD_SHADE_RANGE, shown), opacity, soft.x, 0.55 * (soft.x - soft.y));
             cloudLayer(layers, mix(lit, hazeColor, haze * 0.7), opacity);
             layers.open *= 1.0 - opacity;
         }

@@ -82,11 +82,38 @@ float cloudGrown(float opacity, float amount, float core, float width)
     return opacity * smoothstep(edge - width, edge, core);
 }
 
-// core for a heaped cloud: its thick parts, piece by piece. soft: its softened
-// opacity.
-float cloudCore(float soft, float pattern)
+// Billows for the outlines of what is left of a cloud, 0 to 1. Not from the
+// photographs: their fine structure is light and dark, and bright rims would
+// outlast the clouds they belong to.
+float cloudBillows(vec2 at)
 {
-    return soft * (0.2 + 0.8 * pattern);
+    float sum = 0.0;
+    float weight = 0.5;
+    for (int octave = 0; octave < 4; ++octave)
+    {
+        vec2 cell = floor(at);
+        vec2 f = at - cell;
+        f = f * f * (3.0 - 2.0 * f);
+        vec4 corners = fract(sin(vec4(dot(cell, vec2(127.1, 311.7)), dot(cell + vec2(1.0, 0.0), vec2(127.1, 311.7)),
+                                 dot(cell + vec2(0.0, 1.0), vec2(127.1, 311.7)), dot(cell + vec2(1.0), vec2(127.1, 311.7))))
+            * 43758.5453);
+        sum += weight * mix(mix(corners.x, corners.y, f.x), mix(corners.z, corners.w, f.x), f.y);
+        weight *= 0.55;
+        at = mat2(1.6, 1.2, -1.2, 1.6) * at + 17.3;
+    }
+    return clamp(sum * 1.7 - 0.38, 0.0, 1.0);
+}
+
+// core for a heaped cloud: its thickest parts stay longest. wide: shade and
+// opacity over a wide area, highest in the middle of its mass. Its base is dark
+// because the cloud is deepest there, whatever its opacity in the photograph,
+// where dark bases pass for sky.
+const float CLOUD_CORE_LOD = 5.0;
+const float CLOUD_MAP_BILLOWS = 70.0;
+float cloudCore(vec2 wide, float pattern, float billows)
+{
+    float deep = clamp((0.62 - wide.x) * 3.5, 0.0, 1.0);
+    return smoothstep(0.2, 0.95, wide.y) * (0.05 + 0.25 * pattern + 0.30 * deep + 0.40 * billows);
 }
 
 // The same for closed decks, which have no shape of their own. at: the pattern's
@@ -104,6 +131,13 @@ vec2 cloudSpritePattern(float cell, vec2 uv)
     return vec2(0.26, 0.36) + 0.3 * uv * vec2(1.0, 0.5) + 0.06 * vec2(mod(cell, 4.0), mod(cell, 3.0));
 }
 
+float cloudSpriteCore(float cell, vec2 uv, float lod)
+{
+    vec4 wide = cloudSpriteTexel(cell, uv, max(lod, CLOUD_CORE_LOD));
+    return cloudCore(wide.xy, cloudPattern(cloudSpritePattern(cell, uv), lod),
+        cloudBillows(uv * vec2(12.0, 6.0) + 31.0 * cell));
+}
+
 // How much sky is open in a direction, as softly as lod says.
 float cloudOpenness(vec3 direction, float lod)
 {
@@ -119,8 +153,11 @@ float cloudOpenness(vec3 direction, float lod)
         {
             float pattern = cloudPattern(
                 cloudMapUV(direction, pointShadows.skyCloudMotion.x + CLOUD_HEAP_PATTERN), lod);
-            heaps.x = cloudGrown(heaps.x, amount.x, cloudCore(maps.y, pattern), 0.2);
-            heaps.y = cloudGrown(heaps.y, amount.y, cloudCore(maps.w, pattern), 0.2);
+            vec2 at = cloudMapUV(direction, pointShadows.skyCloudMotion.x);
+            vec4 wide = textureLod(skyCloudMapA, at, max(lod, CLOUD_CORE_LOD));
+            float billows = cloudBillows(at * CLOUD_MAP_BILLOWS);
+            heaps.x = cloudGrown(heaps.x, amount.x, cloudCore(wide.xy, pattern, billows), 0.2);
+            heaps.y = cloudGrown(heaps.y, amount.y, cloudCore(wide.zw, pattern, billows), 0.2);
         }
         else
             heaps *= amount.xy;
@@ -149,7 +186,7 @@ float cloudOpenness(vec3 direction, float lod)
             vec4 texel = cloudSpriteTexel(look.x, uv.xy, lod);
             float cloud = smoothstep(0.3, 0.8, look.x < 8.0 ? texel.y : texel.w);
             open *= 1.0 - (look.x < 8.0 && look.z < 1.0
-                    ? cloudGrown(cloud, look.z, cloudCore(texel.y, cloudPattern(cloudSpritePattern(look.x, uv.xy), lod)), 0.2)
+                    ? cloudGrown(cloud, look.z, cloudSpriteCore(look.x, uv.xy, lod), 0.2)
                     : look.z * cloud);
         }
     }
