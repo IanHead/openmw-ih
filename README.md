@@ -105,6 +105,9 @@ The atmosphere, fog, stars and moons are ported from VAIO, in [Rafael's Shader P
 is by Fernando García Liñán. The clouds are cut from photographs by [Poly Haven](https://polyhaven.com) and Wikimedia
 Commons contributors ([all of them](files/data/textures/omw/sky/CREDITS.md)).
 
+The wet ground is based on [Wetness Effects](https://www.nexusmods.com/skyrimspecialedition/mods/112739)
+from Skyrim's Community Shaders, by riverwood, doodlez and profjack.
+
 - **Atmosphere.** Building it into the renderer lets fog, water and lighting
   share one sky, and costs less than a separate post-processing pass.
 - **Clouds from photographs.** Procedural and ray-marched clouds were tried first, and looked like flat layers or cost
@@ -235,6 +238,9 @@ Where things are:
   model is by Fernando García Liñán (MIT).
 - [Poly Haven](https://polyhaven.com) and photographers on Wikimedia Commons, for the clouds
   ([full list](files/data/textures/omw/sky/CREDITS.md)).
+- riverwood, doodlez and profjack, for [Wetness Effects](https://www.nexusmods.com/skyrimspecialedition/mods/112739) in
+  [Community Shaders](https://github.com/community-shaders/skyrim-community-shaders) for Skyrim, which the wet ground and
+  puddles are based on.
 - The mods in the pictures: [Beautiful Cities of Morrowind](https://www.nexusmods.com/morrowind/mods/49231) by RandomPal
   and the Morrowind Modding Community, [Vurt's Morrowind Visual
   Resurgence](https://www.nexusmods.com/morrowind/mods/56037) with
