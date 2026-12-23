@@ -866,7 +866,9 @@ namespace MWRender
 
         mWater->setRainIntensity(mSky->getRainRipplesEnabled() ? mSky->getPrecipitationAlpha() : 0.f);
 
-        mWater->update(dt, paused);
+        const osg::Vec4f light = mSunLight->getAmbient() + mSunLight->getDiffuse() * .6f;
+        const auto limited = [](float value) { return std::clamp(value, 0.f, 1.f); };
+        mWater->update(dt, paused, osg::Vec3f(limited(light.x()), limited(light.y()), limited(light.z())));
         if (!paused)
         {
             mEffectManager->update(dt);
@@ -1567,6 +1569,8 @@ namespace MWRender
             {
                 updateTextureFiltering();
             }
+            else if (it->first == "Shaders" && it->second == "vulkan water ripples")
+                mWater->processChangedSettings({});
             else if (it->first == "Water")
             {
                 mWater->processChangedSettings(changed);

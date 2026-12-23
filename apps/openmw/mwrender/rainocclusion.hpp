@@ -20,6 +20,13 @@ namespace MWRender
 
         // Drops on the lens this frame, 0-1 (set by the frame driver).
         float mLens = 0;
+        // Water on the lens from a splash or from surfacing (set by the frame driver): how much, 0-1, its age in
+        // seconds, the film that runs off after surfacing, 0-1, and a number that places the drops.
+        osg::Vec4f mSplashLens;
+
+        // The strongest splash since the last frame: where in the world, and its strength, 0-1. Written by the
+        // ripple simulation.
+        osg::Vec4f mSplash;
 
         static RainState& current();
         // [Shaders] vulkan rain: the renderer draws the rain itself.

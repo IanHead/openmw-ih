@@ -1,0 +1,52 @@
+#version 450
+// Ripples of actors and splashes in the water around the player
+// (Render::RippleFrame): one step of a wave simulation, 60 a second. The same
+// waves as OpenGL (core/ripples_blobber.comp, core/ripples_simulate.comp and
+// lib/water/ripples.glsl), with its two passes made one.
+layout(local_size_x = 8, local_size_y = 8) in;
+// R: height of the water, G: height a step earlier, BA: how it rises to the
+// east and north.
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 1) uniform sampler2D before;
+layout(push_constant) uniform Parameters
+{
+    ivec2 shift; // How far the map has moved since the last step.
+    int count; // Sources.
+    float radius; // Of a source, in texels.
+    ivec4 still; // x: 1 starts from still water.
+    vec4 sources[6]; // Places on the map, two in each.
+}
+parameters;
+
+vec4 waterAt(ivec2 texel)
+{
+    ivec2 old = texel + parameters.shift;
+    vec4 water = vec4(0.0);
+    if (parameters.still.x == 0 && all(greaterThanEqual(old, ivec2(0))) && all(lessThan(old, textureSize(before, 0))))
+        water = texelFetch(before, old, 0);
+    for (int i = 0; i < parameters.count; ++i)
+    {
+        vec4 pair = parameters.sources[i >> 1];
+        float away = distance((i & 1) == 0 ? pair.xy : pair.zw, vec2(texel));
+        float keep = clamp(0.2 * abs(away / parameters.radius - 1.0) + 0.8, 0.0, 1.0);
+        water.rg = mix(vec2(-1.0), water.rg, keep);
+    }
+    return water;
+}
+
+void main()
+{
+    ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+    vec2 here = waterAt(texel).rg;
+    vec4 near = vec4(waterAt(texel + ivec2(1, 0)).r, waterAt(texel - ivec2(1, 0)).r, waterAt(texel + ivec2(0, 1)).r,
+        waterAt(texel - ivec2(0, 1)).r);
+    vec4 far = vec4(waterAt(texel + ivec2(2, 0)).r, waterAt(texel - ivec2(2, 0)).r, waterAt(texel + ivec2(0, 2)).r,
+        waterAt(texel - ivec2(0, 2)).r);
+    const float spring = 0.28, damping = 0.04;
+    float height = spring * (near.x + near.y + near.z + near.w) + (2.0 - 2.0 * damping - 4.0 * spring) * here.r
+        - (1.0 - damping) * here.g;
+    // Waves nobody can see any more would go on for ever in small numbers.
+    if (abs(height) < 1e-5)
+        height = 0.0;
+    imageStore(result, texel, vec4(height, here.r, 2.0 * (near.xz - near.yw) + 0.5 * (far.xz - far.yw)));
+}

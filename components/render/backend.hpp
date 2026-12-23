@@ -791,6 +791,28 @@ namespace Render
         bool mIndoors = false;
     };
 
+    // Ripples of actors and splashes in the water around the player: what a
+    // wave simulation (ripples.comp) goes on from. The window's view of it.
+    struct RippleFrame
+    {
+        // The map's width in texels, and a texel's in world units.
+        static constexpr std::uint32_t Size = 1024;
+        static constexpr double TexelSize = 2.5;
+        // Changes whenever the water starts out still.
+        std::uint64_t mSerial = 0;
+        // Steps of 1/60 s so far; the backend catches up with them.
+        std::uint64_t mSteps = 0;
+        // The world place of the map's middle, in texels.
+        std::array<std::int64_t, 2> mCentre{};
+        // What moves the water: places on the map, and a radius, in texels.
+        std::array<std::array<float, 2>, 12> mSources{};
+        std::uint32_t mSourceCount = 0;
+        float mRadius = 1;
+        float mSeconds = 0;
+        // Rows of the view-space to world rotation, w: the eye.
+        std::array<std::array<float, 4>, 3> mWorldFromView{};
+    };
+
     // Sunlight under water, seen from the window (caustics.glsl).
     struct WaterLightFrame
     {
@@ -851,6 +873,8 @@ namespace Render
         inline constexpr std::uint32_t DistantLand = 256;
         // Sunlight under water takes the frame's Pass::mWaterLight.
         inline constexpr std::uint32_t Caustics = 512;
+        // The view's water takes the frame's Pass::mRipples.
+        inline constexpr std::uint32_t Ripples = 1024;
         // Developer diagnostics (OPENMW_VULKAN_FEATURE_CYCLE): skip sun shadow
         // sampling; shade lit surfaces as plain albedo.
         inline constexpr std::uint32_t DebugNoSunShadows = 1u << 30;
@@ -933,6 +957,7 @@ namespace Render
         std::shared_ptr<const PhysicalSkyFrame> mPhysicalSky{};
         std::shared_ptr<const DistantLandFrame> mDistantLand{};
         std::shared_ptr<const WaterLightFrame> mWaterLight{};
+        std::shared_ptr<const RippleFrame> mRipples{};
         // Clustered point lighting for this pass's lit draws. The first set in
         // the frame is used; passes carrying it share one grid. Other passes
         // keep per-draw light lists.

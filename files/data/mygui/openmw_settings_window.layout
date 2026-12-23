@@ -819,6 +819,22 @@
                                         <UserString key="SettingLabelCaption" value="VulkanWaterFoamValue"/>
                                     </Widget>
 
+                                    <Widget type="HBox" align="Stretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <UserString key="VStretch" value="false"/>
+                                        <Widget type="AutoSizedButton" skin="MW_Button">
+                                            <UserString key="SettingCategory" value="Shaders"/>
+                                            <UserString key="SettingName" value="vulkan water ripples"/>
+                                            <UserString key="SettingType" value="CheckButton"/>
+                                        </Widget>
+                                        <Widget type="AutoSizedTextBox" skin="SandText">
+                                            <Property key="Caption" value="#{OMWEngine:VulkanWaterRipples}"/>
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanWaterRipplesTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+
                                     <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">
                                         <UserString key="HStretch" value="true"/>
                                         <Widget type="TextBox" skin="SandText" position_real="0 0 1 1" align="Stretch" name="VulkanCausticsText">

@@ -3,6 +3,11 @@ uniform_float rainLensAmount {
     static = false;
 }
 
+uniform_vec4 splashLens {
+    default = vec4(0.0, 0.0, 0.0, 0.0);
+    static = false;
+}
+
 fragment main {
 
     omw_In vec2 omw_TexCoord;
@@ -19,8 +24,8 @@ fragment main {
     {
         float reach = length(offset) / radius;
         float inside = 1.0 - smoothstep(0.82, 1.0, reach);
-        // Steeper towards the rim, as on a real bead.
-        return vec3(offset / radius * reach * inside, inside);
+        // Even across the drop: the scene shows once, upside down. Bending more towards the rim would fold it into rings.
+        return vec3(offset / radius * inside, inside);
     }
 
     // Small drops that land, sit for a while and dry off.
@@ -36,7 +41,7 @@ fragment main {
         float radius = mix(0.10, 0.32, random.x * random.x) * (1.0 - smoothstep(0.55, 1.0, age));
         vec2 offset = fract(p) - 0.5 - (random.yx - 0.5) * 0.42;
         // Never quite round.
-        offset.x *= 1.0 + 0.25 * sin(offset.y * 21.0 + random.y * 40.0);
+        offset.x *= 1.0 + 0.18 * sin(offset.y * 7.0 + random.y * 40.0);
         return radius > 0.01 ? drop(offset, radius) * smoothstep(0.0, 0.02, age) : vec3(0.0);
     }
 
@@ -63,6 +68,35 @@ fragment main {
         return result.z > 0.0 ? result : vec3(offset.x / 0.13 * ribbon * 0.6, 0.0, ribbon * 0.6);
     }
 
+    // Drops a splash left: they land at once, the heavy ones creep down, and they dry one by one.
+    vec3 splashed(vec2 p, float age, float amount, float seed)
+    {
+        vec3 column = random3(vec2(floor(p.x) + 13.0 * seed, 3.0 + seed));
+        p.y += column.x * column.x * 1.6 * (1.0 - exp(-0.7 * age)) + column.y;
+        vec2 cell = floor(p);
+        vec3 random = random3(cell + vec2(seed * 7.0, 60.0 + seed));
+        if (random.z > amount)
+            return vec3(0.0);
+        float life = mix(1.6, 5.8, random.y);
+        float radius = mix(0.10, 0.33, random.x * random.x) * (1.0 - smoothstep(0.45 * life, life, age));
+        vec2 offset = fract(p) - 0.5 - (random.yx - 0.5) * 0.36;
+        offset.x *= 1.0 + 0.18 * sin(offset.y * 6.0 + random.y * 40.0);
+        // Longer where it runs.
+        offset.y *= offset.y > 0.0 ? 1.0 - 0.45 * column.x : 1.0;
+        return radius > 0.01 ? drop(offset, radius) : vec3(0.0);
+    }
+
+    // The sheet of water that runs off the lens on surfacing, as an offset.
+    vec2 film(vec2 p, float age, float strength)
+    {
+        float edge = 1.25 - 1.9 * age + 0.10 * sin(p.x * 7.0 + splashLens.w) + 0.05 * sin(p.x * 17.0 + 2.0);
+        float covered = smoothstep(0.0, 0.35, edge - p.y) * strength * (1.0 - smoothstep(0.5, 0.9, age));
+        float fall = p.y + age * 1.4;
+        vec2 slope = vec2(sin(p.x * 21.0 + 3.0 * sin(fall * 5.0)) + 0.5 * sin(p.x * 47.0 + fall * 9.0),
+            0.6 * sin(fall * 13.0 + 2.0 * sin(p.x * 6.0)));
+        return slope * covered;
+    }
+
     void main()
     {
         vec2 aspect = vec2(omw.resolution.x / omw.resolution.y, 1.0);
@@ -79,7 +113,18 @@ fragment main {
         vec3 running = runners(p * vec2(6.0, 1.0), time, amount);
         water = water.z >= running.z ? water : running;
 
-        vec4 scene = omw_GetLastShader(omw_TexCoord);
+        vec2 behind = omw_TexCoord;
+        if (splashLens.x > 0.0)
+        {
+            vec3 large = splashed(p * 5.5, splashLens.y, splashLens.x * 0.55, splashLens.w);
+            vec3 small = splashed(p * 14.0 + 1.3, splashLens.y * 1.3, splashLens.x * 0.45, splashLens.w + 20.0);
+            large = large.z >= small.z ? large : small;
+            water = water.z >= large.z ? water : large;
+            if (splashLens.z > 0.0 && splashLens.y < 0.9)
+                behind = clamp(behind + film(p, splashLens.y, splashLens.z) * 0.03 / aspect, vec2(0.002), vec2(0.998));
+        }
+
+        vec4 scene = omw_GetLastShader(behind);
         if (water.z <= 0.0)
         {
             omw_FragColor = scene;
@@ -96,7 +141,7 @@ fragment main {
 }
 
 technique {
-    description = "Rain drops on the lens for the Vulkan renderer";
+    description = "Drops of water on the lens for the Vulkan renderer";
     version = "1.0";
     author = "OpenMW";
     passes = main;

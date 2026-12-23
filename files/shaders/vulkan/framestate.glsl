@@ -91,6 +91,9 @@ layout(std140, FRAME_STATE_BINDING) uniform PointShadowState
     vec4 waterFromView[3];
     vec4 waterLight;
     vec4 waterSun;
+    // Ripples (Render::RippleFrame): xy: the eye's place on their map, z: the
+    // map's widths per world unit, w: whether there are any.
+    vec4 waterRipples;
 }
 pointShadows;
 #endif

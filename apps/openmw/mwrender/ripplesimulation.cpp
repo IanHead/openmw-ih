@@ -1,4 +1,7 @@
 #include "ripplesimulation.hpp"
+#include "rainocclusion.hpp"
+#include "ripplewaves.hpp"
+#include "watersplashes.hpp"
 
 #include <iomanip>
 #include <sstream>
@@ -25,6 +28,9 @@
 #include "../mwbase/world.hpp"
 
 #include "../mwmechanics/actorutil.hpp"
+
+#include "../mwworld/cellstore.hpp"
+#include "../mwworld/class.hpp"
 
 namespace
 {
@@ -105,6 +111,7 @@ namespace MWRender
 
     RippleSimulation::RippleSimulation(osg::Group* parent, Resource::ResourceSystem* resourceSystem)
         : mParent(parent)
+        , mResourceSystem(resourceSystem)
         , mMaxNumberRipples(Fallback::Map::getInt("Water_MaxNumberRipples"))
     {
         mParticleSystem = new osgParticle::ParticleSystem;
@@ -143,6 +150,8 @@ namespace MWRender
 
     void RippleSimulation::update(float dt)
     {
+        if (mSplashes)
+            mSplashes->update(dt);
         const MWBase::World* world = MWBase::Environment::get().getWorld();
         for (Emitter& emitter : mEmitters)
         {
@@ -160,11 +169,19 @@ namespace MWRender
             bool shouldEmit = (world->isUnderwater(ptr.getCell(), currentPos) && !world->isSubmerged(ptr))
                 || world->isWalkingOnWater(ptr);
 
+            // Submerged allows for some water above the head, and swimmers' boxes are roomy: a fish under the
+            // surface leaves it alone until its back is out.
+            if (mWaves && shouldEmit && ptr.getClass().isPureWaterCreature(ptr))
+                shouldEmit = !world->isUnderwater(
+                    ptr.getCell(), currentPos + osg::Vec3f(0, 0, 1.5f * world->getHalfExtents(ptr, true).z()));
+            if (mSplashes)
+                updateSplashes(emitter, dt, shouldEmit);
+
             if (!shouldEmit)
             {
                 emitter.mTimer = 0.f;
             }
-            else if (mRipples)
+            else if (mRipples || mWaves)
             {
                 // Ripple simulation needs to continously apply impulses to keep simulation alive.
                 // Adding a timer delay will introduce many smaller ripples around actor instead of a smooth wake
@@ -181,6 +198,59 @@ namespace MWRender
                 emitRipple(currentPos);
             }
         }
+    }
+
+    void RippleSimulation::updateSplashes(Emitter& emitter, float dt, bool touching)
+    {
+        if (dt <= 0.f)
+            return;
+        const MWBase::World* world = MWBase::Environment::get().getWorld();
+        const osg::Vec3f position = emitter.mPtr.getRefData().getPosition().asVec3();
+        const osg::Vec3f moved = position - emitter.mLastPosition;
+        const bool below = !touching && world->isUnderwater(emitter.mPtr.getCell(), position);
+        const bool wasTouching = emitter.mWasTouching, wasBelow = emitter.mWasBelow;
+        // Not the first time, nor carried elsewhere by a door or a spell.
+        const bool tracked = emitter.mTracked && moved.length() < 100 + 3000 * dt;
+        emitter.mTracked = true;
+        emitter.mLastPosition = position;
+        emitter.mWasTouching = touching;
+        emitter.mWasBelow = below;
+        if (!tracked)
+            return;
+        constexpr float visible = 4000.f;
+        const osg::Vec3f player = world->getPlayerConstPtr().getRefData().getPosition().asVec3();
+        if ((position - player).length2() > visible * visible)
+            return;
+        const osg::Vec3f velocity = moved / dt;
+        const osg::Vec3f surface(position.x(), position.y(), 0.f);
+        const auto radius = [&] {
+            const osg::Vec3f half = world->getHalfExtents(emitter.mPtr, true);
+            return std::min(half.x(), half.y());
+        };
+        const bool wasAbove = !wasTouching && !wasBelow;
+        if (wasAbove != (!touching && !below) || (touching && wasBelow))
+        {
+            // Into the water, out of it, or up through the surface; stepping in or bobbing makes none.
+            const float speed = std::abs(velocity.z());
+            if (speed > 100.f)
+            {
+                const float strength = std::min(speed / 700.f, 1.f);
+                splash(surface, radius(), wasAbove ? strength : strength * .6f);
+                emitter.mTravelled = 0.f;
+            }
+            return;
+        }
+        if (!touching)
+            return;
+        // Along the surface: every stride in the shallows, every stroke in deep water.
+        const float way = std::hypot(moved.x(), moved.y());
+        if (way < 40.f * dt)
+            return;
+        emitter.mTravelled += way;
+        if (emitter.mTravelled < (world->isSwimming(emitter.mPtr) ? 65.f : 38.f))
+            return;
+        emitter.mTravelled = 0.f;
+        mSplashes->spray(surface, radius(), velocity);
     }
 
     void RippleSimulation::addEmitter(const MWWorld::ConstPtr& ptr, float scale, float force)
@@ -235,10 +305,13 @@ namespace MWRender
     {
         if (std::abs(pos.z() - mParticleNode->getPosition().z()) < 20)
         {
-            if (mRipples)
+            if (mRipples || mWaves)
             {
                 constexpr float particleRippleSizeInUnits = 12.f;
-                mRipples->emit(osg::Vec3f(pos.x(), pos.y(), 0.f), particleRippleSizeInUnits);
+                if (mRipples)
+                    mRipples->emit(osg::Vec3f(pos.x(), pos.y(), 0.f), particleRippleSizeInUnits);
+                else
+                    mWaves->emit(pos, particleRippleSizeInUnits);
             }
             else
             {
@@ -262,6 +335,35 @@ namespace MWRender
         }
     }
 
+    void RippleSimulation::emitImpact(const osg::Vec3f& pos)
+    {
+        emitRipple(pos);
+        if (mSplashes && std::abs(pos.z() - mParticleNode->getPosition().z()) < 20)
+            splash(osg::Vec3f(pos.x(), pos.y(), 0.f), 4.f, .35f);
+    }
+
+    void RippleSimulation::splash(const osg::Vec3f& surface, float radius, float strength)
+    {
+        mSplashes->burst(surface, radius, strength);
+        osg::Vec4f& strongest = RainState::current().mSplash;
+        if (strength > strongest.w())
+            strongest = osg::Vec4f(surface + mParticleNode->getPosition(), strength);
+    }
+
+    void RippleSimulation::setWaves(RippleWaves* waves)
+    {
+        mWaves = waves;
+        mSplashes.reset();
+        if (mWaves)
+            mSplashes = std::make_unique<WaterSplashes>(mParticleNode, mResourceSystem);
+    }
+
+    void RippleSimulation::setLight(const osg::Vec3f& light)
+    {
+        if (mSplashes)
+            mSplashes->setLight(light);
+    }
+
     void RippleSimulation::setWaterHeight(float height)
     {
         mParticleNode->setPosition(osg::Vec3f(0, 0, height));
@@ -271,6 +373,8 @@ namespace MWRender
     {
         for (int i = 0; i < mParticleSystem->numParticles(); ++i)
             mParticleSystem->destroyParticle(i);
+        if (mSplashes)
+            mSplashes->clear();
     }
 
 }

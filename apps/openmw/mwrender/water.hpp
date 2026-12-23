@@ -54,6 +54,7 @@ namespace MWRender
     class RippleSimulation;
     class RainSettingsUpdater;
     class Ripples;
+    class RippleWaves;
 
     /// Water rendering
     class Water
@@ -71,6 +72,7 @@ namespace MWRender
 
         osg::ref_ptr<Reflection> mReflection;
         osg::ref_ptr<Ripples> mRipples;
+        std::unique_ptr<RippleWaves> mWaves; // Vulkan's
 
         bool mEnabled;
         bool mToggled;
@@ -121,7 +123,8 @@ namespace MWRender
         void setHeight(const float height);
         void setRainIntensity(const float rainIntensity);
 
-        void update(float dt, bool paused);
+        /// @param light on a white surface, from the sun and the sky
+        void update(float dt, bool paused, const osg::Vec3f& light);
 
         osg::Vec3d getPosition() const;
 

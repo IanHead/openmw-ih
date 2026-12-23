@@ -617,6 +617,23 @@ void main()
                 pointShadows.waterSun.z, underwater ? 0.0 : pointShadows.waterSun.w);
             field = normalize(vec3(wavy.field.xy / wavy.field.z - rainRipple.xy * mix(5.0, 15.0, rainIntensity), 1.0));
         }
+        float rippleRelief = 0.0;
+        if ((fog.features.x & 1024u) != 0u && pointShadows.waterRipples.w > 0.0)
+        {
+            // Ripples of whoever moves in the water (ripples.comp).
+            vec2 away = vec2(dot(pointShadows.waterFromView[0].xyz, viewPosition), dot(pointShadows.waterFromView[1].xyz, viewPosition));
+            vec2 onMap = pointShadows.waterRipples.xy + pointShadows.waterRipples.z * away;
+            float fromMiddle = distance(onMap, vec2(0.5));
+            if (fromMiddle < 0.4)
+            {
+                vec2 rise = textureLod(waterRippleMap, onMap, 0.0).ba * smoothstep(0.001, 0.02, fromMiddle)
+                    * (1.0 - smoothstep(0.3, 0.4, fromMiddle));
+                field = normalize(vec3(field.xy / field.z - rise * 2.5, 1.0));
+                // Above 0 on the sides turned to the eye.
+                rippleRelief = dot(rise, away) / max(length(away), 1.0);
+                rippleRelief *= inversesqrt(rippleRelief * rippleRelief + 0.02);
+            }
+        }
         surfaceNormal = normalize(tangent * field.x + bitangent * field.y + flatNormal * field.z);
         // The vertex stage calibrates log2 extinction to Water_World_Alpha.
         // Default .75 opacity transmits .25 at 128 units and .0625 at 256,
@@ -665,6 +682,10 @@ void main()
         float fresnel = .02037 + .97963 * pow(1.0 - facing, 5.0);
         vec3 bodyColor = (wavyWater ? max(region.color.rgb * 1.35 + wavy.body * 0.6, vec3(0.0))
                                     : vec3(.090195, .115685, .12745)) * length(skyDiffuse.rgb);
+        // From above, slopes this small would hardly show: their near sides show
+        // more of the water, their far sides more of the sky.
+        bodyColor *= 1.0 + 0.8 * rippleRelief;
+        fresnel = min(fresnel + 0.2 * max(-rippleRelief, 0.0), 1.0);
         if (wavyWater && !underwater && region.scatter > 0.0 && physicalSkyView())
         {
             // Sunlight shining through the waves, brightest towards the sun.

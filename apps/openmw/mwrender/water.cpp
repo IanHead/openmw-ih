@@ -40,10 +40,15 @@
 #include <components/terrain/heightcull.hpp>
 
 #include "../mwworld/cellstore.hpp"
+#include "../mwworld/ptr.hpp"
+#include "../mwworld/refdata.hpp"
+
+#include "../mwmechanics/actorutil.hpp"
 
 #include "renderbin.hpp"
 #include "ripples.hpp"
 #include "ripplesimulation.hpp"
+#include "ripplewaves.hpp"
 #include "util.hpp"
 #include "vismask.hpp"
 
@@ -485,6 +490,8 @@ namespace MWRender
             mRipples = nullptr;
             mSimulation->setRipples(nullptr);
         }
+        mSimulation->setWaves(nullptr);
+        mWaves.reset();
 
         mWaterNode->setStateSet(nullptr);
         mWaterGeom->setStateSet(nullptr);
@@ -508,13 +515,19 @@ namespace MWRender
             }
 
             // The GPU ripple simulation draws with raw OpenGL calls, which
-            // the Vulkan renderer never runs. Without it, actors in water
-            // emit the particle ripples (RippleSimulation), which it draws.
+            // the Vulkan renderer never runs: it has its own (RippleWaves).
+            // Without either, actors in water emit the particle ripples
+            // (RippleSimulation).
             if (Settings::video().mRenderer.get() != "vulkan")
             {
                 mRipples = new Ripples(mResourceSystem);
                 mSimulation->setRipples(mRipples);
                 mParent->addChild(mRipples);
+            }
+            else if (Settings::shaders().mVulkanWaterRipples)
+            {
+                mWaves = std::make_unique<RippleWaves>();
+                mSimulation->setWaves(mWaves.get());
             }
 
             showWorld(mShowWorld);
@@ -765,8 +778,9 @@ namespace MWRender
             mRainSettingsUpdater->setRainIntensity(rainIntensity);
     }
 
-    void Water::update(float dt, bool paused)
+    void Water::update(float dt, bool paused, const osg::Vec3f& light)
     {
+        mSimulation->setLight(light);
         if (!paused)
         {
             mSimulation->update(dt);
@@ -775,6 +789,13 @@ namespace MWRender
         if (mRipples)
         {
             mRipples->setPaused(paused);
+        }
+        if (mWaves)
+        {
+            if (isVisible())
+                mWaves->update(paused ? 0.f : dt, MWMechanics::getPlayer().getRefData().getPosition().asVec3());
+            else
+                mWaves->clear();
         }
     }
 
@@ -824,7 +845,7 @@ namespace MWRender
 
     void Water::emitRipple(const osg::Vec3f& pos)
     {
-        mSimulation->emitRipple(pos);
+        mSimulation->emitImpact(pos);
     }
 
     void Water::removeCell(const MWWorld::CellStore* store)
@@ -835,6 +856,8 @@ namespace MWRender
     void Water::clearRipples()
     {
         mSimulation->clear();
+        if (mWaves)
+            mWaves->clear();
     }
 
     void Water::showWorld(bool show)

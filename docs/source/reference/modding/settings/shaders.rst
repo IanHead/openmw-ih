@@ -370,8 +370,10 @@ Shaders Settings
    :range: true, false
    :default: true
 
-   With ``vulkan rain``: drops gather and run on the camera lens while the
-   viewer stands in the rain.
+   Vulkan renderer: drops gather and run on the camera lens after a splash
+   close by, when the viewer comes up from under water and, with
+   ``vulkan rain``, while the viewer stands in the rain. Going under water
+   washes them off.
 
 .. omw-setting::
    :title: vulkan physical sky
@@ -439,6 +441,16 @@ Shaders Settings
 
    Vulkan renderer with native PBR only. Rolling waves, ripples, lapping shores and
    regional water colours, after Rafael's Shader Pack. Zero is OpenMW's own water.
+
+.. omw-setting::
+   :title: vulkan water ripples
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan renderer only. Ripples spread from whoever moves in the water, by the same
+   simulation as OpenGL's, and whoever and whatever breaks the surface throws up drops:
+   wading, swimming, jumping in and projectiles. False draws the original game's flat ripples instead.
 
 .. omw-setting::
    :title: vulkan water foam

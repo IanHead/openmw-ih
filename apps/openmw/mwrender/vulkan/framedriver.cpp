@@ -3,6 +3,7 @@
 #include "../rainocclusion.hpp"
 #include "../postprocessor.hpp"
 #include "../renderbin.hpp"
+#include "../ripplewaves.hpp"
 #include "../vismask.hpp"
 #include "../../mwbase/environment.hpp"
 #include "../../mwbase/world.hpp"
@@ -6107,6 +6108,7 @@ namespace MWRender
                 prepareRain(post, *camera);
                 prepareDistantLand(post, *camera);
                 prepareWaterLight(post, *camera);
+                prepareRipples(*camera);
                 // The glow and the flare of glowflare.omwfx, drawn in the scene.
                 mNativeGlow = post && mPbrActive && Settings::shaders().mVulkanClusteredLighting
                     && (!mFrameExterior || Settings::shaders().mVulkanPhysicalSky);
@@ -6247,6 +6249,11 @@ namespace MWRender
                     {
                         mPasses.back().mWaterLight = mWaterLight;
                         mPasses.back().mEnvironment.mFeatures[0] |= Render::SceneFeature::Caustics;
+                    }
+                    if (mRipples && view.mWindow)
+                    {
+                        mPasses.back().mRipples = mRipples;
+                        mPasses.back().mEnvironment.mFeatures[0] |= Render::SceneFeature::Ripples;
                     }
                     if (mRain && view.mWindow)
                     {
@@ -7243,6 +7250,19 @@ namespace MWRender
             mDistantLand = std::move(frame);
         }
 
+        void prepareRipples(const osg::Camera& camera)
+        {
+            mRipples.reset();
+            if (!RippleWaves::current())
+                return;
+            auto frame = std::make_shared<Render::RippleFrame>(*RippleWaves::current());
+            osg::Matrixd inverse;
+            inverse.invert(camera.getViewMatrix());
+            for (int row = 0; row < 3; ++row)
+                frame->mWorldFromView[row] = { static_cast<float>(inverse(0, row)), static_cast<float>(inverse(1, row)),
+                    static_cast<float>(inverse(2, row)), static_cast<float>(inverse(3, row)) };
+            mRipples = std::move(frame);
+        }
         void prepareWaterLight(PostProcessor* post, const osg::Camera& camera)
         {
             mWaterLight.reset();
@@ -7303,8 +7323,52 @@ namespace MWRender
             mWaterLight = std::move(frame);
         }
 
+        // Water on the lens after a splash close by or on coming up for air. Going under washes it off.
+        void prepareSplashLens(const osg::Camera& camera)
+        {
+            auto& state = RainState::current();
+            const osg::Vec4f splash = std::exchange(state.mSplash, osg::Vec4f());
+            const double now = mViewer.getFrameStamp()->getSimulationTime();
+            const double elapsed = std::clamp(now - mSplashLensTime, 0.0, 0.25);
+            mSplashLensTime = now;
+            osg::Vec4f& lens = state.mSplashLens;
+            osg::Matrixd inverse;
+            inverse.invert(camera.getViewMatrix());
+            const osg::Vec3d eye = inverse.getTrans();
+            // Nobody swims this far in a frame: a door or a spell.
+            const bool carried = (eye - mSplashLensEye).length() > 300 + 3000 * elapsed;
+            mSplashLensEye = eye;
+            if (mFrameUnderwater || !Settings::shaders().mVulkanRainLensDrops)
+            {
+                lens = osg::Vec4f();
+                mSecondsUnder = mFrameUnderwater ? mSecondsUnder + static_cast<float>(elapsed) : 0.f;
+                return;
+            }
+            constexpr float dry = 6;
+            const float under = std::exchange(mSecondsUnder, 0.f);
+            lens.y() += static_cast<float>(elapsed);
+            if (carried || lens.y() >= dry)
+                lens = osg::Vec4f();
+            if (carried)
+                return;
+            const auto wet = [&](float amount, float film) {
+                // What is there already may be wetter.
+                if (amount <= lens.x() * (1 - lens.y() / dry))
+                    return;
+                mSplashLensCount = (mSplashLensCount + 1) % 64;
+                lens = osg::Vec4f(amount, 0.f, film, static_cast<float>(mSplashLensCount));
+            };
+            if (under > 0)
+                wet(std::min(0.4f + under, 1.f), std::clamp(under * 2 - 0.2f, 0.f, 1.f));
+            constexpr double reach = 450;
+            const double distance = (osg::Vec3d(splash.x(), splash.y(), splash.z()) - eye).length();
+            if (splash.w() > 0 && distance < reach)
+                wet(std::min(1.3f * splash.w(), 1.f) * static_cast<float>(1 - distance / reach), 0.f);
+        }
+
         void prepareRain(PostProcessor* post, const osg::Camera& camera)
         {
+            prepareSplashLens(camera);
             mRain.reset();
             const auto& state = RainState::current();
             const bool drawn = RainState::nativeRain();
@@ -8038,6 +8102,7 @@ namespace MWRender
         osg::ref_ptr<osg::Texture2D> mMistBillows;
         std::shared_ptr<const Render::DistantLandFrame> mDistantLand;
         std::shared_ptr<const Render::WaterLightFrame> mWaterLight;
+        std::shared_ptr<const Render::RippleFrame> mRipples;
         osg::ref_ptr<osg::Texture2D> mCaustics, mWaterWaves;
         // Tiles of the window for the glow of lamps and the lens flare.
         std::unique_ptr<GpuRainMesh> mGlowMesh;
@@ -8065,6 +8130,11 @@ namespace MWRender
         bool mFrameExterior = false;
         // The camera is below the water surface this frame (fog.glsl's rule).
         bool mFrameUnderwater = false;
+        // Water on the lens (prepareSplashLens).
+        double mSplashLensTime = 0;
+        osg::Vec3d mSplashLensEye;
+        float mSecondsUnder = 0;
+        unsigned mSplashLensCount = 0;
         std::chrono::steady_clock::time_point mNextViewStats{};
         bool mLightingModelLogged = false;
         bool mTerrainBlendActive = false;

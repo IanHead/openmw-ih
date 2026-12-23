@@ -540,8 +540,9 @@ namespace MWRender::Vulkan
         // 15-16: clustered lighting grid and index list (clusteredlighting.hpp).
         // 18-21: physical sky view table, star map, Masser and Secunda.
         // 28: the sun's rays between the clouds (skyrays.comp).
-        // 29-30: shade on distant land (distantland.comp), 31 its relief, 32 mist, 33 caustics.
-        constexpr unsigned DataBindingCount = 34;
+        // 29-30: shade on distant land (distantland.comp), 31 its relief, 32 mist, 33 caustics,
+        // 34 ripples in the water (ripples.comp).
+        constexpr unsigned DataBindingCount = 35;
         constexpr bool isDataStorageBinding(unsigned binding)
         {
             return binding < 2 || binding == 15 || binding == 16;
@@ -1266,6 +1267,37 @@ namespace MWRender::Vulkan
                 std::shared_ptr<const Render::DistantLandFrame> mFrame;
             } mDistantLand;
             std::shared_ptr<const Render::WaterLightFrame> mWaterLight;
+            // Ripples in the water around the player (Render::RippleFrame): a
+            // step of the simulation reads one image and writes the other.
+            struct RippleState
+            {
+                struct Progress
+                {
+                    bool mValid = false;
+                    std::uint64_t mSerial = 0, mSteps = 0;
+                    std::array<std::int64_t, 2> mCentre{};
+                    unsigned mFront = 0;
+                };
+                VkDescriptorSetLayout mLayout = VK_NULL_HANDLE;
+                VkPipelineLayout mPipelineLayout = VK_NULL_HANDLE;
+                VkPipeline mPipeline = VK_NULL_HANDLE;
+                VkDescriptorPool mPool = VK_NULL_HANDLE;
+                // By the image read.
+                std::array<VkDescriptorSet, 2> mSets{};
+                std::array<std::shared_ptr<Image>, 2> mImages;
+                bool mWritten = false;
+                bool mFailed = false;
+                Progress mNow, mNext;
+                // This frame's work.
+                unsigned mCount = 0;
+                bool mStill = false;
+                std::array<std::int32_t, 2> mShift{};
+                std::shared_ptr<const Render::RippleFrame> mFrame;
+            } mRipples;
+            bool ensureRipples();
+            void destroyRipples() noexcept;
+            void planRipples();
+            void recordRipples(Frame& frame);
             bool ensureDistantLand();
             void destroyDistantLand() noexcept;
             void planDistantLand();
@@ -1537,6 +1569,7 @@ namespace MWRender::Vulkan
                 destroyOcclusionPipeline();
                 destroyAmbientOcclusion();
                 destroyDistantLand();
+                destroyRipples();
                 destroyPhysicalSky();
                 mClusterPipeline.reset();
                 savePipelineCache();
@@ -3574,12 +3607,14 @@ namespace MWRender::Vulkan
                 std::array<std::array<float, 4>, 3> mWaterFromView{};
                 std::array<float, 4> mWaterLight{};
                 std::array<float, 4> mWaterSun{};
+                // Ripples (Render::RippleFrame): zero w without any.
+                std::array<float, 4> mWaterRipples{};
             } data;
             static_assert(Render::PointShadowSet::MaxLights % 4 == 0);
             static_assert(sizeof(PointShadowData)
                 == 16 * Render::PointShadowSet::MaxLights + 64 + 16 + 16 + 4 * Render::PointShadowSet::MaxLights + 16
                     + 7 * 16 + 9 * 16 + 64 + 3 * 16 + 3 * 16 + 3 * 16 * Render::PhysicalSkyFrame::MaxSprites
-                    + 14 * 16);
+                    + 15 * 16);
             mSky.mFrame.reset();
             for (const auto& pass : passes)
                 if (pass.mPhysicalSky)
@@ -3615,6 +3650,27 @@ namespace MWRender::Vulkan
                     data.mWaterSun = { mWaterLight->mShift[0], mWaterLight->mShift[1], mWaterLight->mWaves, mWaterLight->mFoam };
                     break;
                 }
+            mRipples.mFrame.reset();
+            for (const auto& pass : passes)
+                if (pass.mRipples)
+                {
+                    if (!ensureRipples())
+                        break;
+                    mRipples.mFrame = pass.mRipples;
+                    planRipples();
+                    constexpr double texel = Render::RippleFrame::TexelSize, size = Render::RippleFrame::Size;
+                    data.mWaterFromView = mRipples.mFrame->mWorldFromView;
+                    const auto onMap = [&](int axis) {
+                        return static_cast<float>((data.mWaterFromView[axis][3] / texel
+                                                      - static_cast<double>(mRipples.mNext.mCentre[axis]) + 0.5)
+                                / size
+                            + 0.5);
+                    };
+                    data.mWaterRipples = { onMap(0), onMap(1), static_cast<float>(1 / (texel * size)), 1 };
+                    break;
+                }
+            if (!mRipples.mFrame)
+                mRipples.mNow.mValid = false;
             mDistantLand.mFrame.reset();
             for (const auto& pass : passes)
                 if (pass.mDistantLand && pass.mDistantLand->mIndoors)
@@ -4810,6 +4866,200 @@ namespace MWRender::Vulkan
             endTiming(frame, timing);
         }
 
+        bool VulkanBackend::ensureRipples()
+        {
+            auto& k = mRipples;
+            if (k.mFailed)
+                return false;
+            if (k.mPipeline)
+                return true;
+            try
+            {
+                std::array<VkDescriptorSetLayoutBinding, 2> bindings{};
+                for (std::uint32_t i = 0; i < bindings.size(); ++i)
+                {
+                    bindings[i].binding = i;
+                    bindings[i].descriptorType
+                        = i == 0 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                    bindings[i].descriptorCount = 1;
+                    bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+                }
+                auto layoutInfo
+                    = vkInfo<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
+                layoutInfo.bindingCount = bindings.size();
+                layoutInfo.pBindings = bindings.data();
+                check(vkCreateDescriptorSetLayout(mDevice, &layoutInfo, nullptr, &k.mLayout), "Create ripple layout");
+                const VkPushConstantRange push{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 128 };
+                auto pipelineLayout = vkInfo<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
+                pipelineLayout.setLayoutCount = 1;
+                pipelineLayout.pSetLayouts = &k.mLayout;
+                pipelineLayout.pushConstantRangeCount = 1;
+                pipelineLayout.pPushConstantRanges = &push;
+                check(vkCreatePipelineLayout(mDevice, &pipelineLayout, nullptr, &k.mPipelineLayout),
+                    "Create ripple pipeline layout");
+                const std::array sizes{
+                    VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 },
+                    VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 },
+                };
+                auto pool = vkInfo<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
+                pool.maxSets = 2;
+                pool.poolSizeCount = sizes.size();
+                pool.pPoolSizes = sizes.data();
+                check(vkCreateDescriptorPool(mDevice, &pool, nullptr, &k.mPool), "Create ripple descriptor pool");
+                const std::array layouts{ k.mLayout, k.mLayout };
+                auto allocate = vkInfo<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
+                allocate.descriptorPool = k.mPool;
+                allocate.descriptorSetCount = layouts.size();
+                allocate.pSetLayouts = layouts.data();
+                check(vkAllocateDescriptorSets(mDevice, &allocate, k.mSets.data()), "Allocate ripple sets");
+                Render::SamplerState clamp;
+                clamp.mWrapS = clamp.mWrapT = Render::TextureWrap::Clamp;
+                clamp.mMinFilter = clamp.mMagFilter = Render::TextureFilter::Linear;
+                clamp.mUseMipmaps = false;
+                for (auto& image : k.mImages)
+                {
+                    image = createImage(Render::RippleFrame::Size, Render::RippleFrame::Size,
+                        VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
+                        VK_IMAGE_ASPECT_COLOR_BIT);
+                    image->mSampler = sampler(clamp);
+                }
+                for (std::uint32_t set = 0; set < 2; ++set)
+                {
+                    const auto& from = *k.mImages[set];
+                    const VkDescriptorImageInfo output{ VK_NULL_HANDLE, k.mImages[set ^ 1]->mView,
+                        VK_IMAGE_LAYOUT_GENERAL };
+                    const VkDescriptorImageInfo input{ from.mSampler, from.mView,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                    std::array<VkWriteDescriptorSet, 2> writes{};
+                    for (std::uint32_t i = 0; i < writes.size(); ++i)
+                    {
+                        writes[i] = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+                        writes[i].dstSet = k.mSets[set];
+                        writes[i].dstBinding = i;
+                        writes[i].descriptorCount = 1;
+                        writes[i].descriptorType = bindings[i].descriptorType;
+                        writes[i].pImageInfo = i == 0 ? &output : &input;
+                    }
+                    vkUpdateDescriptorSets(mDevice, writes.size(), writes.data(), 0, nullptr);
+                }
+                const auto words = readShader(mOptions.mShaderPath / "ripples.comp.spv");
+                auto moduleInfo = vkInfo<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
+                moduleInfo.codeSize = words.size() * sizeof(std::uint32_t);
+                moduleInfo.pCode = words.data();
+                VkShaderModule module = VK_NULL_HANDLE;
+                check(vkCreateShaderModule(mDevice, &moduleInfo, nullptr, &module), "Create ripple shader");
+                auto compute = vkInfo<VkComputePipelineCreateInfo>(VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO);
+                compute.stage
+                    = vkInfo<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO);
+                compute.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+                compute.stage.module = module;
+                compute.stage.pName = "main";
+                compute.layout = k.mPipelineLayout;
+                // Last: a non-null pipeline marks the state complete.
+                const auto created
+                    = vkCreateComputePipelines(mDevice, mPipelineCache, 1, &compute, nullptr, &k.mPipeline);
+                vkDestroyShaderModule(mDevice, module, nullptr);
+                check(created, "Create ripple pipeline");
+                return true;
+            }
+            catch (const std::exception& error)
+            {
+                std::fprintf(stderr, "Vulkan water ripples disabled: %s\n", error.what());
+                destroyRipples();
+                k.mFailed = true;
+                return false;
+            }
+        }
+
+        void VulkanBackend::destroyRipples() noexcept
+        {
+            auto& k = mRipples;
+            vkDestroyPipeline(mDevice, k.mPipeline, nullptr);
+            vkDestroyPipelineLayout(mDevice, k.mPipelineLayout, nullptr);
+            vkDestroyDescriptorPool(mDevice, k.mPool, nullptr);
+            vkDestroyDescriptorSetLayout(mDevice, k.mLayout, nullptr);
+            k = {};
+        }
+
+        void VulkanBackend::planRipples()
+        {
+            // Below 15 frames a second the waves slow down.
+            constexpr std::uint64_t most = 4;
+            auto& k = mRipples;
+            const auto& ripples = *k.mFrame;
+            auto next = k.mNow;
+            std::array<std::int64_t, 2> shift{};
+            for (int i = 0; i < 2; ++i)
+                shift[i] = ripples.mCentre[i] - next.mCentre[i];
+            k.mStill = !next.mValid || next.mSerial != ripples.mSerial || next.mSteps > ripples.mSteps
+                || std::max(std::abs(shift[0]), std::abs(shift[1])) >= std::int64_t(Render::RippleFrame::Size);
+            k.mCount = static_cast<unsigned>(k.mStill ? 1 : std::min(ripples.mSteps - next.mSteps, most));
+            k.mShift = k.mStill ? std::array<std::int32_t, 2>{}
+                                : std::array{ static_cast<std::int32_t>(shift[0]), static_cast<std::int32_t>(shift[1]) };
+            if (k.mCount > 0)
+                next = { true, ripples.mSerial, ripples.mSteps, ripples.mCentre, next.mFront ^ (k.mCount & 1) };
+            k.mNext = next;
+        }
+
+        void VulkanBackend::recordRipples(Frame& frame)
+        {
+            auto& k = mRipples;
+            const auto& ripples = *k.mFrame;
+            for (auto& image : k.mImages)
+                if (image->mLastSubmission != mSubmission)
+                {
+                    frame.mResources.push_back(image);
+                    image->mLastSubmission = mSubmission;
+                }
+            unsigned from = k.mNow.mFront;
+            k.mNow = k.mNext;
+            if (!k.mCount)
+                return;
+            const auto commands = frame.mCommands;
+            const auto timing = beginTiming(frame, "Water ripples");
+            constexpr VkPipelineStageFlags compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+            constexpr VkPipelineStageFlags readers = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | compute;
+            if (!k.mWritten)
+                for (const auto& image : k.mImages)
+                    transition(commands, image->mImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK_ACCESS_SHADER_READ_BIT,
+                        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, compute);
+            k.mWritten = true;
+            struct Parameters
+            {
+                std::array<std::int32_t, 2> mShift;
+                std::int32_t mCount;
+                float mRadius;
+                std::array<std::int32_t, 4> mStill;
+                std::array<std::array<float, 2>, 12> mSources;
+            } parameters{ k.mShift, static_cast<std::int32_t>(ripples.mSourceCount), 1, { k.mStill ? 1 : 0, 0, 0, 0 },
+                ripples.mSources };
+            static_assert(sizeof(Parameters) == 128);
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, k.mPipeline);
+            for (unsigned step = 0; step < k.mCount; ++step)
+            {
+                const auto& image = *k.mImages[from ^ 1];
+                transition(commands, image.mImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, readers, compute);
+                // The size of the source trembles, as in lib/water/ripples.glsl.
+                const float seconds = ripples.mSeconds - static_cast<float>(k.mCount - 1 - step) / 60.f;
+                parameters.mRadius = ripples.mRadius
+                    * (1 + 0.055f * std::sin(16 * seconds) + 0.065f * std::sin(12.87645f * seconds));
+                vkCmdBindDescriptorSets(
+                    commands, VK_PIPELINE_BIND_POINT_COMPUTE, k.mPipelineLayout, 0, 1, &k.mSets[from], 0, nullptr);
+                vkCmdPushConstants(
+                    commands, k.mPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(parameters), &parameters);
+                vkCmdDispatch(commands, Render::RippleFrame::Size / 8, Render::RippleFrame::Size / 8, 1);
+                transition(commands, image.mImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                    compute, readers);
+                from ^= 1;
+                parameters.mShift = {};
+                parameters.mStill = {};
+            }
+            endTiming(frame, timing);
+        }
+
         bool VulkanBackend::ensurePhysicalSky()
         {
             auto& k = mSky;
@@ -5633,6 +5883,8 @@ namespace MWRender::Vulkan
                 else if (i == 33)
                     write.pImageInfo = bindImage(
                         i, mWaterLight && mWaterLight->mCaustics ? mTextures.get(mWaterLight->mCaustics) : nullptr);
+                else if (i == 34)
+                    write.pImageInfo = bindImage(i, mRipples.mFrame ? mRipples.mImages[mRipples.mNext.mFront] : nullptr);
                 else if (i == 32)
                     write.pImageInfo = bindImage(i,
                         mDistantLand.mFrame && mDistantLand.mFrame->mMist ? mTextures.get(mDistantLand.mFrame->mMist)
@@ -8214,6 +8466,8 @@ namespace MWRender::Vulkan
                 recordPhysicalSky(frame);
             if (mDistantLand.mFrame && !mDistantLand.mFrame->mIndoors)
                 recordDistantLand(frame);
+            if (mRipples.mFrame)
+                recordRipples(frame);
             initializeSnapshots(frame);
             bool windowWritten = mSwapchainInitialized[imageIndex];
             // The window depth image is left sampled once a compute pass reads it.

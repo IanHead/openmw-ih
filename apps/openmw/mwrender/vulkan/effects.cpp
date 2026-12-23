@@ -227,6 +227,7 @@ namespace MWRender::Vulkan
         std::map<std::pair<std::string, std::string>, std::shared_ptr<Program>> mCode;
         std::uint64_t mSerial = 0, mCompilations = 0;
         bool mNeedsSceneDepth = false;
+        bool mRainLensCompiled = false;
         bool mNativeGlow = false;
         struct Prepared
         {
@@ -780,8 +781,20 @@ void main() {
                     if (node.mInternalRainLens)
                     {
                         const float lens = RainState::current().mLens;
-                        if (lens <= 0)
+                        const osg::Vec4f& splash = RainState::current().mSplashLens;
+                        if (lens <= 0 && splash.x() <= 0)
+                        {
+                            // Compile it before it is needed: the water runs off quickly.
+                            if (!mRainLensCompiled)
+                                for (const auto& pass : node.mPasses)
+                                {
+                                    RenderAssets::OsgStateView root(&canvasState, node.mRootStateSet);
+                                    program(RenderAssets::OsgStateView(&root, pass.mStateSet));
+                                }
+                            mRainLensCompiled = true;
                             continue;
+                        }
+                        node.mRootStateSet->getOrCreateUniform("splashLens", osg::Uniform::FLOAT_VEC4)->set(splash);
                         node.mRootStateSet->getOrCreateUniform("rainLensAmount", osg::Uniform::FLOAT)->set(lens);
                     }
                     if (preparedCount == mPrepared.size())

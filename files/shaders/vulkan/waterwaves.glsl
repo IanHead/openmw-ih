@@ -8,6 +8,7 @@
 // for the slope and a march of 24 steps for the height; foam also laps at
 // shores.
 #include "framestate.glsl"
+layout(set = 2, binding = 34) uniform sampler2D waterRippleMap; // ripples.comp
 
 float waveHash(ivec2 p)
 {

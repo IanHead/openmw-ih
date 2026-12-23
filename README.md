@@ -31,7 +31,7 @@ API. Game rules are not meant to change. OpenGL is still there for anything Vulk
 | Area | From OpenMW Enhanced | Added in this fork |
 |---|---|---|
 | Vulkan | First renderer, basic PBR, height fog, parallel mesh and texture preparation | Most of what follows |
-| CPU work | Occlusion culling | GPU-depth occlusion, threaded frame preparation, shadow caster culling |
+| CPU work | Occlusion culling | GPU-depth occlusion, threaded frame preparation, shadow caster culling, animation on several cores |
 | Picture | | wareya's PBR, soft and point-light shadows, water, sky, rain, terrain blending, FSR |
 | Feel | | Eased steps, animations and cell changes |
 | Packaging | AppImage and Arch packages, LuaJIT with Good GC | Building an AppImage without Docker |
@@ -61,6 +61,9 @@ and preparing individual objects still costs processor time.
 | **Native ambient occlusion** (optional). | It cost about 0.4 ms outdoors, against 2 to 3 ms for the HBAO post-processing shader it replaced. |
 | **FSR 3.1** upscaling and frame generation (optional). | For high resolutions and weaker graphics cards. |
 | **Fewer pathfinding rebuilds.** Swaying trees no longer trigger them. | Their moving collision kept one thread rebuilding for ever. |
+| **Skeletons move on several cores**, if the processor has them to spare. | In a crowded city, animation was one of the largest costs on the main thread. |
+| **Distant characters** move and run their scripts less often. | It starts 30 metres away and grows to at most a twentieth of a second at 60, for scripts a tenth. Fighters' scripts always run. |
+| **Effects out of view stand still**, and rays skip whole cells they can't hit. | City mods place hundreds of flames and lights around the player. |
 
 Some ideas were measured and dropped. Full deferred shading would still need the current path for foliage, water and
 particles, and the depth pre-pass already gives most of its benefit. Replaying captured objects instead of walking them
@@ -105,7 +108,8 @@ since then has made it faster outdoors. The physical sky and rain came later sti
 - **Clouds from photographs.** Procedural and ray-marched clouds were tried first, and looked like flat layers or cost
   too much. The photographs are split beforehand into how opaque and how bright each cloud is, then lit by the game's
   own sun, sky and moons. Clouds near the horizon fade into the same colour as distant land.
-- **Sun rays** between the clouds, worked out once per frame in a small table.
+- **Sun rays** between the clouds, worked out once per frame in a small table. Gaps are compared with the cloud around
+  them, so single shafts stand out.
 - **Rain** drawn by the renderer in place of the original particles, which fell through roofs. A map of the world from
   above keeps sheltered places dry. Outdoor surfaces darken, gather puddles and dry out again.
 
@@ -149,6 +153,12 @@ most of the cost of the second drawing while still reflecting what is off screen
 - **Waves and foam** ported from Rafael's Shader Pack, with its normal map: rolling waves, finer ripples, lapping shores,
   light shining through crests, and water coloured by region. The original steps along each view ray to find the waves;
   here one evaluation gives their height and slope together. The surface itself stays flat, so waves have no silhouette.
+- **Ripples and wakes** spread from whoever wades or swims, and pass through each other. They are simulated on the
+  graphics card in a square around the player. Fish leave the surface alone until they break it.
+- **Splashes** where something falls in, climbs out, wades or swims, or where a projectile hits the water. Items you drop
+  make none, because the game doesn't let them fall.
+- **Water on the lens** after a splash close by and on coming up for air. Going under washes it off. It is the rain's
+  own effect, reused.
 
 ### Feel
 
@@ -163,8 +173,6 @@ These work with either renderer, and each can be switched off in the settings.
 - **Narrow testing.** It is developed and played on Linux with a Radeon RX 6700 XT. Other graphics cards and systems
   have had far less testing.
 - **Vulkan first.** Most new graphics features are for Vulkan only. OpenGL keeps its original sky, rain and lighting.
-- **Not everything is ported.** The interactive ripples that characters leave in water are simpler under Vulkan than
-  under OpenGL.
 - **Quality given up for speed.** Shadows of very small or distant things are skipped, and far shadows can lag a
   moving object by a frame. Post-processing uses 8-bit images by default, as OpenGL does, even for HDR shaders.
 - **Script timing.** With smooth cell transitions on, the player's teleports wait for the fade. A script that moves the
