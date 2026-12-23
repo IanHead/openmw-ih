@@ -150,7 +150,7 @@ namespace SceneUtil
         }
     }
 
-    bool OcclusionCuller::testVisibleGpu(const osg::BoundingBox& worldBB, bool outsideVisible, bool afterFrame) const
+    bool OcclusionCuller::testVisibleGpu(const osg::BoundingBox& worldBB, unsigned openSides, bool afterFrame) const
     {
         const auto* depth = mGpuDepth.get();
         if (!(mFrameActive || afterFrame) || !depth || !worldBB.valid() || !depth->mWidth || !depth->mHeight)
@@ -179,9 +179,11 @@ namespace SceneUtil
             nearest = std::min(nearest, w);
         }
         ++mTestCalls;
-        // A box completely outside the view is hidden by the viewport itself.
-        if (outsideVisible && (minX < -1.f || maxX > 1.f || minY < -1.f || maxY > 1.f))
+        // What lies past an open side was not seen when the depth was drawn.
+        if (((openSides & 1) && minX < -1.f) || ((openSides & 2) && maxX > 1.f) || ((openSides & 4) && minY < -1.f)
+            || ((openSides & 8) && maxY > 1.f))
             return true;
+        // A box completely outside the view is hidden by the viewport itself.
         if (maxX < -1.f || minX > 1.f || maxY < -1.f || minY > 1.f)
             return false;
         // Clip the projected screen rectangle to the depth grid. The box

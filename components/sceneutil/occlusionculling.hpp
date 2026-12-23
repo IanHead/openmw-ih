@@ -114,11 +114,12 @@ namespace SceneUtil
         /// GPU depth prepared by the last beginFrame; stays valid after endFrame so
         /// later passes of the same view (sun shadows) can test against it.
         bool hasGpuDepth() const { return mGpuDepthPrepared && mGpuMode && mGpuDepth; }
-        /// Shadow volumes: like the GPU occludee test, but bounds reaching outside
-        /// the depth's view count as visible (the view may have turned since).
-        bool testShadowVolumeGpu(const osg::BoundingBox& worldBB) const
+        /// Shadow volumes: like the GPU occludee test, but bounds reaching past an
+        /// open side of the depth's view (left, right, bottom, top) count as
+        /// visible, because the view has turned that way since.
+        bool testShadowVolumeGpu(const osg::BoundingBox& worldBB, unsigned openSides) const
         {
-            return !hasGpuDepth() || testVisibleGpu(worldBB, true, true);
+            return !hasGpuDepth() || testVisibleGpu(worldBB, openSides, true);
         }
         const GpuOcclusionDepth* gpuDepth() const { return mGpuDepth.get(); }
         double gpuMargin() const { return mGpuMargin; }
@@ -228,7 +229,7 @@ namespace SceneUtil
     private:
         bool testVisibleAABBImpl(MaskedOcclusionCulling* moc, const ProjectedBounds& projected) const;
         bool testVisibleGpu(
-            const osg::BoundingBox& worldBB, bool outsideVisible = false, bool afterFrame = false) const;
+            const osg::BoundingBox& worldBB, unsigned openSides = 0, bool afterFrame = false) const;
 
         bool mGpuMode = false;
         std::shared_ptr<const GpuOcclusionDepth> mGpuDepth;

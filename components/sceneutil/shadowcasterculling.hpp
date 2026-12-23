@@ -48,6 +48,9 @@ namespace SceneUtil
         std::vector<osg::Plane> mView;
         /// GPU scene depth test; null when no depth is available.
         const OcclusionCuller* mCuller = nullptr;
+        /// Sides (left, right, bottom, top) on which this view reaches past the
+        /// one that depth was drawn from: nothing is known of what is there.
+        unsigned mDepthOpenSides = 0xf;
         /// Earlier cascades of this frame, for skipping casters in a cascade the
         /// shader never samples for their receivers (see ShadowCasterCulling).
         struct InnerCascade
@@ -79,6 +82,7 @@ namespace SceneUtil
         std::atomic<unsigned> mHidden{ 0 };
         std::atomic<unsigned> mNoDepth{ 0 };
         std::atomic<unsigned> mUnbounded{ 0 };
+        std::atomic<unsigned> mBelow{ 0 };
         std::atomic<unsigned> mOutsideView{ 0 };
         std::atomic<unsigned> mInnerCovered{ 0 };
     };

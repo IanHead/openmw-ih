@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace SceneUtil
 {
@@ -80,12 +81,45 @@ namespace SceneUtil
             sStats.mNoDepth.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
+        // Only the stretch of the sweep inside the shadowed part of the view
+        // matters. The view is bounded, so this ends even a sunset's shadow.
+        double first = 0, last = std::numeric_limits<double>::max();
+        for (const osg::Plane& plane : context.mView)
+        {
+            const osg::Vec3d normal(plane.getNormal());
+            const double reach = plane.distance(center) + radius * normal.length();
+            const double slope = normal * context.mLightDir;
+            if (std::abs(slope) < 1e-9)
+            {
+                if (reach < 0)
+                    last = -1;
+            }
+            else if (slope > 0)
+                first = std::max(first, -reach / slope);
+            else
+                last = std::min(last, -reach / slope);
+        }
+        if (first > last)
+        {
+            sStats.mOutsideView.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        // Shadows fall downwards: below the lowest receiver nothing is shaded.
         const double down = -context.mLightDir.z();
-        if (down < 0.05)
-            return false; // Sun near the horizon: sweeps are too long to bound.
-        const double top = center.z() + radius;
-        const double length = (top - context.mReceiverFloor) / down;
-        if (!(length >= 0) || length > 32768)
+        const double above = center.z() + radius - context.mReceiverFloor;
+        if (down >= 0 && above < 0)
+        {
+            sStats.mBelow.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        if (down > 1e-3)
+            last = std::min(last, above / down);
+        if (first > last)
+        {
+            sStats.mBelow.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        if (last - first > 65536)
         {
             sStats.mUnbounded.fetch_add(1, std::memory_order_relaxed);
             return false;
@@ -93,12 +127,13 @@ namespace SceneUtil
         osg::BoundingBox box;
         box.expandBy(bound);
         verdict.mSwept = true;
-        const double piece = std::max(2.0 * radius, length / 8.0);
-        const int pieces = std::max(1, static_cast<int>(std::ceil(length / std::max(piece, 1.0))));
+        const double length = last - first;
+        const double piece = std::max({ radius, length / 12.0, 1.0 });
+        const int pieces = std::max(1, static_cast<int>(std::ceil(length / piece)));
         for (int i = 0; i < pieces; ++i)
         {
-            const osg::Vec3d from = context.mLightDir * (piece * i);
-            const osg::Vec3d to = context.mLightDir * std::min(piece * (i + 1), length);
+            const osg::Vec3d from = context.mLightDir * (first + piece * i);
+            const osg::Vec3d to = context.mLightDir * std::min(first + piece * (i + 1), last);
             osg::BoundingBox segment;
             segment.expandBy(box._min + from);
             segment.expandBy(box._max + from);
@@ -108,7 +143,7 @@ namespace SceneUtil
             if (std::any_of(context.mView.begin(), context.mView.end(),
                     [&](const osg::Plane& plane) { return plane.intersect(segment) < 0; }))
                 continue;
-            if (context.mCuller->testShadowVolumeGpu(segment))
+            if (context.mCuller->testShadowVolumeGpu(segment, context.mDepthOpenSides))
                 verdict.mVisiblePieces.push_back(segment);
         }
         if (!verdict.mVisiblePieces.empty())

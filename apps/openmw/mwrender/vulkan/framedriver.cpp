@@ -6306,7 +6306,8 @@ namespace MWRender
                                      << casters.mTested.exchange(0) << " small " << casters.mSmall.exchange(0)
                                      << " hidden " << casters.mHidden.exchange(0) << " no-depth "
                                      << casters.mNoDepth.exchange(0) << " unbounded "
-                                     << casters.mUnbounded.exchange(0) << " inner-covered "
+                                     << casters.mUnbounded.exchange(0) << " below " << casters.mBelow.exchange(0)
+                                     << " out-of-view " << casters.mOutsideView.exchange(0) << " inner-covered "
                                      << casters.mInnerCovered.exchange(0) << " (5 s)";
                 }
             }

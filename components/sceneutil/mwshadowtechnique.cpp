@@ -1673,6 +1673,27 @@ void MWShadowTechnique::cull(osgUtil::CullVisitor& cv)
             view.transformProvidingInverse(frustum.projectionMatrix);
             view.transformProvidingInverse(frustum.modelViewMatrix);
             casterCull.mView = view.getPlaneList();
+            // Turning the camera opens the sides it turns towards. Two tiles of
+            // slack keep walking from opening them all the time.
+            const auto& depth = *_casterOcclusion->gpuDepth();
+            const osg::Matrixd clipToWorld = osg::Matrixd::inverse(frustum.modelViewMatrix * frustum.projectionMatrix);
+            const double slackX = 1 + 4.0 / std::max(1u, depth.mWidth), slackY = 1 + 4.0 / std::max(1u, depth.mHeight);
+            casterCull.mDepthOpenSides = 0;
+            for (unsigned c = 0; c < 4; ++c)
+            {
+                osg::Vec3d direction = osg::Vec3d(c & 1 ? 1 : -1, c & 2 ? 1 : -1, 0.5) * clipToWorld - frustum.eye;
+                direction.normalize();
+                const osg::Vec4d seen
+                    = osg::Vec4d(frustum.eye + direction * (maxZFar * 0.5), 1) * depth.mViewProjection;
+                const double x = seen.x() / seen.w(), y = seen.y() / seen.w();
+                if (!(seen.w() > 0) || !std::isfinite(x) || !std::isfinite(y))
+                {
+                    casterCull.mDepthOpenSides = 0xf;
+                    break;
+                }
+                casterCull.mDepthOpenSides |= (x < -slackX ? 1u : 0u) | (x > slackX ? 2u : 0u) | (y < -slackY ? 4u : 0u)
+                    | (y > slackY ? 8u : 0u);
+            }
             const osg::Vec3d forward = frustum.frustumCenterLine;
             casterCull.mView.emplace_back(-forward, forward * frustum.eye + maxZFar);
         }
