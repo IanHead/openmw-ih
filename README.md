@@ -101,7 +101,11 @@ since then has made it faster outdoors. The physical sky and rain came later sti
 
 ![Rain and wet ground, off and on](enhanced/docs/images/rain.gif)
 
-- **Atmosphere** ported from VAIO in Rafael's Shader Pack. Building it into the renderer lets fog, water and lighting
+The atmosphere, fog, stars and moons are ported from VAIO, in [Rafael's Shader Pack](https://www.nexusmods.com/morrowind/mods/53667). Its atmosphere model
+is by Fernando García Liñán. The clouds are cut from photographs by [Poly Haven](https://polyhaven.com) and Wikimedia
+Commons contributors ([all of them](files/data/textures/omw/sky/CREDITS.md)).
+
+- **Atmosphere.** Building it into the renderer lets fog, water and lighting
   share one sky, and costs less than a separate post-processing pass.
 - **Clouds from photographs.** Procedural and ray-marched clouds were tried first, and looked like flat layers or cost
   too much. The photographs are split beforehand into how opaque and how bright each cloud is, then lit by the game's
@@ -146,6 +150,9 @@ Wet ground costs more as well: about 2 ms over land at dusk after rain. `vulkan 
 ### Water
 
 ![Water, off and on](enhanced/docs/images/water.gif)
+
+The waves, foam and water colours are ported from [Rafael's Shader Pack](https://www.nexusmods.com/morrowind/mods/53667). The ripples
+follow OpenMW's own simulation.
 
 Reflections can be planar (the scene drawn twice), screen-space, or a mix of the two, which is the default. A mix avoids
 most of the cost of the second drawing while still reflecting what is off screen.
@@ -223,9 +230,17 @@ Where things are:
 - [OwnlyMe](https://github.com/ownlyme/openmw-lua-unleashed), for the LuaJIT Good GC patch
   ([provenance](enhanced/patches/catalog/luajit-good-gc.toml)).
 - [wareya](https://github.com/wareya/OpenMW-PBR), for OpenMW-PBR ([details](files/shaders/vulkan/PBR-CREDITS.md)).
-- Rafael's Shader Pack, whose VAIO shader the atmosphere, fog, star map and moons are ported from.
+- [Rafael's Shader Pack](https://www.nexusmods.com/morrowind/mods/53667), whose VAIO shader the atmosphere, fog, star map and
+  moons are ported from, and whose water shader and normal map the waves and foam come from (GPLv3). VAIO's atmosphere
+  model is by Fernando García Liñán (MIT).
 - [Poly Haven](https://polyhaven.com) and photographers on Wikimedia Commons, for the clouds
   ([full list](files/data/textures/omw/sky/CREDITS.md)).
+- The mods in the pictures: [Beautiful Cities of Morrowind](https://www.nexusmods.com/morrowind/mods/49231) by RandomPal
+  and the Morrowind Modding Community, [Vurt's Morrowind Visual
+  Resurgence](https://www.nexusmods.com/morrowind/mods/56037) with
+  [LiamMello's PBR maps](https://www.nexusmods.com/morrowind/mods/57592),
+  [West Gash trees](https://www.nexusmods.com/morrowind/mods/44173) by Melchior Dahrk, and
+  [grass](https://www.nexusmods.com/morrowind/mods/46377) by Aesthesia. None of them come with this fork.
 - AMD, for [FidelityFX](extern/fidelityfx/PATCHES.md), and Arseny Kapoulkine, for meshoptimizer.
 
 Much of this fork's code was written with Claude, an AI assistant.
