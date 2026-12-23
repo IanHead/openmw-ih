@@ -158,7 +158,7 @@ most of the cost of the second drawing while still reflecting what is off screen
 - **Splashes** where something falls in, climbs out, wades or swims, or where a projectile hits the water. Items you drop
   make none, because the game doesn't let them fall.
 - **Water on the lens** after a splash close by and on coming up for air. Going under washes it off. It is the rain's
-  own effect, reused.
+  own effect, reused. The drops are out of focus, as they would be on a real lens.
 
 ### Feel
 
