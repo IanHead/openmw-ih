@@ -64,6 +64,46 @@ vec4 cloudSpriteTexel(float cell, vec2 uv, float lod)
     return textureLod(skyCloudSprites, (vec2(mod(index, 4.0), floor(index / 4.0)) + uv) / CLOUD_SHEET, lod);
 }
 
+// Clouds come and go by growing and wasting away, not by fading: a point of a
+// cloud is there once the amount of its layer passes a threshold of its own.
+// The pattern breaks the outlines up: the structure of a photographed deck,
+// from another part of the sky (at: on skyCloudMapB; 0 to 1).
+float cloudPattern(vec2 at, float lod)
+{
+    vec4 deck = textureLod(skyCloudMapB, at, lod);
+    return clamp((0.65 * deck.w + 0.35 * deck.y - 0.26) * 2.0, 0.0, 1.0);
+}
+
+// opacity: of the whole cloud here; amount: 0 none of the layer, 1 all of it;
+// core: 0 what goes first to 1 what stays longest; width: how soft edges are.
+float cloudGrown(float opacity, float amount, float core, float width)
+{
+    float edge = (1.0 - amount) * (1.0 + width);
+    return opacity * smoothstep(edge - width, edge, core);
+}
+
+// core for a heaped cloud: its thick parts, piece by piece. soft: its softened
+// opacity.
+float cloudCore(float soft, float pattern)
+{
+    return soft * (0.2 + 0.8 * pattern);
+}
+
+// The same for closed decks, which have no shape of their own. at: the pattern's
+// place, from cloudMapUV with the turns below.
+const float CLOUD_DECK_PATTERN = 0.31;
+const float CLOUD_HEAP_PATTERN = 0.57;
+float cloudDeckGrown(float amount, float pattern)
+{
+    return cloudGrown(1.0, amount, pattern, 0.35);
+}
+
+// Where a sprite's pattern lies: it moves with the cloud.
+vec2 cloudSpritePattern(float cell, vec2 uv)
+{
+    return vec2(0.26, 0.36) + 0.3 * uv * vec2(1.0, 0.5) + 0.06 * vec2(mod(cell, 4.0), mod(cell, 3.0));
+}
+
 // How much sky is open in a direction, as softly as lod says.
 float cloudOpenness(vec3 direction, float lod)
 {
@@ -74,12 +114,25 @@ float cloudOpenness(vec3 direction, float lod)
     if (amount.x + amount.y > 0.0)
     {
         vec4 maps = textureLod(skyCloudMapA, cloudMapUV(direction, pointShadows.skyCloudMotion.x), lod);
-        open *= (1.0 - amount.x * smoothstep(0.3, 0.8, maps.y)) * (1.0 - amount.y * smoothstep(0.3, 0.8, maps.w));
+        vec2 heaps = smoothstep(vec2(0.3), vec2(0.8), maps.yw);
+        if (max(amount.x * (1.0 - amount.x), amount.y * (1.0 - amount.y)) > 0.0)
+        {
+            float pattern = cloudPattern(
+                cloudMapUV(direction, pointShadows.skyCloudMotion.x + CLOUD_HEAP_PATTERN), lod);
+            heaps.x = cloudGrown(heaps.x, amount.x, cloudCore(maps.y, pattern), 0.2);
+            heaps.y = cloudGrown(heaps.y, amount.y, cloudCore(maps.w, pattern), 0.2);
+        }
+        else
+            heaps *= amount.xy;
+        open *= (1.0 - heaps.x) * (1.0 - heaps.y);
     }
     if (amount.w > 0.0)
     {
         float heavy = textureLod(skyCloudMapB, cloudMapUV(direction, pointShadows.skyCloudMotion.x + 0.16), lod).w;
-        open *= mix(1.0, smoothstep(0.42, 0.75, heavy), amount.w);
+        float shown = amount.w < 1.0 ? cloudDeckGrown(amount.w,
+                          cloudPattern(cloudMapUV(direction, pointShadows.skyCloudMotion.x + CLOUD_DECK_PATTERN), lod))
+                                     : 1.0;
+        open *= mix(1.0, smoothstep(0.42, 0.75, heavy), shown);
     }
     int count = int(pointShadows.skyClouds2.z);
     for (int i = 0; i < count; ++i)
@@ -94,7 +147,10 @@ float cloudOpenness(vec3 direction, float lod)
         if (uv.z > 0.0)
         {
             vec4 texel = cloudSpriteTexel(look.x, uv.xy, lod);
-            open *= 1.0 - look.z * smoothstep(0.3, 0.8, look.x < 8.0 ? texel.y : texel.w);
+            float cloud = smoothstep(0.3, 0.8, look.x < 8.0 ? texel.y : texel.w);
+            open *= 1.0 - (look.x < 8.0 && look.z < 1.0
+                    ? cloudGrown(cloud, look.z, cloudCore(texel.y, cloudPattern(cloudSpritePattern(look.x, uv.xy), lod)), 0.2)
+                    : look.z * cloud);
         }
     }
     return open;
@@ -142,7 +198,11 @@ float skySunOpenness()
         vec3 aside = i == 8 ? vec3(0.0) : (right * cos(around) + up * sin(around)) * ((i & 1) == 0 ? 0.012 : 0.024);
         open += cloudOpenness(normalize(sun + aside), 1.0);
     }
-    return open / 9.0 * (1.0 - pointShadows.skyClouds.z);
+    float deck = pointShadows.skyClouds.z;
+    if (deck > 0.0 && deck < 1.0)
+        deck = cloudDeckGrown(
+            deck, cloudPattern(cloudMapUV(sun, pointShadows.skyCloudMotion.x + CLOUD_DECK_PATTERN), 2.0));
+    return open / 9.0 * (1.0 - deck);
 }
 
 // Where the table holds a direction, away radians from the sun.

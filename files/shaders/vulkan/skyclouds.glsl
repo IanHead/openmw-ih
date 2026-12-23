@@ -251,16 +251,27 @@ CloudLayers physicalSkyClouds(vec3 direction, CloudLight light, vec3 hazeDisplay
         }
         else
         {
+            if (look.z < 1.0)
+                cloud.y = cloudGrown(cloud.y, look.z,
+                    cloudCore(soft.x, cloudPattern(cloudSpritePattern(look.x, uv.xy), spriteLod)), 0.12);
+            if (cloud.y <= 0.002)
+                continue;
             lit = cloudHeapColor(light, shade, cloud.y, soft.x, relief);
             spriteHaze = haze * (1.0 - exp(-range / 9.0));
         }
-        float opacity = cloud.y * look.z;
+        float opacity = storm ? cloud.y * look.z : cloud.y;
         cloudLayer(layers, mix(lit, hazeColor, spriteHaze), opacity);
         layers.open *= 1.0 - opacity;
     }
     if (layers.through > CLOUD_SOLID && amount.z + amount.w > 0.0)
     {
         vec4 maps = cloudDriftingMap(skyCloudMapB, direction, motion.x, lod);
+        if (max(amount.z * (1.0 - amount.z), amount.w * (1.0 - amount.w)) > 0.0)
+        {
+            float pattern = cloudPattern(cloudMapUV(direction, motion.x + CLOUD_DECK_PATTERN), lod);
+            amount.z = cloudDeckGrown(amount.z, pattern);
+            amount.w = cloudDeckGrown(amount.w, pattern);
+        }
         if (amount.w > 0.0)
         {
             float heavy = cloudDriftingMap(skyCloudMapB, direction, motion.x + 0.16, lod).w;
@@ -280,14 +291,17 @@ CloudLayers physicalSkyClouds(vec3 direction, CloudLight light, vec3 hazeDisplay
         vec4 maps = textureLod(skyCloudMapA, at, lod);
         vec4 around = textureLod(skyCloudMapA, at, lod + 4.0);
         vec4 ahead = textureLod(skyCloudMapA, cloudMapUV(towards, motion.x), lod + 4.0);
+        bool changing = max(amount.x * (1.0 - amount.x), amount.y * (1.0 - amount.y)) > 0.0;
+        float pattern = changing ? cloudPattern(cloudMapUV(direction, motion.x + CLOUD_HEAP_PATTERN), lod) : 0.0;
         for (int i = 1; i >= 0; --i)
         {
             vec2 cloud = i == 0 ? maps.xy : maps.zw;
             vec2 soft = i == 0 ? vec2(around.y, ahead.y) : vec2(around.w, ahead.w);
-            float opacity = cloud.y * (i == 0 ? amount.x : amount.y);
+            float shown = i == 0 ? amount.x : amount.y;
+            float opacity = changing ? cloudGrown(cloud.y, shown, cloudCore(soft.x, pattern), 0.12) : cloud.y * shown;
             if (opacity <= 0.0)
                 continue;
-            vec3 lit = cloudHeapColor(light, cloud.x * CLOUD_SHADE_RANGE, cloud.y, soft.x, 0.55 * (soft.x - soft.y));
+            vec3 lit = cloudHeapColor(light, cloud.x * CLOUD_SHADE_RANGE, opacity, soft.x, 0.55 * (soft.x - soft.y));
             cloudLayer(layers, mix(lit, hazeColor, haze * 0.7), opacity);
             layers.open *= 1.0 - opacity;
         }

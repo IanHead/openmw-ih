@@ -4151,6 +4151,10 @@ namespace MWRender
             const float broken = kind(std::floor(spell)) * (1 - change) + kind(std::floor(spell) + 1) * change;
             const float heaped = blend(heaps);
             frame.mClouds = { heaped * (1 - broken), heaped * broken, blend(overcast), blend(storm) };
+            // From one closed deck to the other: the nearer grows over the
+            // whole of the other, or clear sky would show between their pieces.
+            if (frame.mClouds[2] > 0 && frame.mClouds[3] > 0)
+                frame.mClouds[2] = std::min(frame.mClouds[2] + frame.mClouds[3], 1.f);
             frame.mCloudMotion = { part(hours / 24), part(hours / 15), part(hours * 1.5), blend(rays) };
             for (int i = 0; i < 3; ++i)
             {
