@@ -12,6 +12,114 @@ namespace RenderAssets
 {
     namespace
     {
+        // The smoke of a chimney or a vent: puffs that leave it one after
+        // another, drift off with the wind, turn, grow and dissolve. All about a
+        // puff follows from its number and the time, in the world: nothing of it
+        // depends on the viewer or on what was drawn before.
+        std::uint32_t importPuffs(const osgParticle::ParticleSystem& source, const osg::Vec3d& mouth,
+            const osg::Matrixd& viewFromModel, double size, const Plume& plume, double time, double alive,
+            std::vector<Render::Vertex>& vertices)
+        {
+            // Out of the ground comes steam, in larger puffs than out of any
+            // chimney. It is gone sooner, and fewer of them do.
+            const bool steam = size > 55;
+            const int puffs = steam ? 14 : 28;
+            const double life = steam ? 6 : 9, interval = life / puffs;
+            if (vertices.size() < static_cast<std::size_t>(puffs) * 4)
+                return 0;
+            const osg::Vec3d from = mouth * viewFromModel;
+            const osg::Matrixd viewFromWorld = osg::Matrixd::inverse(plume.mWorldFromModel) * viewFromModel;
+            const double scale = osg::Matrixd::transform3x3(osg::Vec3d(0, 0, 1), viewFromModel).length();
+            if (!from.valid() || !viewFromWorld.valid() || scale <= 0)
+                return 0;
+            const std::uint32_t kind = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&source) >> 5) % 509;
+            const double own = kind * 0.73;
+            const double strength = plume.mWind.length();
+            const osg::Vec3d windward = strength > 1e-6 ? plume.mWind / strength
+                                                        : osg::Matrixd::transform3x3(osg::Vec3d(1, 0, 0), viewFromWorld);
+            const osg::Vec3d crosswind = windward ^ plume.mUp;
+            // Vents under pressure blow harder than a chimney.
+            const double pace = 88 * std::clamp(std::round(plume.mHeight * scale / 420), 1.0, 3.0);
+            const double narrow = 0.42 * std::min(size, 90.0) * scale;
+            // How far the gusts have blown up to a moment.
+            const auto blown = [&](double t) {
+                return t - 0.3 / 0.9 * std::cos(0.9 * t + own) - 0.22 / 2.1 * std::cos(2.1 * t + 2.3 * own);
+            };
+            const double clock = time + own * interval;
+            const auto newest = static_cast<std::int64_t>(std::floor(clock / interval));
+            const double dense = steam ? 0.7 : 0.3 + 0.3 * std::clamp((size - 10) / 25, 0.0, 1.0);
+            std::uint32_t count = 0;
+            // The oldest first, always: they never change places.
+            for (int i = puffs - 1; i >= 0; --i)
+            {
+                const std::int64_t number = newest - i;
+                const double age = clock - number * interval, part = age / life;
+                if (part >= 1)
+                    continue;
+                const auto random = [&](std::uint32_t salt) {
+                    std::uint32_t h = (static_cast<std::uint32_t>(number) + kind * 7919u) * 2654435761u + salt * 0x9e3779b1u;
+                    h = (h ^ (h >> 15)) * 0x85ebca6bu;
+                    h ^= h >> 13;
+                    return (h & 0xffff) / 65536.0;
+                };
+                const double risen = pace * age * (1 - 0.22 * part), born = time - age;
+                // The wind takes hold of it little by little.
+                const double taken = age - 1.5 * (1 - std::exp(-age / 1.5));
+                const double gust = age > 1e-3 ? (blown(time) - blown(born)) / age : 1;
+                // The air it left in swings to and fro; those before and after
+                // it left in almost the same.
+                const double swing = std::sin(1.1 * born + own) + 0.5 * std::sin(2.3 * born + 1.7 * own);
+                const double sway = std::cos(0.9 * born + 2.1 * own) + 0.4 * std::sin(1.9 * born + own);
+                const double broad = (1.2 + 0.85 * age) * (0.85 + 0.3 * random(1)), reach = narrow * broad;
+                const double turn = 2 * osg::PI * random(2), off = 0.3 * reach * std::sqrt(random(3)) * std::min(age, 1.0);
+                const osg::Vec3d center = from + plume.mUp * risen
+                    + windward * (64 * strength * gust * taken + 0.06 * risen * sway + off * std::cos(turn))
+                    + crosswind * (0.09 * risen * swing + off * std::sin(turn));
+                const double away = center.length();
+                if (!center.valid() || away < 1e-3)
+                    continue;
+                // Gone before the viewer stands in it.
+                const double clear = std::clamp((away / reach - 0.5) / 1.3, 0.0, 1.0), begun = std::min(part / 0.05, 1.0);
+                const double shown = alive * clear * clear * (3 - 2 * clear) * begun * begun * (3 - 2 * begun);
+                if (shown <= 0.004)
+                    continue;
+                const osg::Vec3d facing = center / -away;
+                osg::Vec3d right = osg::Vec3d(0, 1, 0) ^ facing;
+                if (right.normalize() < 1e-3)
+                    right = osg::Vec3d(1, 0, 0);
+                const osg::Vec3d up = facing ^ right;
+                // Its pattern stands in the world and turns slowly.
+                osg::Vec3d about(random(4) - 0.5, random(5) - 0.5, random(6) - 0.5);
+                if (about.normalize() < 1e-3)
+                    about = osg::Vec3d(0, 0, 1);
+                const osg::Quat turned((0.1 + 0.16 * random(7)) * age, about);
+                const osg::Vec3d place(60 * random(8), 60 * random(9), 60 * random(10));
+                constexpr std::array<std::array<float, 2>, 4> uv{ { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } } };
+                for (unsigned j = 0; j < 4; ++j)
+                {
+                    const osg::Vec3d corner = right * (uv[j][0] * 2 - 1) + up * (uv[j][1] * 2 - 1);
+                    const osg::Vec3d at = center + corner * reach;
+                    const osg::Vec3d pattern = turned * osg::Matrixd::transform3x3(viewFromWorld, corner) + place;
+                    auto& vertex = vertices[count * 4 + j];
+                    vertex.mPosition
+                        = { static_cast<float>(at.x()), static_cast<float>(at.y()), static_cast<float>(at.z()) };
+                    vertex.mUV = uv[j];
+                    for (unsigned channel = 0; channel < 4; ++channel)
+                        vertex.mColor[channel]
+                            = static_cast<std::uint8_t>(std::clamp(plume.mColor[channel], 0.f, 1.f) * 255.f + .5f);
+                    vertex.mAlpha = static_cast<float>(shown);
+                    // The same smoke, spread ever wider. Below zero: steam.
+                    vertex.mMaskUV = { static_cast<float>((steam ? -1 : 1) * dense / std::pow(broad, 0.55)), static_cast<float>(part) };
+                    // -1000: a puff (puffSmoke).
+                    vertex.mUV2 = { static_cast<float>(reach), -1000 };
+                    vertex.mNormal = { static_cast<float>(pattern.x()), static_cast<float>(pattern.y()),
+                        static_cast<float>(pattern.z()) };
+                }
+                ++count;
+            }
+            return count * 6;
+        }
+
         // The fire that the living particles outline, as quads turned to the
         // viewer around its axis. mNormal: how far its pattern has risen, a
         // number of the quad's own, 0. mUV2: half its width, minus its height
@@ -216,6 +324,8 @@ namespace RenderAssets
             osg::Vec3d sideOn = up ^ (std::abs(up.x()) < 0.9 ? osg::Vec3d(1, 0, 0) : osg::Vec3d(0, 1, 0));
             sideOn.normalize();
             const osg::Vec3d upView = osg::Matrixd::transform3x3(up, viewFromModel);
+            if (smoke && emitter && !held && !lit && size > 10 && upView * plume.mUp > 0.5 * upView.length())
+                return importPuffs(source, osg::Vec3d(emitter->getTrans()), viewFromModel, size, plume, time, alive, vertices);
             const double scale = upView.length();
             const osg::Vec3d center = root * viewFromModel;
             if (scale <= 0 || !center.valid())

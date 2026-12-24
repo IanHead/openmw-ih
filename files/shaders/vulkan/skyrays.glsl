@@ -67,8 +67,9 @@ vec4 cloudSpriteTexel(float cell, vec2 uv, float lod)
     return textureLod(skyCloudSprites, (vec2(mod(index, 4.0), floor(index / 4.0)) + uv) / CLOUD_SHEET, lod);
 }
 
-// Clouds come and go by growing and wasting away, not by fading: a point of a
-// cloud is there once the amount of its layer passes a threshold of its own.
+// Clouds come and go by growing and wasting away: a point of a cloud is there
+// once the amount of its layer passes a threshold of its own. The less there is
+// of the layer, the softer its edges, and its last pieces fade.
 // The pattern breaks the outlines up: the structure of a photographed deck,
 // from another part of the sky (at: on skyCloudMapB; 0 to 1).
 float cloudPattern(vec2 at, float lod)
@@ -81,8 +82,9 @@ float cloudPattern(vec2 at, float lod)
 // core: 0 what goes first to 1 what stays longest; width: how soft edges are.
 float cloudGrown(float opacity, float amount, float core, float width)
 {
+    width = mix(0.9, width, smoothstep(0.3, 1.0, amount));
     float edge = (1.0 - amount) * (1.0 + width);
-    return opacity * smoothstep(edge - width, edge, core);
+    return opacity * smoothstep(edge - width, edge, core) * smoothstep(0.0, 0.6, amount);
 }
 
 // Billows for the outlines of what is left of a cloud, 0 to 1. Not from the

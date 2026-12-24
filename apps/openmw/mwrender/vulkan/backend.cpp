@@ -1135,7 +1135,7 @@ namespace MWRender::Vulkan
                 std::array<FfxResourceInternal, 5> mSharedResources{};
                 unsigned mSharedCount = 0;
                 VkExtent2D mRender{}, mDisplay{};
-                std::shared_ptr<Image> mInput, mDepth, mMotion, mOutput, mWithInterface, mInterpolated;
+                std::shared_ptr<Image> mInput, mDepth, mMotion, mReactive, mOutput, mWithInterface, mInterpolated;
                 std::uint64_t mFrameId = 0;
                 // Submission that last ran frame interpolation. Interpolation keeps
                 // the previous frame internally; after a frame presented without
@@ -3978,6 +3978,7 @@ namespace MWRender::Vulkan
             u.mInput.reset();
             u.mDepth.reset();
             u.mMotion.reset();
+            u.mReactive.reset();
             u.mOutput.reset();
             u.mWithInterface.reset();
             u.mInterpolated.reset();
@@ -4044,12 +4045,12 @@ namespace MWRender::Vulkan
                     u.mShared = true;
 
                     // Depth copy + camera motion vector compute pipeline.
-                    std::array<VkDescriptorSetLayoutBinding, 3> bindings{};
+                    std::array<VkDescriptorSetLayoutBinding, 5> bindings{};
                     for (std::uint32_t i = 0; i < bindings.size(); ++i)
                     {
                         bindings[i].binding = i;
                         bindings[i].descriptorType
-                            = i == 0 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                            = i == 0 || i == 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
                         bindings[i].descriptorCount = 1;
                         bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
                     }
@@ -4088,8 +4089,8 @@ namespace MWRender::Vulkan
                     vkDestroyShaderModule(mDevice, module, nullptr);
                     check(created, "Create upscale preparation pipeline");
                     const std::array sizes{ VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                                FramesInFlight },
-                        VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * FramesInFlight } };
+                                                2 * FramesInFlight },
+                        VkDescriptorPoolSize{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * FramesInFlight } };
                     auto pool = vkInfo<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
                     pool.maxSets = FramesInFlight;
                     pool.poolSizeCount = sizes.size();
@@ -4137,6 +4138,7 @@ namespace MWRender::Vulkan
                 u.mInput = image(render, UpscaleColorFormat, ColorUsage);
                 u.mDepth = image(render, VK_FORMAT_R32_SFLOAT, DataUsage);
                 u.mMotion = image(render, VK_FORMAT_R16G16_SFLOAT, DataUsage);
+                u.mReactive = image(render, VK_FORMAT_R8_UNORM, DataUsage);
                 u.mOutput = image(display, UpscaleColorFormat, ColorUsage);
 
                 if (frameGeneration)
@@ -4208,16 +4210,27 @@ namespace MWRender::Vulkan
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                 VK_ACCESS_SHADER_READ_BIT, tests | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, compute);
 
+            const auto smoke = upscale.mSmoke ? mTextures.get(upscale.mSmoke) : nullptr;
+            if (smoke)
+                transition(commands, smoke->mImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, compute);
+
             // 2. Top-down render-size depth and camera motion vectors.
-            for (const auto& image : { u.mDepth, u.mMotion })
+            for (const auto& image : { u.mDepth, u.mMotion, u.mReactive })
                 transition(commands, image->mImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                     VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, compute);
             const auto set = u.mPrepareSets[mFrameIndex];
             const std::array images{ VkDescriptorImageInfo{ u.mDepthSampler, depth.mView,
                                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
                 VkDescriptorImageInfo{ VK_NULL_HANDLE, u.mDepth->mView, VK_IMAGE_LAYOUT_GENERAL },
-                VkDescriptorImageInfo{ VK_NULL_HANDLE, u.mMotion->mView, VK_IMAGE_LAYOUT_GENERAL } };
-            std::array<VkWriteDescriptorSet, 3> writes{};
+                VkDescriptorImageInfo{ VK_NULL_HANDLE, u.mMotion->mView, VK_IMAGE_LAYOUT_GENERAL },
+                // Without smoke nothing is read from it (mSize).
+                VkDescriptorImageInfo{ smoke ? smoke->mSampler : u.mDepthSampler, smoke ? smoke->mView : depth.mView,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+                VkDescriptorImageInfo{ VK_NULL_HANDLE, u.mReactive->mView, VK_IMAGE_LAYOUT_GENERAL } };
+            std::array<VkWriteDescriptorSet, 5> writes{};
             for (std::uint32_t i = 0; i < writes.size(); ++i)
             {
                 writes[i] = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
@@ -4228,6 +4241,7 @@ namespace MWRender::Vulkan
                     = i == 0 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
                 writes[i].pImageInfo = &images[i];
             }
+            writes[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             vkUpdateDescriptorSets(mDevice, writes.size(), writes.data(), 0, nullptr);
             struct Parameters
             {
@@ -4237,7 +4251,7 @@ namespace MWRender::Vulkan
                 std::array<float, 4> mSize;
             } parameters{ upscale.mClipToPrevious, depthProjection,
                 { 0, windowDepth ? static_cast<std::int32_t>(mExtent.height - rh) : 0, windowDepth ? 0 : 1, 0 },
-                { static_cast<float>(rw), static_cast<float>(rh), upscale.mCameraLockedDistance, 0 } };
+                { static_cast<float>(rw), static_cast<float>(rh), upscale.mCameraLockedDistance, smoke ? 1.f : 0.f } };
             static_assert(sizeof(Parameters) == 112);
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, u.mPreparePipeline);
             vkCmdBindDescriptorSets(
@@ -4245,7 +4259,7 @@ namespace MWRender::Vulkan
             vkCmdPushConstants(commands, u.mPreparePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(parameters),
                 &parameters);
             vkCmdDispatch(commands, (rw + 7) / 8, (rh + 7) / 8, 1);
-            for (const auto& image : { u.mDepth, u.mMotion })
+            for (const auto& image : { u.mDepth, u.mMotion, u.mReactive })
                 transition(commands, image->mImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                     compute, compute);
@@ -4287,6 +4301,8 @@ namespace MWRender::Vulkan
             dispatch.depth = ffxImage(
                 *u.mDepth, VK_FORMAT_R32_SFLOAT, DataUsage, L"OpenMW depth", FFX_RESOURCE_STATE_COMPUTE_READ, false);
             dispatch.motionVectors = ffxImage(*u.mMotion, VK_FORMAT_R16G16_SFLOAT, DataUsage, L"OpenMW motion",
+                FFX_RESOURCE_STATE_COMPUTE_READ, false);
+            dispatch.reactive = ffxImage(*u.mReactive, VK_FORMAT_R8_UNORM, DataUsage, L"OpenMW reactive",
                 FFX_RESOURCE_STATE_COMPUTE_READ, false);
             dispatch.dilatedDepth = u.mInterface.fpGetResource(&u.mInterface, u.mSharedResources[0]);
             dispatch.dilatedMotionVectors = u.mInterface.fpGetResource(&u.mInterface, u.mSharedResources[1]);
@@ -4331,7 +4347,7 @@ namespace MWRender::Vulkan
             // The HUD-less upscaled frame feeds frame interpolation later.
             transition(commands, u.mOutput->mImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK_ACCESS_SHADER_READ_BIT, transfer, compute);
-            for (const auto& image : { u.mInput, u.mDepth, u.mMotion, u.mOutput })
+            for (const auto& image : { u.mInput, u.mDepth, u.mMotion, u.mReactive, u.mOutput })
                 frame.mResources.push_back(image);
             endTiming(frame, timing);
         }

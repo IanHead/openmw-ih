@@ -112,6 +112,7 @@ namespace NifOsg
     ParticleSystem::ParticleSystem(const ParticleSystem& copy, const osg::CopyOp& copyop)
         : osgParticle::ParticleSystem(copy, copyop)
         , mQuota(copy.mQuota)
+        , mSmoke(copy.mSmoke)
         , mWorldSpace(copy.mWorldSpace)
         , mAllOverBody(copy.mAllOverBody)
         , mAtronach(copy.mAtronach)
@@ -136,7 +137,10 @@ namespace NifOsg
         // it is attached to would grow to include it, up to the cell.
         if (mWorldSpace && numParticles() == numDeadParticles())
             return osg::BoundingBox();
-        return osgParticle::ParticleSystem::computeBoundingBox();
+        osg::BoundingBox box = osgParticle::ParticleSystem::computeBoundingBox();
+        if (mSmoke && sSmokeFar.load(std::memory_order_relaxed) && box.valid())
+            box.expandBy(osg::BoundingSphere(box.center(), box.radius() + 650));
+        return box;
     }
 
     osgParticle::Particle* ParticleSystem::createParticle(const osgParticle::Particle* ptemplate)

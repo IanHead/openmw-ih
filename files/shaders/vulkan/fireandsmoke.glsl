@@ -448,12 +448,59 @@ vec4 plumeSmoke()
     return vec4(smoke.rgb * smokeTint() + glow, smoke.a * color.a);
 }
 
+// One puff of a chimney's smoke (RenderAssets::importPuffs). sunDiffuseColor: its
+// place in a pattern that stands in the world, 1 from its middle to its rim;
+// maskUV: how dense it is, below zero if it is steam; its age from 0 to 1.
+vec4 puffSmoke()
+{
+    vec2 p = uv * 2.0 - 1.0;
+    // Before any return: derivatives need every pixel.
+    vec3 dx = dFdx(sunDiffuseColor), dy = dFdy(sunDiffuseColor);
+    vec2 ux = dFdx(uv), uy = dFdy(uv);
+    float r2 = dot(p, p);
+    if (r2 >= 1.0)
+        return vec4(0.0);
+    float turned = ux.x * uy.y - uy.x * ux.y < 0.0 ? -1.0 : 1.0;
+    vec3 across = normalize((dx * uy.y - dy * ux.y) * turned + 1e-12), upward = normalize((dy * ux.x - dx * uy.x) * turned + 1e-12);
+    vec3 nearer = cross(across, upward);
+    float bulge = sqrt(1.0 - r2), age = maskUV.y;
+    // On the side of a ball that faces the viewer.
+    vec3 q = (sunDiffuseColor + nearer * bulge * 0.5) * 1.45;
+    vec3 roll = vec3(rollNoise(q), rollNoise(q + 7.3), rollNoise(q + 15.1));
+    vec3 at = q * 1.6 + roll * 1.9;
+    float broad = rollNoise(at);
+    float n = broad + 0.5 * rollNoise(at * 2.1 + roll.yzx * 1.5 + 3.0) + 0.27 * rollNoise(at * 4.5 + 9.0);
+    vec2 u = p + roll.xy * 0.6;
+    float body = exp(-dot(u, u) * 2.0) * smoothstep(1.0, 0.45, r2);
+    // It dissolves from its thin parts, ever softer, and fades as it does.
+    bool steam = maskUV.x < 0.0;
+    float gone = smoothstep(steam ? 0.12 : 0.25, steam ? 0.8 : 1.0, age);
+    float mass = body * (1.0 + 3.2 * n) - 0.12 - 0.3 * gone * (0.8 - n);
+    if (mass <= 0.0)
+        return vec4(0.0);
+    mass = mass * mass / (mass + mix(0.14, 0.5, gone));
+    float cover = 0.85 * (1.0 - exp(-mass * abs(maskUV.x) * 2.2)) * (1.0 - smoothstep(steam ? 0.25 : 0.45, steam ? 0.85 : 1.0, age));
+    // Lit as a ball with billows; what is left of it lets the light through.
+    vec3 sunward = across * sunSpecularColor.x + upward * sunSpecularColor.y + nearer * sunSpecularColor.z;
+    float side = 0.5 + 0.5 * dot(vec3(p, bulge), sunSpecularColor);
+    float relief = broad - rollNoise(at + sunward * 0.5);
+    float lit = mix(clamp(0.02 + 0.62 * side + 1.1 * relief, 0.05, 0.9), 0.75, 0.6 * gone);
+    vec3 sun = skyDiffuse.rgb * mix(0.45, 1.0, smoothstep(0.1, 0.8, dot(skyDiffuse.rgb, vec3(0.3333))));
+    vec3 light = sun * (0.2 + 0.76 * lit) + specularColor * (0.62 + 0.38 * lit);
+    float through = pow(max(dot(normalize(viewPosition), sunSpecularColor), 0.0), 6.0);
+    light += sun * through * (1.0 - cover) * 0.5;
+    // Wood smoke is a little darker than steam, most where it is thick.
+    return vec4(light * smokeTint() * (steam ? 1.0 : mix(0.74, 0.92, gone)), cover * color.a);
+}
+
 // All puffs of a plume cut through one cloud that rises with them, so that
 // together they show its shape: sunDiffuseColor is the place in it, in sizes
 // of a fresh puff. sunSpecularColor: towards the light, in view space.
 // skyDiffuse.rgb: that light; specularColor: light from everywhere.
 vec4 particleSmoke()
 {
+    if (uv2.y < -999.0)
+        return puffSmoke();
     if (uv2.y < 0.0)
         return plumeSmoke();
     float age = maskUV.y;

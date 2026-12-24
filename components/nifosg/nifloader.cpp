@@ -1468,6 +1468,23 @@ namespace NifOsg
             mLookAtQueue.clear();
         }
 
+        // By the name of its picture, as the renderer tells it.
+        static bool isSmoke(const Nif::NiAVObject* node, const Nif::Parent* parent)
+        {
+            for (const auto& property : node->mProperties)
+            {
+                if (property.empty() || property->mRecordType != Nif::RC_NiTexturingProperty)
+                    continue;
+                const auto& textures = static_cast<const Nif::NiTexturingProperty*>(property.getPtr())->mTextures;
+                if (textures.empty() || !textures[0].mEnabled || textures[0].mSourceTexture.empty())
+                    continue;
+                const std::string file
+                    = Misc::StringUtils::lowerCase(std::string_view(textures[0].mSourceTexture->mFile));
+                return file.find("smoke") != std::string::npos || file.find("steam") != std::string::npos;
+            }
+            return parent != nullptr && isSmoke(&parent->mNiNode, parent->mParent);
+        }
+
         void handleParticleSystem(const Nif::NiAVObject* nifNode, const Nif::Parent* parent, osg::Group* parentNode,
             SceneUtil::CompositeStateSetUpdater* composite, int animflags)
         {
@@ -1502,6 +1519,7 @@ namespace NifOsg
             partsys->setParticleScaleReferenceFrame(osgParticle::ParticleSystem::LOCAL_COORDINATES);
 
             handleParticleInitialState(nifNode, partsys, partctrl);
+            partsys->setSmoke(partctrl->mInitialSize > 10 && isSmoke(nifNode, parent));
 
             partsys->getDefaultParticleTemplate().setSizeRange(
                 osgParticle::rangef(partctrl->mInitialSize, partctrl->mInitialSize));

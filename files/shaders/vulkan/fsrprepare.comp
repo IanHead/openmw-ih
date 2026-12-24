@@ -9,13 +9,15 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform sampler2D sceneDepth;
 layout(set = 0, binding = 1, r32f) uniform writeonly image2D outDepth;
 layout(set = 0, binding = 2, rg16f) uniform writeonly image2D outMotion;
+layout(set = 0, binding = 3) uniform sampler2D smokeMap; // Render::UpscaleFrame::mSmoke
+layout(set = 0, binding = 4, r8) uniform writeonly image2D outReactive;
 
 layout(push_constant) uniform Parameters
 {
     mat4 clipToPrevious; // unjittered, column-major
     vec4 depthProjection; // view distance from depth d: |(y - d*w) / (d*z - x)|
     ivec4 source; // texel offset x, y; z: 1 when source rows run bottom-up
-    vec4 size; // render width, height, camera-locked distance
+    vec4 size; // render width, height, camera-locked distance, 1 when there is smoke
 }
 p;
 
@@ -50,4 +52,15 @@ void main()
         }
     }
     imageStore(outMotion, pixel, vec4(motion, 0.0, 0.0));
+
+    // Smoke has neither depth nor motion of its own. Where it shows, the
+    // frames before count for little, or its old edges stay as thin lines.
+    float reactive = 0.0;
+    if (p.size.w > 0.5)
+    {
+        vec4 smoke = textureLod(smokeMap, vec2(uv.x, 1.0 - uv.y), 0.0);
+        if (smoke.a > 0.002 && smoke.r / smoke.a < distance)
+            reactive = clamp(smoke.a * 10.0, 0.0, 0.95);
+    }
+    imageStore(outReactive, pixel, vec4(reactive));
 }

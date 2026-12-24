@@ -42,6 +42,12 @@ namespace NifOsg
         // The particles' positions are in world space, see InverseWorldMatrix.
         void setWorldSpace(bool worldSpace) { mWorldSpace = worldSpace; }
 
+        // Smoke that a renderer draws higher and further downwind than its
+        // particles go, once one has said so: it must not vanish when they
+        // are out of sight.
+        static void drawSmokeFar(bool far) { sSmokeFar.store(far, std::memory_order_relaxed); }
+        void setSmoke(bool smoke) { mSmoke = smoke; }
+
         // They come from many places on a creature's body.
         void setAllOverBody(bool allOver, bool atronach)
         {
@@ -79,7 +85,9 @@ namespace NifOsg
         }
 
     private:
+        inline static std::atomic<bool> sSmokeFar{ false };
         int mQuota;
+        bool mSmoke = false;
         bool mWorldSpace = false;
         bool mAllOverBody = false;
         bool mAtronach = false;

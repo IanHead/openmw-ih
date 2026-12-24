@@ -46,6 +46,11 @@ float bloomVisible()
 
 vec4 bloomSource()
 {
+    if (mapData.w == 2u) // Not for the bloom: Render::UpscaleFrame::mSmoke.
+    {
+        float hidden = particleSmoke().a;
+        return vec4(-viewPosition.z * hidden, 0.0, 0.0, hidden);
+    }
     float visible = bloomVisible();
     if (mapData.w == 1u)
     {

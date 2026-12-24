@@ -451,6 +451,9 @@ namespace Render
         float mCameraLockedDistance = 48;
         bool mReset = false;
         bool mFrameGeneration = false;
+        // Smoke in this frame, or none: alpha how much it hides, red its
+        // distance from the viewer times that. Rows run bottom-up.
+        TextureHandle mSmoke{};
     };
 
     // Scene content kinds for per-category GPU timings of a pass.

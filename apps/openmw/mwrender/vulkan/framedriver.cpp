@@ -1073,6 +1073,7 @@ namespace MWRender
             }
             mSubmit.shutdown();
             releaseBloom();
+            releaseSmokeMap();
             mRenderer->mDevice = nullptr;
             mRenderer->mRender = {};
             mRenderer->mStats = {};
@@ -3437,6 +3438,7 @@ namespace MWRender
             record.mMesh->mSeen = mSerial;
             if (const auto* nif = dynamic_cast<const NifOsg::ParticleSystem*>(&source))
                 nif->markRendered(mFrame.mFrameNumber);
+            NifOsg::ParticleSystem::drawSmokeFar(Settings::shaders().mVulkanSmoke);
             const bool smoke = kind == EffectKind::Smoke && Settings::shaders().mVulkanSmoke;
             const bool embers = kind == EffectKind::Spark && Settings::shaders().mVulkanFlames;
             using Body = RenderAssets::Plume::Body;
@@ -3979,6 +3981,12 @@ namespace MWRender
                         draw.mMaskTexture = mAirNoise;
                         // Light falls on smoke (basic.vert).
                         draw.mLighting = smoke;
+                        if (smoke)
+                        {
+                            // The cut the picture needed would show as an outline.
+                            draw.mAlphaCompare = Render::AlphaCompare::Always;
+                            draw.mAlphaCutoff = 0;
+                        }
                     }
                 }
                 if (!mShadowCasting && !sky && !water && !particleSystem && geometry)
@@ -4259,6 +4267,19 @@ namespace MWRender
         // Whatever emits light is drawn again into the bloom's own image.
         void bloomSource(const Render::Draw& draw, EffectKind kind, bool particles)
         {
+            if (mUpscaleActive)
+            {
+                // No bloom then; the upscaler needs to know where smoke is.
+                if (draw.mParticleStyle != Render::Draw::ParticleStyle::Smoke)
+                    return;
+                auto& smoke = mBloomOutput->emplace_back(draw);
+                smoke.mBloom = Render::Draw::Bloom::Source;
+                smoke.mSoftParticles = smoke.mClip = smoke.mClearDepthBefore = false;
+                smoke.mShadows.reset();
+                smoke.mDepthTest = smoke.mDepthWrite = false;
+                smoke.mBlend = Render::BlendMode::PremultipliedAlpha;
+                return;
+            }
             const bool map = !particles && (draw.mLegacyMaps[3] || (draw.mPbr && draw.mPbrMaps[3]));
             // Materials that shine at full strength: lantern paper, lit windows,
             // lava. Many ordinary ones are only brightened a little.
@@ -5108,7 +5129,7 @@ namespace MWRender
                 mClusteredView = view.mWindow && mFrame.mClustered;
                 view.mBloom.clear();
                 view.mBloomHands.reset();
-                mBloomOutput = view.mWindow && !mUpscaleActive && Settings::shaders().mVulkanBloom > 0 ? &view.mBloom
+                mBloomOutput = view.mWindow && (mUpscaleActive || Settings::shaders().mVulkanBloom > 0) ? &view.mBloom
                                                                                                     : nullptr;
                 assemble(view.mScenePlan, view.mDraws, view);
                 mBloomOutput = nullptr;
@@ -6794,6 +6815,9 @@ namespace MWRender
                         appendGlow(mViews[i]);
                     }
                     const auto& view = mViews[i];
+                    const bool smoky = view.mWindow && mUpscaleActive && !view.mBloom.empty();
+                    if (smoky)
+                        appendSmokeMap(view);
                     if (view.mWindow)
                     {
                         windowViewIndex = i;
@@ -6845,7 +6869,7 @@ namespace MWRender
                     }
                     if (view.mWindow)
                     {
-                        if (auto upscale = finishUpscaleFrame(view))
+                        if (auto upscale = finishUpscaleFrame(view, smoky ? mSmokeMap : Render::TextureHandle{}))
                         {
                             // The scene fills the bottom-left render-size region;
                             // the backend upscales it before interface passes.
@@ -7578,7 +7602,8 @@ namespace MWRender
             mUpscaleActive = true;
         }
 
-        std::shared_ptr<const Render::UpscaleFrame> finishUpscaleFrame(const CapturedView& window)
+        std::shared_ptr<const Render::UpscaleFrame> finishUpscaleFrame(
+            const CapturedView& window, Render::TextureHandle smoke)
         {
             if (!mUpscaleActive || !window.mProjection)
                 return {};
@@ -7598,6 +7623,7 @@ namespace MWRender
             frame->mFar = static_cast<float>(std::max(zFar, zNear + 1));
             frame->mFrameTimeMs = mUpscaleTime > 0 ? static_cast<float>((time - mUpscaleTime) * 1000) : 16.6f;
             // Teleports, loads and window changes invalidate the history.
+            frame->mSmoke = smoke;
             frame->mReset = !mUpscaleHistory || (eye - mUpscaleEye).length() > 400;
             osg::Matrixd inverse;
             if (!frame->mReset && inverse.invert(viewProjection))
@@ -8627,12 +8653,38 @@ namespace MWRender
                 std::make_move_iterator(rain.end()));
         }
 
+        // Where smoke is, for the upscaler (Render::UpscaleFrame::mSmoke).
+        void appendSmokeMap(const CapturedView& view)
+        {
+            const std::array size{ std::max(mRenderWidth / 4, 2u), std::max(mRenderHeight / 4, 2u) };
+            if (mSmokeMapSize != size)
+            {
+                releaseSmokeMap();
+                Render::SamplerState sampler;
+                sampler.mWrapS = sampler.mWrapT = Render::TextureWrap::Clamp;
+                sampler.mUseMipmaps = false;
+                mSmokeMap = backend().createRenderTarget(
+                    size[0], size[1], sampler, Render::TargetFormat::ColorRGBA16F, false);
+                mSmokeMapSize = size;
+            }
+            mPasses.push_back({ view.mBloom, mSmokeMap, { 0, 0, 0, 0 }, true });
+            mPasses.back().mReversedDepth = view.mReversedDepth;
+            mPasses.back().mLabel = "Smoke map";
+        }
+
+        void releaseSmokeMap()
+        {
+            if (mSmokeMap)
+                backend().releaseTexture(std::exchange(mSmokeMap, {}));
+            mSmokeMapSize = {};
+        }
+
         // [Shaders] vulkan bloom (bloom.glsl): what emits light, drawn into an
         // image of half the window's size, blurred ever wider in smaller ones
         // and laid over the finished scene.
         void appendBloom(CapturedView& view, std::size_t scenePass)
         {
-            if (view.mBloom.empty() || view.mViewport[2] < 64 || view.mViewport[3] < 64)
+            if (mUpscaleActive || view.mBloom.empty() || view.mViewport[2] < 64 || view.mViewport[3] < 64)
                 return;
             const std::uint32_t width = view.mViewport[2], height = view.mViewport[3];
             if (mBloomSize != std::array{ width, height })
@@ -8798,6 +8850,8 @@ namespace MWRender
         // The bloom's images, each half as wide as the one before.
         std::array<Render::TextureHandle, 6> mBloomImages{};
         std::array<std::uint32_t, 2> mBloomSize{};
+        Render::TextureHandle mSmokeMap{};
+        std::array<std::uint32_t, 2> mSmokeMapSize{};
         std::unique_ptr<GpuRainMesh> mBloomQuad;
         std::vector<Render::Draw> mBloomSteps;
         // Tiles of the window for the glow of lamps and the lens flare.

@@ -105,10 +105,20 @@ CloudLight cloudLight(vec3 direction)
     return light;
 }
 
-// What is left of a dissolving cloud is too thin to have a dark base.
-float cloudThinShade(float shade, float amount)
+// Thin cloud without light and dark of its own: cirrus, and what others turn
+// into as they dissolve.
+vec3 cloudThinColor(CloudLight light)
 {
-    return mix(max(shade, 1.15), shade, smoothstep(0.0, 0.6, amount));
+    float forward = min(skyHenyeyGreenstein(light.cosTheta, 0.7) * 4.0 * SKY_PI, 6.0);
+    return light.ambient * 0.6 + light.direct * (0.34 + (0.05 + 0.05 * light.low) * forward + 0.2 * light.low);
+}
+
+// How much of its light and dark a dissolving cloud has kept. Fading, dark bases
+// would be left as grey blots; thin white cloud may simply fade. left: how much
+// of the cloud's opacity is left here, so that its edges go first.
+float cloudKept(float amount, float left)
+{
+    return smoothstep(0.3, 1.0, amount) * mix(smoothstep(0.0, 1.0, left), 1.0, smoothstep(0.85, 1.0, amount));
 }
 
 // A heaped cloud. shade: its own light and dark; soft: the opacity around it;
@@ -263,14 +273,21 @@ CloudLayers physicalSkyClouds(vec3 direction, CloudLight light, vec3 hazeDisplay
         }
         else
         {
+            float kept = 1.0;
             if (look.z < 1.0)
             {
-                cloud.y = cloudGrown(cloud.y, look.z, cloudSpriteCore(look.x, uv.xy, spriteLod), 0.12);
-                shade = cloudThinShade(shade, look.z);
+                // Its outline blurs as it goes.
+                // Not up to the rim of its picture, which would show.
+                vec2 rim = smoothstep(vec2(0.0), vec2(0.16), min(uv.xy, 1.0 - uv.xy));
+                float whole = mix(soft.x * rim.x * rim.y, cloud.y, smoothstep(0.2, 0.9, look.z));
+                cloud.y = cloudGrown(whole, look.z, cloudSpriteCore(look.x, uv.xy, spriteLod), 0.12);
+                kept = cloudKept(look.z, cloud.y / max(whole, 1e-3));
             }
             if (cloud.y <= 0.002)
                 continue;
             lit = cloudHeapColor(light, shade, cloud.y, soft.x, relief);
+            if (kept < 1.0)
+                lit = mix(cloudThinColor(light), lit, kept);
             spriteHaze = haze * (1.0 - exp(-range / 9.0));
         }
         float opacity = storm ? cloud.y * look.z : cloud.y;
@@ -280,21 +297,27 @@ CloudLayers physicalSkyClouds(vec3 direction, CloudLight light, vec3 hazeDisplay
     if (layers.through > CLOUD_SOLID && amount.z + amount.w > 0.0)
     {
         vec4 maps = cloudDriftingMap(skyCloudMapB, direction, motion.x, lod);
+        vec2 shown = amount.zw;
         if (max(amount.z * (1.0 - amount.z), amount.w * (1.0 - amount.w)) > 0.0)
         {
             float pattern = cloudPattern(cloudMapUV(direction, motion.x + CLOUD_DECK_PATTERN), lod);
             amount.z = cloudDeckGrown(amount.z, pattern);
             amount.w = cloudDeckGrown(amount.w, pattern);
         }
+        vec3 thinColor = cloudThinColor(light);
         if (amount.w > 0.0)
         {
             float heavy = cloudDriftingMap(skyCloudMapB, direction, motion.x + 0.16, lod).w;
             float shade = (maps.y * 0.55 + heavy * 0.62) * CLOUD_SHADE_RANGE;
             // Rain-heavy cloud: darker than an overcast.
             vec3 lit = cloudDeckColor(light, shade, 2.6) * CLOUD_STORM_LIGHT;
+            // Nothing but clear sky behind it, or it would turn white before a
+            // grey deck that takes its place.
+            lit = mix(thinColor, lit, max(cloudKept(shown.y, amount.w), shown.x));
             cloudLayer(layers, mix(lit, hazeColor, haze * 0.55), amount.w);
         }
         vec3 lit = cloudDeckColor(light, maps.x * CLOUD_SHADE_RANGE, 1.7);
+        lit = mix(thinColor, lit, cloudKept(shown.x, amount.z));
         cloudLayer(layers, mix(lit, hazeColor, haze * 0.8), amount.z);
     }
     layers.open *= (1.0 - amount.z) * (1.0 - amount.w);
@@ -314,12 +337,15 @@ CloudLayers physicalSkyClouds(vec3 direction, CloudLight light, vec3 hazeDisplay
             vec2 cloud = i == 0 ? maps.xy : maps.zw;
             vec2 soft = i == 0 ? vec2(around.y, ahead.y) : vec2(around.w, ahead.w);
             float shown = i == 0 ? amount.x : amount.y;
-            float opacity = changing ? cloudGrown(cloud.y, shown,
+            float whole = changing ? mix(soft.x, cloud.y, smoothstep(0.2, 0.9, shown)) : cloud.y;
+            float opacity = changing ? cloudGrown(whole, shown,
                                              cloudCore(i == 0 ? wide.xy : wide.zw, pattern, billows), 0.12)
                                       : cloud.y * shown;
             if (opacity <= 0.0)
                 continue;
-            vec3 lit = cloudHeapColor(light, cloudThinShade(cloud.x * CLOUD_SHADE_RANGE, shown), opacity, soft.x, 0.55 * (soft.x - soft.y));
+            vec3 lit = cloudHeapColor(light, cloud.x * CLOUD_SHADE_RANGE, opacity, soft.x, 0.55 * (soft.x - soft.y));
+            if (changing)
+                lit = mix(cloudThinColor(light), lit, cloudKept(shown, opacity / max(whole, 1e-3)));
             cloudLayer(layers, mix(lit, hazeColor, haze * 0.7), opacity);
             layers.open *= 1.0 - opacity;
         }
@@ -327,8 +353,7 @@ CloudLayers physicalSkyClouds(vec3 direction, CloudLight light, vec3 hazeDisplay
     if (layers.through > CLOUD_SOLID && cirrusAmount > 0.0)
     {
         float opacity = textureLod(skyCloudMapB, cloudMapUV(direction, motion.y), lod).z;
-        float forward = min(skyHenyeyGreenstein(light.cosTheta, 0.7) * 4.0 * SKY_PI, 6.0);
-        vec3 lit = light.ambient * 0.6 + light.direct * (0.34 + (0.05 + 0.05 * light.low) * forward + 0.2 * light.low);
+        vec3 lit = cloudThinColor(light);
         cloudLayer(layers, mix(lit, hazeColor, haze * 0.8), opacity * 0.75 * cirrusAmount);
         // Thin ice hardly dims the sun.
         layers.open *= 1.0 - 0.35 * opacity * cirrusAmount;
