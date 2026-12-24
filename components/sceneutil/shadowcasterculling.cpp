@@ -159,30 +159,32 @@ namespace SceneUtil
         // space up to the shadow camera's view.
         const osg::Matrixd parentToWorld = *visitor.getModelViewMatrix() * context.mViewInverse;
         for (unsigned int i = 0; i < group.getNumChildren(); ++i)
+            traverseChild(*group.getChild(i), visitor, context, parentToWorld);
+    }
+
+    void ShadowCasterCulling::traverseChild(osg::Node& child, osgUtil::CullVisitor& visitor,
+        const ShadowCasterCullContext& context, const osg::Matrixd& parentToWorld)
+    {
+        if (!visitor.validNodeMask(child))
+            return;
+        // One verdict per caster and frame, shared by the cascades.
+        auto [verdict, added] = context.mVerdicts.try_emplace(&child);
+        if (added && mayTestOcclusionBounds(child))
         {
-            osg::Node* child = group.getChild(i);
-            if (!visitor.validNodeMask(*child))
-                continue;
-            // One verdict per caster and frame, shared by the cascades.
-            auto [verdict, added] = context.mVerdicts.try_emplace(child);
-            if (added && mayTestOcclusionBounds(*child))
-            {
-                const osg::BoundingSphere& local = child->getBound();
-                if (local.valid())
-                    verdict->second
-                        = judge(context, osg::BoundingSphere(local.center() * parentToWorld, local.radius()));
-            }
-            if (verdict->second.mReject)
-                continue;
-            // Each piece still in view lies where an earlier cascade covers it.
-            if (verdict->second.mSwept && !context.mInner.empty()
-                && std::all_of(verdict->second.mVisiblePieces.begin(), verdict->second.mVisiblePieces.end(),
-                    [&](const osg::BoundingBox& piece) { return coveredByInnerCascade(context, piece); }))
-            {
-                sStats.mInnerCovered.fetch_add(1, std::memory_order_relaxed);
-                continue;
-            }
-            child->accept(visitor);
+            const osg::BoundingSphere& local = child.getBound();
+            if (local.valid())
+                verdict->second = judge(context, osg::BoundingSphere(local.center() * parentToWorld, local.radius()));
         }
+        if (verdict->second.mReject)
+            return;
+        // Each piece still in view lies where an earlier cascade covers it.
+        if (verdict->second.mSwept && !context.mInner.empty()
+            && std::all_of(verdict->second.mVisiblePieces.begin(), verdict->second.mVisiblePieces.end(),
+                [&](const osg::BoundingBox& piece) { return coveredByInnerCascade(context, piece); }))
+        {
+            sStats.mInnerCovered.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        child.accept(visitor);
     }
 }

@@ -53,6 +53,7 @@ namespace MWRender
         osg::ref_ptr<CellOcclusionCallback> makeCellOcclusionCallback() const;
         osg::Group* cellRoot(const MWWorld::CellStore* cell, bool actor);
         void insertBegin(const MWWorld::Ptr& ptr, bool actor = false);
+        void leaveCell(osg::Node& object);
 
     public:
         static constexpr const char* sCellRootName = "Cell Root";

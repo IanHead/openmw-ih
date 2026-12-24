@@ -66,6 +66,52 @@ namespace SceneUtil
         }
     }
 
+    void ShadowsBin::State::add(const osg::StateSet& ss, bool cullFaceOverridden)
+    {
+        accumulateModeState(&ss, mAlphaBlend, mAlphaBlendOverride, GL_BLEND);
+
+        const osg::StateSet::AttributeList& attributes = ss.getAttributeList();
+        osg::StateSet::AttributeList::const_iterator found
+            = attributes.find(std::make_pair(osg::StateAttribute::MATERIAL, 0));
+        if (found != attributes.end())
+        {
+            const osg::StateSet::RefAttributePair& rap = found->second;
+            accumulateState(mMaterial, static_cast<SceneUtil::Material*>(rap.first.get()),
+                mMaterialOverride, rap.second);
+            if (mMaterial && !materialNeedShadows(mMaterial))
+                mMaterial = nullptr;
+        }
+
+        found = attributes.find(std::make_pair(osg::StateAttribute::ALPHAFUNC, 0));
+        if (found != attributes.end())
+        {
+            // As force shaders is on, we know this is really a RemovedAlphaFunc
+            const osg::StateSet::RefAttributePair& rap = found->second;
+            accumulateState(mAlphaFunc, static_cast<osg::AlphaFunc*>(rap.first.get()),
+                mAlphaFuncOverride, rap.second);
+        }
+
+        if (!cullFaceOverridden)
+        {
+            // osg::FrontFace specifies triangle winding, not front-face culling. We can't safely reparent anything
+            // under it unless GL_CULL_FACE is off or we flip face culling.
+            found = attributes.find(std::make_pair(osg::StateAttribute::FRONTFACE, 0));
+            if (found != attributes.end())
+                mImportantState = true;
+        }
+    }
+
+    ShadowsBin::Caster ShadowsBin::classify(
+        std::span<const osg::ref_ptr<const osg::StateSet>> states, bool anyFace)
+    {
+        State state;
+        for (const auto& stateSet : states)
+            state.add(*stateSet, anyFace);
+        if (!state.needShadows())
+            return Caster::None;
+        return state.needTexture() || state.mImportantState ? Caster::Other : Caster::Solid;
+    }
+
     StateGraph* ShadowsBin::cullStateGraph(
         StateGraph* sg, StateGraph* root, std::unordered_set<StateGraph*>& uninterestingCache, bool cullFaceOverridden)
     {
@@ -86,37 +132,7 @@ namespace SceneUtil
             if (!ss)
                 continue;
 
-            accumulateModeState(ss, state.mAlphaBlend, state.mAlphaBlendOverride, GL_BLEND);
-
-            const osg::StateSet::AttributeList& attributes = ss->getAttributeList();
-            osg::StateSet::AttributeList::const_iterator found
-                = attributes.find(std::make_pair(osg::StateAttribute::MATERIAL, 0));
-            if (found != attributes.end())
-            {
-                const osg::StateSet::RefAttributePair& rap = found->second;
-                accumulateState(state.mMaterial, static_cast<SceneUtil::Material*>(rap.first.get()),
-                    state.mMaterialOverride, rap.second);
-                if (state.mMaterial && !materialNeedShadows(state.mMaterial))
-                    state.mMaterial = nullptr;
-            }
-
-            found = attributes.find(std::make_pair(osg::StateAttribute::ALPHAFUNC, 0));
-            if (found != attributes.end())
-            {
-                // As force shaders is on, we know this is really a RemovedAlphaFunc
-                const osg::StateSet::RefAttributePair& rap = found->second;
-                accumulateState(state.mAlphaFunc, static_cast<osg::AlphaFunc*>(rap.first.get()),
-                    state.mAlphaFuncOverride, rap.second);
-            }
-
-            if (!cullFaceOverridden)
-            {
-                // osg::FrontFace specifies triangle winding, not front-face culling. We can't safely reparent anything
-                // under it unless GL_CULL_FACE is off or we flip face culling.
-                found = attributes.find(std::make_pair(osg::StateAttribute::FRONTFACE, 0));
-                if (found != attributes.end())
-                    state.mImportantState = true;
-            }
+            state.add(*ss, cullFaceOverridden);
 
             if ((*itr) != sg && !state.interesting())
                 uninterestingCache.insert(*itr);

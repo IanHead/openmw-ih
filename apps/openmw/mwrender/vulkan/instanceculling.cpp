@@ -71,7 +71,7 @@ namespace MWRender::Vulkan
             auto pipelineLayout = vkInfo<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
             pipelineLayout.setLayoutCount = 1;
             pipelineLayout.pSetLayouts = &mLayout;
-            const VkPushConstantRange constants{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(InstanceCullJob) };
+            const VkPushConstantRange constants{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Item::mConstants) };
             pipelineLayout.pushConstantRangeCount = 1;
             pipelineLayout.pPushConstantRanges = &constants;
             check(vkCreatePipelineLayout(mDevice, &pipelineLayout, nullptr, &mPipelineLayout),
@@ -132,7 +132,7 @@ namespace MWRender::Vulkan
     }
 
     void InstanceCullPipeline::record(VkCommandBuffer commands, std::size_t frame, std::span<const Item> items,
-        std::span<const VkDrawIndexedIndirectCommand> draws, VkBuffer visible, VkBuffer indirect)
+        std::span<const VkDrawIndexedIndirectCommand> draws, VkBuffer output, VkBuffer indirect)
     {
         // vkCmdUpdateBuffer takes at most 65536 bytes.
         constexpr std::size_t chunk = 65536 / sizeof(VkDrawIndexedIndirectCommand);
@@ -152,14 +152,14 @@ namespace MWRender::Vulkan
         std::size_t bound = MaxPages;
         for (const auto& item : items)
         {
-            const auto found = std::find(mPages.begin(), mPages.end(), item.mPlacements);
+            const auto found = std::find(mPages.begin(), mPages.end(), item.mList);
             const auto page = static_cast<std::size_t>(found - mPages.begin());
             const auto set = mSets.at(frame * MaxPages + page);
             if (found == mPages.end())
             {
-                mPages.push_back(item.mPlacements);
-                const std::array buffers{ VkDescriptorBufferInfo{ item.mPlacements, 0, VK_WHOLE_SIZE },
-                    VkDescriptorBufferInfo{ visible, 0, VK_WHOLE_SIZE },
+                mPages.push_back(item.mList);
+                const std::array buffers{ VkDescriptorBufferInfo{ item.mList, 0, VK_WHOLE_SIZE },
+                    VkDescriptorBufferInfo{ output, 0, VK_WHOLE_SIZE },
                     VkDescriptorBufferInfo{ indirect, 0, VK_WHOLE_SIZE } };
                 auto write = vkInfo<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
                 write.dstSet = set;
@@ -175,13 +175,15 @@ namespace MWRender::Vulkan
                     commands, VK_PIPELINE_BIND_POINT_COMPUTE, mPipelineLayout, 0, 1, &set, 0, nullptr);
             }
             vkCmdPushConstants(
-                commands, mPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(InstanceCullJob), &item.mJob);
-            vkCmdDispatch(commands, (item.mJob.mRange[1] + 63) / 64, 1, 1);
+                commands, mPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, item.mSize, item.mConstants.data());
+            vkCmdDispatch(commands, (item.mCount + 63) / 64, 1, 1);
         }
         barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+        barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT
+            | VK_ACCESS_SHADER_READ_BIT;
         vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &barrier, 0, nullptr, 0,
+            VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+            0, 1, &barrier, 0, nullptr, 0,
             nullptr);
     }
 }

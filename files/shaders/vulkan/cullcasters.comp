@@ -1,0 +1,61 @@
+#version 450
+
+// Picks the members of a set of resting shadow casters that reach one shadow
+// map, and writes the clip matrix and the indirect command of each
+// (VulkanBackend::prepareCasterCulling).
+layout(local_size_x = 64) in;
+
+// Five rows for each caster: three of an affine matrix to the space of the set,
+// its bounding sphere there, and index count, first index, base vertex.
+layout(std430, set = 0, binding = 0) readonly buffer Casters { uvec4 rows[]; } casters;
+// InstanceData (sceneinstance.glsl); its matrix comes first.
+layout(std430, set = 0, binding = 1) writeonly buffer Instances { vec4 rows[]; } instances;
+// VkDrawIndexedIndirectCommand.
+layout(std430, set = 0, binding = 2) writeonly buffer Commands { uint words[]; } commands;
+
+const uint InstanceRows = 35u;
+
+layout(push_constant) uniform Job
+{
+    mat4 clipFromSet;
+    // First row of the casters, their number, first instance, first command.
+    uvec4 range;
+    // The least radius in clip space.
+    float minimum;
+} job;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= job.range.y)
+        return;
+    uint source = job.range.x + index * 5u;
+    vec4 bound = uintBitsToFloat(casters.rows[source + 3u]);
+
+    mat4 rows = transpose(job.clipFromSet);
+    vec4 center = vec4(bound.xyz, 1.0);
+    // The sides only: what lies between a map and the sun still casts into it.
+    vec4 planes[4] = vec4[4](rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1]);
+    bool seen = true;
+    for (int i = 0; i < 4; ++i)
+        seen = seen && dot(planes[i], center) >= -bound.w * length(planes[i].xyz);
+    float w = abs(dot(rows[3], center));
+    seen = seen && !(w > 1e-9 && bound.w * length(rows[0].xyz) < job.minimum * w);
+
+    uint word = (job.range.w + index) * 5u;
+    uvec4 mesh = casters.rows[source + 4u];
+    commands.words[word] = mesh.x;
+    commands.words[word + 1u] = seen ? 1u : 0u;
+    commands.words[word + 2u] = mesh.y;
+    commands.words[word + 3u] = mesh.z;
+    commands.words[word + 4u] = job.range.z + index;
+    if (!seen)
+        return;
+
+    mat4 place = transpose(mat4(uintBitsToFloat(casters.rows[source]), uintBitsToFloat(casters.rows[source + 1u]),
+        uintBitsToFloat(casters.rows[source + 2u]), vec4(0.0, 0.0, 0.0, 1.0)));
+    mat4 clip = job.clipFromSet * place;
+    uint target = (job.range.z + index) * InstanceRows;
+    for (uint i = 0u; i < 4u; ++i)
+        instances.rows[target + i] = clip[i];
+}

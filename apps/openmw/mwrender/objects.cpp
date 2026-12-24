@@ -20,6 +20,7 @@
 #include "esm4npcanimation.hpp"
 #include "npcanimation.hpp"
 #include "occlusionculling.hpp"
+#include "restingcasters.hpp"
 #include "vismask.hpp"
 #include <algorithm>
 #include <components/debug/debuglog.hpp>
@@ -62,6 +63,9 @@ namespace MWRender
         {
             node = new osg::Group;
             node->setName(sCellRootName);
+            // Before the others: it does their work for what lies at rest.
+            if (!actor && mOcclusionCuller && mOcclusionCuller->gpuMode())
+                node->addCullCallback(new RestingObjectsCallback);
             if (mOcclusionCuller)
                 node->addCullCallback(makeCellOcclusionCallback());
             else
@@ -79,6 +83,8 @@ namespace MWRender
 
         osg::ref_ptr<SceneUtil::PositionAttitudeTransform> insert(new SceneUtil::PositionAttitudeTransform);
         cellnode->addChild(insert);
+        if (auto* resting = dynamic_cast<RestingObjectsCallback*>(cellnode->getCullCallback()))
+            resting->added(*insert);
 
         SceneUtil::addUserData(*insert, ptr);
 
@@ -229,12 +235,20 @@ namespace MWRender
                 ptr.getClass().getContainerStore(ptr).setContListener(nullptr);
             }
 
-            ptr.getRefData().getBaseNode()->getParent(0)->removeChild(ptr.getRefData().getBaseNode());
+            leaveCell(*ptr.getRefData().getBaseNode());
 
             ptr.getRefData().setBaseNode(nullptr);
             return true;
         }
         return false;
+    }
+
+    void Objects::leaveCell(osg::Node& object)
+    {
+        osg::Group* cell = object.getParent(0);
+        if (auto* resting = dynamic_cast<RestingObjectsCallback*>(cell->getCullCallback()))
+            resting->removed(object);
+        cell->removeChild(&object);
     }
 
     void Objects::removeCell(const MWWorld::CellStore* store)
@@ -279,8 +293,10 @@ namespace MWRender
             *ptr = cur;
 
         if (objectNode->getNumParents())
-            objectNode->getParent(0)->removeChild(objectNode);
+            leaveCell(*objectNode);
         cellnode->addChild(objectNode);
+        if (auto* resting = dynamic_cast<RestingObjectsCallback*>(cellnode->getCullCallback()))
+            resting->added(*objectNode);
 
         if (auto* data = dynamic_cast<StaticOccluderData*>(objectNode->getUserDataContainer()
                     ? objectNode->getUserDataContainer()->getUserObject("OpenMW Static Occluder")

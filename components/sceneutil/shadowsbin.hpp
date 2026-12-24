@@ -3,6 +3,7 @@
 
 #include <array>
 #include <osgUtil/RenderBin>
+#include <span>
 #include <unordered_set>
 
 namespace osg
@@ -35,6 +36,18 @@ namespace SceneUtil
 
         void sortImplementation() override;
 
+        /// What this bin makes of a caster with these state sets, outermost
+        /// first, as long as those around them change nothing.
+        /// anyFace: both sides of everything cast, whichever is the front.
+        enum class Caster
+        {
+            None,
+            /// Drawn with no state of its own.
+            Solid,
+            Other
+        };
+        static Caster classify(std::span<const osg::ref_ptr<const osg::StateSet>> states, bool anyFace);
+
         struct State
         {
             State()
@@ -55,6 +68,7 @@ namespace SceneUtil
             SceneUtil::Material* mMaterial;
             bool mMaterialOverride;
             bool mImportantState;
+            void add(const osg::StateSet& ss, bool cullFaceOverridden);
             bool needTexture() const;
             bool needShadows() const;
             // A state is interesting if there's anything about it that might affect whether we can optimise child state

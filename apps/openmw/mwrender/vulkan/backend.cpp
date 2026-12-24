@@ -235,6 +235,23 @@ namespace MWRender::Vulkan
             Render::InstanceBounds mBounds;
         };
 
+        // Shadow casters at rest (Render::Caster): one CasterRecord each,
+        // sorted so that those of a batch are drawn by one command.
+        struct CasterSet
+        {
+            struct Batch
+            {
+                VkBuffer mVertices, mIndices;
+                VkIndexType mIndexType;
+                bool mDoubleSided, mFlipWinding;
+                std::uint32_t mFirst = 0, mCount = 0;
+            };
+            std::shared_ptr<InstanceSet> mRecords;
+            std::vector<Batch> mBatches;
+            std::vector<std::shared_ptr<GeometryBuffer>> mGeometry;
+            std::uint64_t mLastSubmission = 0;
+        };
+
         struct DescriptorPage
         {
             VkDevice mDevice;
@@ -457,6 +474,9 @@ namespace MWRender::Vulkan
             std::size_t mVisibleInstanceCapacity = 0;
             std::unique_ptr<Buffer> mInstanceCommands;
             std::size_t mInstanceCommandCapacity = 0;
+            // One command for each caster of each draw of a CasterSet.
+            std::unique_ptr<Buffer> mCasterCommands;
+            std::size_t mCasterCommandCapacity = 0;
             std::unique_ptr<Buffer> mLightUpload;
             std::unique_ptr<Buffer> mLights;
             std::size_t mLightCapacity = 0;
@@ -663,6 +683,15 @@ namespace MWRender::Vulkan
         }
         constexpr std::size_t PipelinesPerTarget = RasterKeys * static_cast<std::size_t>(MaterialShader::Count);
 
+        template <class T>
+        std::uint64_t handleBits(T handle)
+        {
+            if constexpr (std::is_pointer_v<T>)
+                return reinterpret_cast<std::uintptr_t>(handle);
+            else
+                return static_cast<std::uint64_t>(handle);
+        }
+
         struct PreparedDraw
         {
             Mesh* mMesh;
@@ -713,6 +742,12 @@ namespace MWRender::Vulkan
             // the placements left at mVisibleFirst.
             std::optional<std::uint32_t> mInstanceCommand;
             std::uint32_t mVisibleFirst = 0;
+            // A set of shadow casters: its commands start here, and its
+            // InstanceData this far behind those of the frame's draws.
+            const CasterSet* mCasters = nullptr;
+            std::uint32_t mCasterFirst = 0;
+            // Merges with no other draw.
+            bool alone() const { return mInstanceCount || mCasters; }
             // View distance of the model origin (sortableDepth), ordering
             // reorderable opaque draws front to back.
             std::uint32_t mSortDepth = 0;
@@ -1038,6 +1073,8 @@ namespace MWRender::Vulkan
             Render::InstanceHandle createInstances(
                 std::span<const Render::MeshInstance> instances, const Render::InstanceBounds& bounds) override;
             void releaseInstances(Render::InstanceHandle instances) override;
+            Render::CasterHandle createCasters(std::span<const Render::Caster> casters) override;
+            void releaseCasters(Render::CasterHandle casters) override;
             bool render(std::span<const Render::Draw> draws, const std::array<float, 4>& clearColor) override;
             bool renderPasses(std::span<const Render::Pass> passes) override;
             // GPU skinning, implemented in skinning.inl.
@@ -1427,6 +1464,9 @@ namespace MWRender::Vulkan
             std::vector<InstanceCullPipeline::Item> mInstanceCullItems;
             std::vector<VkDrawIndexedIndirectCommand> mInstanceCullCommands;
             void prepareInstanceCulling(Frame& frame);
+            std::unique_ptr<InstanceCullPipeline> mCasterCull;
+            std::vector<InstanceCullPipeline::Item> mCasterCullItems;
+            void prepareCasterCulling(Frame& frame, std::size_t casters);
             const Render::ClusteredLightSet* mClusterSet = nullptr;
             std::optional<ClusterFrame> mClusterFrame;
             void ensureClusterBuffers(Frame& frame);
@@ -1490,6 +1530,7 @@ namespace MWRender::Vulkan
             std::vector<VkFence> mImageFences;
             Render::ResourcePool<Mesh, Render::MeshTag> mMeshes;
             Render::ResourcePool<InstanceSet, Render::InstanceTag> mInstanceSets;
+            Render::ResourcePool<CasterSet, Render::CasterTag> mCasterSets;
             Render::ResourcePool<Image, Render::TextureTag> mTextures;
             Render::TextureHandle mWhiteTexture;
             Render::MeshHandle mFullscreenMesh;
@@ -1598,6 +1639,7 @@ namespace MWRender::Vulkan
                 destroyPhysicalSky();
                 mClusterPipeline.reset();
                 mInstanceCull.reset();
+                mCasterCull.reset();
                 savePipelineCache();
                 // All submissions are complete and these pools/blocks are
                 // about to be destroyed in bulk. Avoid thousands of individual
@@ -1644,6 +1686,7 @@ namespace MWRender::Vulkan
                 mPrepared.clear();
                 mMeshes = {};
                 mInstanceSets = {};
+                mCasterSets = {};
                 mGeometryPages.clear();
                 destroySkinning();
                 mTextures = {};
@@ -2062,6 +2105,7 @@ namespace MWRender::Vulkan
             mInfo.mBindless = mBindless != nullptr;
             mInfo.mBindlessCapacity = bindlessCapacity;
             mInfo.mIndirectDraws = mGroupDraws && mMultiDrawIndirect;
+            mInfo.mCasterSets = mInfo.mIndirectDraws && mDynamicRaster && mOptions.mSolidShadowCasters;
             mDepthPrepassEnabled = mOptions.mDepthPrepass;
             // Instanced surfaces use every guaranteed vertex input location.
             mInfo.mInstancing = mProperties.limits.maxVertexInputAttributes >= 16
@@ -6126,6 +6170,72 @@ namespace MWRender::Vulkan
             cancelUpload(resource->mUpload);
         }
 
+        Render::CasterHandle VulkanBackend::createCasters(std::span<const Render::Caster> casters)
+        {
+            if (!mInfo.mCasterSets)
+                throw std::runtime_error("This Vulkan device does not support sets of shadow casters");
+            if (casters.empty() || casters.size() > std::numeric_limits<std::uint32_t>::max())
+                throw std::invalid_argument("Vulkan caster set requires a nonempty 32-bit count");
+            auto set = std::make_shared<CasterSet>();
+            std::vector<std::pair<CasterSet::Batch, CasterRecord>> entries;
+            entries.reserve(casters.size());
+            for (const auto& caster : casters)
+            {
+                const auto& mesh = mMeshes.get(caster.mMesh, "Invalid or expired Vulkan caster mesh handle");
+                const auto& vertices = mesh->mVertices.current();
+                const auto& indices = mesh->mIndices.current();
+                const auto vertex = vertices->mRange.offset() / sizeof(Render::Vertex);
+                const auto index = indices->mRange.offset() / (mesh->mIndexType == VK_INDEX_TYPE_UINT16 ? 2 : 4);
+                if (vertex > std::numeric_limits<std::int32_t>::max() || index > std::numeric_limits<std::uint32_t>::max())
+                    throw std::invalid_argument("Vulkan caster mesh lies too far into its page");
+                entries.push_back({ { vertices->mRange.page().mBuffer, indices->mRange.page().mBuffer, mesh->mIndexType,
+                                        caster.mDoubleSided, caster.mFlipWinding },
+                    { caster.mPlace, caster.mBound, mesh->mIndexCount, static_cast<std::uint32_t>(index),
+                        static_cast<std::int32_t>(vertex) } });
+                set->mGeometry.push_back(vertices);
+                set->mGeometry.push_back(indices);
+            }
+            const auto key = [](const CasterSet::Batch& batch) {
+                return std::tuple{ handleBits(batch.mVertices), handleBits(batch.mIndices),
+                    static_cast<std::uint32_t>(batch.mIndexType), batch.mDoubleSided, batch.mFlipWinding };
+            };
+            std::stable_sort(entries.begin(), entries.end(),
+                [&](const auto& left, const auto& right) { return key(left.first) < key(right.first); });
+            std::vector<CasterRecord> records;
+            records.reserve(entries.size());
+            for (const auto& [batch, record] : entries)
+            {
+                if (set->mBatches.empty() || key(set->mBatches.back()) != key(batch))
+                {
+                    set->mBatches.push_back(batch);
+                    set->mBatches.back().mFirst = static_cast<std::uint32_t>(records.size());
+                }
+                ++set->mBatches.back().mCount;
+                records.push_back(record);
+            }
+            set->mRecords = std::make_shared<InstanceSet>();
+            set->mRecords->mCount = static_cast<std::uint32_t>(records.size());
+            const std::span<const CasterRecord> data(records);
+            set->mRecords->mBuffer = allocateGeometry(data.size_bytes(), 16);
+            auto staging = stage(std::as_bytes(data));
+            Render::reserveFor(mPendingUploads, mPendingUploads.size() + 1);
+            const auto handle = mCasterSets.insert(set);
+            set->mRecords->mUpload = mPendingUploads.size();
+            Upload upload{};
+            upload.mStaging = std::move(staging);
+            upload.mSize = data.size_bytes();
+            upload.mInstances = set->mRecords;
+            mPendingUploads.push_back(std::move(upload));
+            return handle;
+        }
+
+        void VulkanBackend::releaseCasters(Render::CasterHandle handle)
+        {
+            const auto resource = mCasterSets.get(handle);
+            mCasterSets.erase(handle);
+            cancelUpload(resource->mRecords->mUpload);
+        }
+
         void VulkanBackend::releaseTexture(Render::TextureHandle texture)
         {
             if (texture == mWhiteTexture)
@@ -7204,7 +7314,7 @@ namespace MWRender::Vulkan
             // first terrain-blended draw (terrain snapshot) start a new group.
             // A hardware-instanced draw is always a command of its own: its
             // instance count and vertex streams belong to that draw alone.
-            return !first.mInstanceCount && !next.mInstanceCount && next.mPipeline == first.mPipeline
+            return !first.alone() && !next.alone() && next.mPipeline == first.mPipeline
                 && next.mRasterKey == first.mRasterKey
                 && next.mDepthBias == first.mDepthBias && next.mFog == first.mFog
                 && next.mDataDescriptor == first.mDataDescriptor && next.mPbrDescriptor == first.mPbrDescriptor
@@ -7214,15 +7324,6 @@ namespace MWRender::Vulkan
                 && next.mVertexBinding == first.mVertexBinding && next.mIndexBuffer == first.mIndexBuffer
                 && next.mIndexBinding == first.mIndexBinding && next.mIndexType == first.mIndexType
                 && (mBindless || (next.mTexture == first.mTexture && next.mMask == first.mMask));
-        }
-
-        template <class T>
-        std::uint64_t handleBits(T handle)
-        {
-            if constexpr (std::is_pointer_v<T>)
-                return reinterpret_cast<std::uintptr_t>(handle);
-            else
-                return static_cast<std::uint64_t>(handle);
         }
 
         void VulkanBackend::sortOpaqueRuns(std::span<std::uint32_t> order, bool depthAttachment)
@@ -7292,7 +7393,7 @@ namespace MWRender::Vulkan
                         const auto index = order[i];
                         const auto& draw = mPrepared[index];
                         std::uint32_t group = last;
-                        if (draw.mInstanceCount)
+                        if (draw.alone())
                         {
                             group = static_cast<std::uint32_t>(mSortGroups.size());
                             mSortGroups.push_back({ index, draw.mSortDepth });
@@ -7330,7 +7431,7 @@ namespace MWRender::Vulkan
                                 }
                             }
                         }
-                        if (!draw.mInstanceCount)
+                        if (!draw.alone())
                             last = group;
                         auto& entry = mSortGroups[group];
                         entry.mNearest = std::min(entry.mNearest, draw.mSortDepth);
@@ -7456,6 +7557,46 @@ namespace MWRender::Vulkan
                         | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                     MemoryKind::Geometry);
                 frame.mInstanceCommandCapacity = capacity;
+            }
+        }
+
+        // The commands of the frame's sets of shadow casters, one for each caster
+        // and draw: those left out get no instances.
+        void VulkanBackend::prepareCasterCulling(Frame& frame, std::size_t casters)
+        {
+            mCasterCullItems.clear();
+            if (!casters)
+                return;
+            if (!mCasterCull)
+                mCasterCull = std::make_unique<InstanceCullPipeline>(mDevice);
+            const bool ready = mCasterCull->ensure(mPipelineCache, FramesInFlight,
+                [&] { return readShader(mOptions.mShaderPath / "cullcasters.comp.spv"); });
+            std::vector<VkBuffer> pages;
+            for (std::size_t i = 0; i < mFrameDraws.size(); ++i)
+            {
+                auto& prepared = mPrepared[i];
+                if (!prepared.mCasters)
+                    continue;
+                const auto& records = *prepared.mCasters->mRecords;
+                const auto buffer = records.mBuffer->mRange.page().mBuffer;
+                if (std::find(pages.begin(), pages.end(), buffer) == pages.end())
+                    pages.push_back(buffer);
+                if (!ready || pages.size() > InstanceCullPipeline::MaxPages)
+                    throw std::runtime_error("Vulkan shadow caster sets cannot be drawn");
+                CasterCullJob job;
+                job.mClipFromSet = mFrameDraws[i]->mClipFromModel;
+                job.mRange = { static_cast<std::uint32_t>(records.mBuffer->mRange.offset() / 16), records.mCount,
+                    static_cast<std::uint32_t>(mFrameDraws.size() + prepared.mCasterFirst), prepared.mCasterFirst };
+                job.mMinimum = mFrameDraws[i]->mCasterMinimum;
+                mCasterCullItems.emplace_back(job, buffer);
+            }
+            if (casters > frame.mCasterCommandCapacity)
+            {
+                const auto capacity
+                    = std::max(casters, std::max(std::size_t{ 4096 }, frame.mCasterCommandCapacity * 3 / 2));
+                frame.mCasterCommands = createBuffer(capacity * sizeof(VkDrawIndexedIndirectCommand),
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, MemoryKind::Geometry);
+                frame.mCasterCommandCapacity = capacity;
             }
         }
 
@@ -8022,6 +8163,8 @@ namespace MWRender::Vulkan
             std::uint32_t instancedDraws = 0;
             // Draws repeated in a depth pre-pass (one extra command each).
             std::size_t prepassDraws = 0;
+            // Shadow casters in sets, counted once for each draw of their set.
+            std::size_t casters = 0;
             for (const auto* source : draws)
             {
                 const auto& draw = *source;
@@ -8211,6 +8354,21 @@ namespace MWRender::Vulkan
                         prepared.mInstanceSet = instanceSet->get();
                     }
                 }
+                if (draw.mCasters)
+                {
+                    const auto& set
+                        = mCasterSets.get(draw.mCasters, "Invalid or expired Vulkan draw caster set handle");
+                    if (material != MaterialShader::ShadowSolid)
+                        throw std::invalid_argument("Vulkan caster sets are for solid shadows");
+                    if (set->mLastSubmission != mSubmission)
+                    {
+                        frame.mResources.push_back(set);
+                        set->mLastSubmission = mSubmission;
+                    }
+                    mPrepared.back().mCasters = set.get();
+                    mPrepared.back().mCasterFirst = static_cast<std::uint32_t>(casters);
+                    casters += set->mRecords->mCount;
+                }
                 mPrepared.back().mTerrainLayer = draw.mTerrainLayer;
                 mPrepared.back().mEffectDepthReplay = draw.mEffectDepthReplay;
                 {
@@ -8270,18 +8428,22 @@ namespace MWRender::Vulkan
                     = mBindless ? VK_NULL_HANDLE : (legacyBinding.mSet ? legacyBinding.mSet : mEmptyLegacySet);
                 legacyPrepared.mLegacySlots = legacyBinding.mSlots;
             }
-            if (draws.size() > frame.mInstanceCapacity)
+            // Theirs follow the instances of the draws, written by the GPU.
+            const auto instances = draws.size() + casters;
+            if (instances > maxInstances)
+                throw std::length_error("Vulkan instance data exceeds the device buffer limit");
+            if (instances > frame.mInstanceCapacity)
             {
                 const auto grown
                     = frame.mInstanceCapacity > maxInstances / 2 ? maxInstances : frame.mInstanceCapacity * 2;
                 const auto capacity
-                    = std::max(draws.size(), std::min(maxInstances, std::max(std::size_t{ 256 }, grown)));
+                    = std::max(instances, std::min(maxInstances, std::max(std::size_t{ 256 }, grown)));
                 auto upload = createBuffer(
                     capacity * sizeof(InstanceData), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemoryKind::Upload);
-                auto instances = createBuffer(capacity * sizeof(InstanceData),
+                auto data = createBuffer(capacity * sizeof(InstanceData),
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, MemoryKind::Geometry);
                 frame.mInstanceUpload = std::move(upload);
-                frame.mInstances = std::move(instances);
+                frame.mInstances = std::move(data);
                 frame.mInstanceCapacity = capacity;
             }
             if (instancedDraws > frame.mInstancedDrawCapacity)
@@ -8293,6 +8455,7 @@ namespace MWRender::Vulkan
                 frame.mInstancedDrawCapacity = capacity;
             }
             prepareInstanceCulling(frame);
+            prepareCasterCulling(frame, casters);
             if (mGroupDraws && mMultiDrawIndirect && draws.size() + prepassDraws > frame.mIndirectCapacity)
             {
                 // Every logical draw is covered by exactly one command, and
@@ -8604,6 +8767,13 @@ namespace MWRender::Vulkan
                 const auto timing = beginTiming(frame, "Grass culling");
                 mInstanceCull->record(frame.mCommands, mFrameIndex, mInstanceCullItems, mInstanceCullCommands,
                     frame.mVisibleInstances->mBuffer, frame.mInstanceCommands->mBuffer);
+                endTiming(frame, timing);
+            }
+            if (!mCasterCullItems.empty())
+            {
+                const auto timing = beginTiming(frame, "Shadow caster culling");
+                mCasterCull->record(frame.mCommands, mFrameIndex, mCasterCullItems, {}, frame.mInstances->mBuffer,
+                    frame.mCasterCommands->mBuffer);
                 endTiming(frame, timing);
             }
             if (mClusterFrame && frame.mLights)
@@ -9278,7 +9448,7 @@ namespace MWRender::Vulkan
                         while (end < mDrawOrder.size())
                         {
                             const auto& next = mPrepared[mDrawOrder[end]];
-                            if (draw.mInstanceCount || next.mInstanceCount || next.mMesh != draw.mMesh
+                            if (draw.alone() || next.alone() || next.mMesh != draw.mMesh
                                 || next.mPipeline != draw.mPipeline
                                 || next.mRasterKey != draw.mRasterKey || next.mIndexCount != draw.mIndexCount
                                 || next.mFog != draw.mFog || next.mDepthBias != draw.mDepthBias
@@ -9379,6 +9549,39 @@ namespace MWRender::Vulkan
                                 pbrLayout ? mPbrPipelineLayout : mPipelineLayout, 5, 1, &boundSoftDepth, 0, nullptr);
                             ++mDrawStats.mStateBinds;
                         }
+                    }
+                    if (draw.mCasters)
+                    {
+                        for (const auto& batch : draw.mCasters->mBatches)
+                        {
+                            const VkDeviceSize start = 0;
+                            vkCmdBindVertexBuffers(frame.mCommands, 0, 1, &batch.mVertices, &start);
+                            vkCmdBindIndexBuffer(frame.mCommands, batch.mIndices, 0, batch.mIndexType);
+                            mSetCullMode(
+                                frame.mCommands, batch.mDoubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
+                            mSetFrontFace(frame.mCommands,
+                                Render::counterClockwiseFrontFace(!view.mTarget, batch.mFlipWinding)
+                                    ? VK_FRONT_FACE_COUNTER_CLOCKWISE
+                                    : VK_FRONT_FACE_CLOCKWISE);
+                            mDrawStats.mStateBinds += 2;
+                            for (std::uint32_t done = 0; done < batch.mCount;)
+                            {
+                                const auto count = std::min(batch.mCount - done, mMaxDrawIndirectCount);
+                                vkCmdDrawIndexedIndirect(frame.mCommands, frame.mCasterCommands->mBuffer,
+                                    VkDeviceSize{ draw.mCasterFirst + batch.mFirst + done }
+                                        * sizeof(VkDrawIndexedIndirectCommand),
+                                    count, sizeof(VkDrawIndexedIndirectCommand));
+                                ++mDrawStats.mDrawCalls;
+                                ++mDrawStats.mIndirectCalls;
+                                done += count;
+                            }
+                            mDrawStats.mIndirectCommands += batch.mCount;
+                        }
+                        boundVertices = VK_NULL_HANDLE;
+                        boundIndices = VK_NULL_HANDLE;
+                        boundRaster = std::numeric_limits<std::size_t>::max();
+                        position = end;
+                        continue;
                     }
                     if (boundVertices != draw.mVertexBuffer || boundVertexOffset != draw.mVertexBinding)
                     {

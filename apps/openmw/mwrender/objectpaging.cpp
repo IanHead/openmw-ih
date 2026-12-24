@@ -1,6 +1,7 @@
 #include "objectpaging.hpp"
 
 #include "occlusionculling.hpp"
+#include "restingcasters.hpp"
 
 #include <components/sceneutil/occlusioncallback.hpp>
 #include <components/sceneutil/occlusionculling.hpp>
@@ -950,7 +951,11 @@ namespace MWRender
         // Cull terrain-hidden chunks before preparing their light lists, even
         // when they contain no eligible static occluder geometry.
         if (mOcclusionCuller)
+        {
+            if (mOcclusionCuller->gpuMode())
+                group->addCullCallback(new RestingChunkCallback);
             group->addCullCallback(new PagedOccluderCallback(mOcclusionCuller));
+        }
         if (activeGrid)
         {
             std::sort(refnums.begin(), refnums.end());

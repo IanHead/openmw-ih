@@ -3,6 +3,7 @@
 #include "../rainocclusion.hpp"
 #include "../postprocessor.hpp"
 #include "../renderbin.hpp"
+#include "../restingcasters.hpp"
 #include "../ripplewaves.hpp"
 #include "../vismask.hpp"
 #include "../../mwbase/environment.hpp"
@@ -264,6 +265,10 @@ namespace MWRender
             int mFarCascadeReuse = -1;
             // 0: draw every placement of a grass chunk in view.
             int mGrassCull = -1;
+            // 0: shadow casters at rest are walked and drawn one by one.
+            int mRestingCasters = -1;
+            // Kinds of things (vismask.hpp) left out of the scene and its sun shadows.
+            unsigned mLeftOut = 0;
             // Render::SceneFeature debug bits.
             std::uint32_t mDebug = 0;
         };
@@ -280,7 +285,7 @@ namespace MWRender
             {
                 constexpr std::uint32_t NoSun = Render::SceneFeature::DebugNoSunShadows;
                 constexpr std::uint32_t Unlit = Render::SceneFeature::DebugUnlit;
-                static const std::array<FeatureSet, 18> all{ {
+                static const std::array<FeatureSet, 23> all{ {
                     { "baseline" },
                     { .mName = "shadows-pcf", .mShadowFilter = 1 },
                     { .mName = "shadows-hard", .mShadowFilter = 0 },
@@ -294,6 +299,11 @@ namespace MWRender
                     { .mName = "caster-cull-off", .mCasterCull = 0 },
                     { .mName = "far-cascade-every-frame", .mFarCascadeReuse = 0 },
                     { .mName = "grass-cull-off", .mGrassCull = 0 },
+                    { .mName = "resting-casters-off", .mRestingCasters = 0 },
+                    { .mName = "no-chunks", .mLeftOut = Mask_Static },
+                    { .mName = "no-objects", .mLeftOut = Mask_Object },
+                    { .mName = "no-actors", .mLeftOut = Mask_Actor },
+                    { .mName = "no-terrain", .mLeftOut = Mask_Terrain },
                     { .mName = "unlit", .mParallax = 0, .mDebug = Unlit | NoSun },
                     { .mName = "gl-equivalent-classic", .mShadowFilter = 1, .mParallax = 0, .mPbr = 0,
                         .mTerrainBlend = 0, .mPointShadows = 0 },
@@ -1084,6 +1094,7 @@ namespace MWRender
             mRenderer->mPresentMode = {};
             mRenderer->mCapture = {};
             mSkinning.reset();
+            mBlockCasters.clear();
             mMeshes.clear();
             mGuiMeshes.clear();
             mParticleMeshes.clear();
@@ -1992,6 +2003,13 @@ namespace MWRender
         void preclassifyGeometry(const osg::Drawable& drawable)
         {
             const auto* geometry = drawable.asGeometry();
+            if (!geometry)
+                if (const auto* block = exactCast<RestingBlock>(&drawable); block && !block->mKnown)
+                {
+                    block->mKnown = true;
+                    for (const auto& member : block->members())
+                        preclassifyGeometry(*member.mGeometry);
+                }
             if (!geometry || !RenderAssets::staticMeshNeedsScene(*geometry))
                 return;
             if (classifiedGeometry(geometry))
@@ -3721,6 +3739,31 @@ namespace MWRender
             pending.mPublished = true;
         }
 
+        // A block of shadow casters at rest (restingcasters.hpp) on the GPU.
+        struct BlockCasters
+        {
+            Render::Backend& mBackend;
+            osg::ref_ptr<const RestingBlock> mBlock;
+            // Empty until all of its meshes are there: drawn one by one then.
+            Render::CasterHandle mHandle;
+            Render::MeshHandle mAnyMesh;
+            // While mHandle is empty, one for each member.
+            std::vector<GpuMesh*> mMeshes;
+            // Shared with the main view, which finds them here.
+            std::vector<std::shared_ptr<MeshStorage>> mStorage;
+            std::uint64_t mPlanned = 0;
+            explicit BlockCasters(Render::Backend& backend, const RestingBlock& block)
+                : mBackend(backend)
+                , mBlock(&block)
+            {
+            }
+            ~BlockCasters()
+            {
+                if (mHandle)
+                    mBackend.releaseCasters(mHandle);
+            }
+        };
+
         struct LeafRequest
         {
             const osgUtil::RenderLeaf* mLeaf;
@@ -3747,6 +3790,8 @@ namespace MWRender
             // A caster whose transform moved even though its data variance is
             // static: throttle its shadow refresh on the dynamic cadence.
             bool mPointDynamic = false;
+            // Shadow casters at rest, in place of a geometry.
+            BlockCasters* mBlock = nullptr;
         };
 
         // Statics (rocks, flora, architecture, paged chunks) blend into terrain;
@@ -3905,30 +3950,8 @@ namespace MWRender
                     return LeafResult::Pending;
                 if (shadowSolid)
                 {
-                    // Only the clip matrix is read by the vertex-only shadow
-                    // pipeline; skip material preparation, inverse/normal
-                    // matrices and texture planning for solid casters.
-                    const ProjectionKey projectionKey{ leaf._projection.get(),
-                        resolved.getUniform(NativeUniform::ProjectionMatrix), true, false };
-                    const auto& shadowProjection = projection(leaf, resolved, projectionKey);
-                    draw.mClipFromModel = matrix(*leaf._modelview * shadowProjection.mJittered);
-                    draw.mViewFromModel = matrix(*leaf._modelview);
-                    draw.mDoubleSided = cached.mShadowDoubleSided;
-                    draw.mFlipWinding = cached.mShadowFlipWinding;
-                    draw.mShadowCasting = true;
-                    draw.mDepthBiasConstant = Settings::shadows().mPolygonOffsetUnits;
-                    draw.mDepthBiasSlope = Settings::shadows().mPolygonOffsetFactor;
-                    draw.mLighting = false;
-                    draw.mLights.reset();
-                    draw.mShadows.reset();
-                    draw.mSky = draw.mWater = draw.mDistortion = false;
-                    draw.mDepthTest = draw.mDepthWrite = true;
-                    draw.mDepthCompare = Render::AlphaCompare::LessEqual;
-                    draw.mAlphaCompare = Render::AlphaCompare::Always;
-                    draw.mAlphaCutoff = 0;
-                    draw.mBlend = Render::BlendMode::Opaque;
-                    draw.mFogEnd = 0;
-                    draw.mShadowAlphaTest = false;
+                    solidCaster(draw, draw.mMesh, *leaf._modelview, leaf, cached, cached.mShadowDoubleSided,
+                        cached.mShadowFlipWinding);
                     emit.mKeep = true;
                     return LeafResult::Emitted;
                 }
@@ -4413,11 +4436,131 @@ namespace MWRender
             }
         };
 
+        void queueBlock(const RestingBlock& block, const osgUtil::RenderLeaf& leaf, DrawPlan& plan)
+        {
+            auto& slot = mBlockCasters[&block];
+            if (!slot)
+                slot = std::make_unique<BlockCasters>(backend(), block);
+            if (!slot->mHandle && slot->mPlanned != mSerial)
+            {
+                slot->mPlanned = mSerial;
+                slot->mMeshes.clear();
+                for (const auto& member : block.members())
+                    slot->mMeshes.push_back(&planMesh(*member.mGeometry, 0));
+            }
+            LeafRequest request{};
+            request.mLeaf = &leaf;
+            request.mState = &state(leaf._parent);
+            request.mBlock = slot.get();
+            // Its only effect on it: the faces that cast.
+            request.mShadowSolid = shadowCasterSolid(*request.mState);
+            Render::reserveFor(plan.mLeaves, plan.mLeaves.size() + 1);
+            plan.mLeaves.push_back(request);
+        }
+
+        void blockCasters(const LeafRequest& request, std::vector<Render::Draw>& draws)
+        {
+            auto& block = *request.mBlock;
+            const auto& members = block.mBlock->members();
+            auto& cached = *request.mState;
+            const auto& leaf = *request.mLeaf;
+            const bool doubleSided = !request.mShadowSolid || cached.mShadowDoubleSided;
+            const bool flip = request.mShadowSolid && cached.mShadowFlipWinding;
+            if (!block.mHandle)
+            {
+                bool complete = true;
+                std::vector<Render::Caster> casters;
+                for (std::size_t i = 0; i < members.size(); ++i)
+                {
+                    auto& planned = *block.mMeshes[i];
+                    Render::Caster caster;
+                    try
+                    {
+                        caster.mMesh = mesh(planned);
+                    }
+                    catch (const std::invalid_argument&)
+                    {
+                        // Its geometry cannot be drawn, here or anywhere.
+                        continue;
+                    }
+                    if (!caster.mMesh)
+                    {
+                        complete = complete && planned.mRejectedRevision == planned.mPreparedRevision;
+                        continue;
+                    }
+                    const auto& member = members[i];
+                    for (unsigned row = 0; row < 3; ++row)
+                        for (unsigned column = 0; column < 4; ++column)
+                            caster.mPlace[row * 4 + column] = static_cast<float>(member.mPlace(column, row));
+                    caster.mBound = { member.mBound.center().x(), member.mBound.center().y(),
+                        member.mBound.center().z(), member.mBound.radius() };
+                    caster.mDoubleSided = doubleSided;
+                    caster.mFlipWinding = flip;
+                    casters.push_back(caster);
+                }
+                if (casters.empty())
+                    return;
+                if (complete)
+                {
+                    block.mHandle = backend().createCasters(casters);
+                    block.mAnyMesh = casters.front().mMesh;
+                    for (const auto* planned : block.mMeshes)
+                        block.mStorage.push_back(planned->mStorage);
+                    block.mMeshes = {};
+                    ++mMeshChanges;
+                }
+                else
+                {
+                    for (std::size_t i = 0; i < members.size(); ++i)
+                        if (block.mMeshes[i]->mCheckedFrame == mSerial && block.mMeshes[i]->mCheckedHandle)
+                            solidCaster(draws.emplace_back(), block.mMeshes[i]->mCheckedHandle,
+                                members[i].mPlace * *leaf._modelview, leaf, cached, doubleSided, flip);
+                    return;
+                }
+            }
+            auto& draw = draws.emplace_back();
+            solidCaster(draw, block.mAnyMesh, *leaf._modelview, leaf, cached, doubleSided, flip);
+            draw.mCasters = block.mHandle;
+            draw.mCasterMinimum = static_cast<float>(mSmallCasterPixels / mShadowMapPixels);
+        }
+
+        // Only the clip matrix is read by the vertex-only shadow pipeline; no
+        // material, inverse or normal matrices, or textures for solid casters.
+        void solidCaster(Render::Draw& draw, Render::MeshHandle mesh, const osg::Matrixd& modelView,
+            const osgUtil::RenderLeaf& leaf, State& cached, bool doubleSided, bool flip)
+        {
+            const ProjectionKey projectionKey{ leaf._projection.get(),
+                cached.mState.getUniform(NativeUniform::ProjectionMatrix), true, false };
+            const auto& shadowProjection = projection(leaf, cached.mState, projectionKey);
+            draw.mMesh = mesh;
+            draw.mClipFromModel = matrix(modelView * shadowProjection.mJittered);
+            draw.mViewFromModel = matrix(modelView);
+            draw.mDoubleSided = doubleSided;
+            draw.mFlipWinding = flip;
+            draw.mShadowCasting = true;
+            draw.mDepthBiasConstant = Settings::shadows().mPolygonOffsetUnits;
+            draw.mDepthBiasSlope = Settings::shadows().mPolygonOffsetFactor;
+            draw.mLighting = false;
+            draw.mLights.reset();
+            draw.mShadows.reset();
+            draw.mSky = draw.mWater = draw.mDistortion = false;
+            draw.mDepthTest = draw.mDepthWrite = true;
+            draw.mDepthCompare = Render::AlphaCompare::LessEqual;
+            draw.mAlphaCompare = Render::AlphaCompare::Always;
+            draw.mAlphaCutoff = 0;
+            draw.mBlend = Render::BlendMode::Opaque;
+            draw.mFogEnd = 0;
+            draw.mShadowAlphaTest = false;
+        }
+
         void queueLeaf(const osgUtil::RenderLeaf& leaf, DrawPlan& plan, bool sky, State* resolvedState = nullptr,
             bool depthSorted = false, const osg::Matrixd* pointWorld = nullptr, bool pointDynamic = false)
         {
             const auto* geometry = leaf.getDrawable()->asGeometry();
             const auto* particle = geometry ? nullptr : dynamic_cast<const osgParticle::ParticleSystem*>(leaf.getDrawable());
+            if (!geometry && !particle && mShadowCasting && !mPointShadowCapture)
+                if (const auto* block = exactCast<RestingBlock>(leaf.getDrawable()))
+                    return queueBlock(*block, leaf, plan);
             if ((!geometry || !geometry->getVertexArray()) && !particle)
                 return;
             State& cached = resolvedState ? *resolvedState : [&]() -> State& {
@@ -5054,7 +5197,10 @@ namespace MWRender
                 const auto begin = draws.size();
                 if (mBloomOutput)
                     mBloomStarts.emplace_back(begin, mBloomOutput->size());
-                leaf(request, draws);
+                if (request.mBlock)
+                    blockCasters(request, draws);
+                else
+                    leaf(request, draws);
                 if (request.mDistortion)
                     for (auto j = begin; j < draws.size(); ++j)
                     {
@@ -5550,6 +5696,11 @@ namespace MWRender
             if (!drawable || !leaf._modelview || !leaf._projection)
                 return;
             const auto* geometry = drawable->asGeometry();
+            if (!geometry)
+                if (const auto* block = exactCast<RestingBlock>(drawable);
+                    block && std::none_of(mPointBlocks.begin(), mPointBlocks.end(),
+                        [&](const auto* known) { return known->_drawable == block; }))
+                    mPointBlocks.push_back(&leaf);
             if (!geometry || !geometry->getVertexArray())
                 return;
             if (!pointCandidateAllowed(*drawable, allowed, root))
@@ -5677,6 +5828,7 @@ namespace MWRender
         {
             ++mPointGatherSerial;
             mPointCasterCandidates.clear();
+            mPointBlocks.clear();
             auto* root = lightManager();
             if (!root)
                 return;
@@ -5717,6 +5869,7 @@ namespace MWRender
         void clearPointCasterCaches()
         {
             mPointCasterCandidates.clear();
+            mPointBlocks.clear();
             mStaticPointCasters.clear();
             mDynamicPointCasters.clear();
         }
@@ -5730,6 +5883,34 @@ namespace MWRender
             osg::ref_ptr<osg::RefMatrix> projection
                 = new osg::RefMatrix(osg::Matrixd::ortho(-r, r, -r, r, -r, r));
             const osg::Matrixd toLight = osg::Matrixd::translate(-slot.mWorld);
+            const auto near = [&](const osg::Vec3d& center, double radius) {
+                return std::abs(center.x()) <= r + radius && std::abs(center.y()) <= r + radius
+                    && std::abs(center.z()) <= r + radius;
+            };
+            for (const auto* source : mPointBlocks)
+            {
+                const auto& block = static_cast<const RestingBlock&>(*source->_drawable);
+                for (const auto& member : block.members())
+                {
+                    if (!near(osg::Vec3d(member.mBound.center()) * block.world() - slot.mWorld, member.mBound.radius()))
+                        continue;
+                    const osg::Drawable* drawable = member.mGeometry.get();
+                    const osg::Matrixd world = member.mPlace * block.world();
+                    // The scene may show it too.
+                    if (const auto found = mStaticPointCasters.find(drawable); found != mStaticPointCasters.end()
+                        && std::any_of(found->second.begin(), found->second.end(), [&](const auto& entry) {
+                               return entry.mGather == mPointGatherSerial
+                                   && samePointCandidateTransform(entry.mWorld, world);
+                           }))
+                        continue;
+                    osg::ref_ptr<osgUtil::RenderLeaf> leaf
+                        = new osgUtil::RenderLeaf(const_cast<osg::Drawable*>(drawable), projection.get(),
+                            new osg::RefMatrix(world * toLight), 0.0f, source->_traversalOrderNumber);
+                    leaf->_parent = source->_parent;
+                    slot.mSyntheticLeaves.emplace_back(leaf);
+                    queueLeaf(*leaf, slot.mPlan, false);
+                }
+            }
             for (const auto& candidate : mPointCasterCandidates)
             {
                 if (candidate.mBound)
@@ -6698,7 +6879,7 @@ namespace MWRender
             view.setFrameStamp(mViewer.getFrameStamp());
             view.setGlobalStateSet(camera->getStateSet());
             view.inheritCullSettings(*camera);
-            view.setCullMask(camera->getCullMask());
+            view.setCullMask(camera->getCullMask() & ~mFeatures.mLeftOut);
             view.getCullVisitor()->setDatabaseRequestHandler(mViewer.getDatabasePager());
             view.getCullVisitor()->setImageRequestHandler(mViewer.getImagePager());
             mClusteredLights.begin(lightManager(), *camera,
@@ -6742,6 +6923,7 @@ namespace MWRender
                     SceneUtil::ShadowCasterCulling::setEnabled(mFeatures.mCasterCull != 0);
                     SceneUtil::ShadowCasterCulling::setFarCascadeReuseEnabled(mFeatures.mFarCascadeReuse != 0);
                 }
+                RestingCasters::setEnabled(backend().deviceInfo().mCasterSets && mFeatures.mRestingCasters != 0);
                 mPbrActive = mPbrEnabled && mFeatures.mPbr != 0;
                 // wareya's model is the only PBR lighting model. Old
                 // configurations may still name the removed one.
@@ -7244,6 +7426,10 @@ namespace MWRender
                 }
             }
             autoScreenshot();
+            // Nobody else has these any more: their cell or chunk is gone, or
+            // the block was made anew.
+            if (mSerial % 32 == 0)
+                std::erase_if(mBlockCasters, [](const auto& item) { return item.second->mBlock->referenceCount() == 1; });
             mSkinning->collect();
             const auto deadline = FrameTiming::Clock::now() + std::chrono::milliseconds(1);
             const auto stop = [&] { return FrameTiming::Clock::now() >= deadline; };
@@ -7446,6 +7632,7 @@ namespace MWRender
         RenderAssets::OsgStateView mEffectState;
         std::map<std::vector<std::uintptr_t>, SharedMesh> mSharedMeshes;
         std::unordered_map<std::pair<const osg::Geometry*, unsigned>, std::unique_ptr<GpuMesh>, MeshLookupHash> mMeshes;
+        std::unordered_map<const RestingBlock*, std::unique_ptr<BlockCasters>> mBlockCasters;
         std::unordered_map<const osg::Geometry*, ClassifiedGeometry> mClassifiedGeometries;
         std::unordered_map<const osg::Array*, std::unique_ptr<GpuMesh>> mGuiMeshes;
         std::map<std::tuple<const osgParticle::ParticleSystem*, const osgUtil::RenderStage*, unsigned>, ParticleRecord>
@@ -9074,6 +9261,8 @@ namespace MWRender
         std::array<PointShadowSlot, Render::PointShadowSet::MaxLights> mPointSlots;
         unsigned mPointShadowCount = 0;
         std::vector<PointCasterCandidate> mPointCasterCandidates;
+        // Leaves of RestingBlocks that stand for more of them.
+        std::vector<const osgUtil::RenderLeaf*> mPointBlocks;
         std::unordered_map<const osg::Drawable*, std::vector<StaticPointCaster>> mStaticPointCasters;
         std::unordered_map<const osg::Drawable*, std::vector<DynamicPointCaster>> mDynamicPointCasters;
         std::uint64_t mPointGatherSerial = 0;

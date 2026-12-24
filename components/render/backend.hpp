@@ -92,6 +92,7 @@ namespace Render
     using EffectHandle = Handle<struct EffectTag>;
     using SkinHandle = Handle<struct SkinTag>;
     using InstanceHandle = Handle<struct InstanceTag>;
+    using CasterHandle = Handle<struct CasterTag>;
 
     enum class TargetFormat : std::uint8_t
     {
@@ -651,6 +652,13 @@ namespace Render
         // the draw's model transforms apply. Instanced draws are ordinary
         // surfaces: never shadow casters, water, sky, distortion or PBR bakes.
         InstanceHandle mInstances;
+        // A set of shadow casters at rest (Backend::createCasters) in one draw:
+        // the GPU picks those that reach the view. For sun shadow maps, with
+        // mShadowCasting. Only mMesh (any valid one), mClipFromModel (from the
+        // space of the set) and the depth bias matter besides.
+        CasterHandle mCasters;
+        // Those smaller than this in clip space are left out.
+        float mCasterMinimum = 0;
         // First three rows of the affine model-to-world matrix (see
         // MeshInstance), locating world-space groundcover animation.
         std::array<float, 12> mWorldFromModel{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
@@ -660,6 +668,18 @@ namespace Render
         // Diagnostics only (Pass::mCategoryTimings): what kind of scene
         // content this draw is. Never affects rendering.
         DrawCategory mCategory = DrawCategory::Other;
+    };
+
+    // A solid mesh that casts a shadow from a fixed place (Draw::mCasters).
+    struct Caster
+    {
+        MeshHandle mMesh;
+        // Three rows of an affine matrix to the space of the set.
+        std::array<float, 12> mPlace{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+        // Centre and radius in the space of the set.
+        std::array<float, 4> mBound{};
+        bool mDoubleSided = false;
+        bool mFlipWinding = false;
     };
 
     enum class EffectBlendFactor : std::uint8_t
@@ -1063,6 +1083,8 @@ namespace Render
         bool mBindless = false;
         std::uint32_t mBindlessCapacity = 0;
         bool mIndirectDraws = false;
+        // Draw::mCasters is supported.
+        bool mCasterSets = false;
         // Draw::mInstances (hardware-instanced groundcover) is supported.
         bool mInstancing = false;
     };
@@ -1232,6 +1254,13 @@ namespace Render
         // Immutable per-instance placements for Draw::mInstances; available
         // when DeviceInfo::mInstancing is set. Submitted frames retain their
         // storage after release.
+        // Shadow casters that stay where they are (Draw::mCasters). The set
+        // keeps their meshes; those must not be updated any more.
+        virtual CasterHandle createCasters(std::span<const Caster>)
+        {
+            throw std::runtime_error("This renderer has no sets of shadow casters");
+        }
+        virtual void releaseCasters(CasterHandle) {}
         virtual InstanceHandle createInstances(std::span<const MeshInstance>, const InstanceBounds& = {})
         {
             throw std::runtime_error("This renderer does not support hardware instancing");
@@ -1281,7 +1310,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 53;
+    inline constexpr std::uint32_t BackendAbi = 54;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

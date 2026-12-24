@@ -16,6 +16,7 @@
 namespace osg
 {
     class Group;
+    class Node;
 }
 namespace osgUtil
 {
@@ -107,6 +108,10 @@ namespace SceneUtil
         /// Traverse a group's children (cell objects), skipping rejected casters.
         static void traverseChildren(
             osg::Group& group, osgUtil::CullVisitor& visitor, const ShadowCasterCullContext& context);
+
+        /// One of them. parentToWorld: from the space of their group.
+        static void traverseChild(osg::Node& child, osgUtil::CullVisitor& visitor,
+            const ShadowCasterCullContext& context, const osg::Matrixd& parentToWorld);
 
         static ShadowCasterCullStats& stats() { return sStats; }
 

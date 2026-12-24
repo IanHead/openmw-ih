@@ -61,6 +61,7 @@
 
 #include "actorutil.hpp"
 #include "parallelskeletons.hpp"
+#include "restingcasters.hpp"
 #include "rotatecontroller.hpp"
 #include "util.hpp"
 #include "vismask.hpp"
@@ -1187,6 +1188,8 @@ namespace MWRender
         }
 
         addControllers();
+        if (!mActiveControllers.empty())
+            RestingCasters::disturb(*mInsert, true);
     }
 
     void Animation::adjustSpeedMult(const std::string& groupname, float speedmult)
@@ -1558,6 +1561,7 @@ namespace MWRender
                 mObjectRoot->removeCullCallback(mTransparencyUpdater);
             previousStateset = mObjectRoot->getStateSet();
             mObjectRoot->getParent(0)->removeChild(mObjectRoot);
+            RestingCasters::disturb(*mInsert, false);
         }
         mObjectRoot = nullptr;
         mSkeleton = nullptr;
@@ -1705,6 +1709,8 @@ namespace MWRender
     {
         if (!mObjectRoot.get())
             return;
+
+        RestingCasters::disturb(*mInsert, true);
 
         // Early out if we already have this effect
         FindVfxCallbacksVisitor visitor(effectId);
