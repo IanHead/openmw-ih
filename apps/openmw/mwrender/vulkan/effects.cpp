@@ -792,12 +792,16 @@ void main() {
                     if (node.mInternalUnderwater)
                     {
                         const float blur = RainState::current().mUnderwaterBlur;
-                        if (blur <= 0)
+                        const float warp = RainState::current().mUnderwaterWarp;
+                        if (blur <= 0 && warp <= 0)
                         {
                             compile(mUnderwaterCompiled);
                             continue;
                         }
                         node.mRootStateSet->getOrCreateUniform("underwaterBlur", osg::Uniform::FLOAT)->set(blur);
+                        node.mRootStateSet->getOrCreateUniform("underwaterWarp", osg::Uniform::FLOAT)->set(warp);
+                        node.mRootStateSet->getOrCreateUniform("underwaterTurn", osg::Uniform::FLOAT)
+                            ->set(RainState::current().mUnderwaterTurn);
                     }
                     if (node.mInternalRainLens)
                     {

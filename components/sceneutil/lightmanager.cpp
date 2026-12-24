@@ -546,7 +546,10 @@ namespace SceneUtil
                 const float t = std::clamp((distance - 512.f) / 256.f, 0.f, 1.f);
                 const float weight = 1.f - t * t * (3.f - 2.f * t);
                 if (weight > 0)
-                    l.mWorldMatrix.setTrans(worldMat.getTrans() + unit * (mFlickerAmplitude * weight));
+                {
+                    const float reach = mFlickerAmplitude * lightSource->getFlickerReach();
+                    l.mWorldMatrix.setTrans(worldMat.getTrans() + unit * (reach * weight));
+                }
             }
         }
         osg::Vec3f pos = l.mWorldMatrix.getTrans();

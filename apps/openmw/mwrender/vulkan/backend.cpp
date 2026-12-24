@@ -489,6 +489,8 @@ namespace MWRender::Vulkan
             VkFormat mTerrainColorFormat = VK_FORMAT_UNDEFINED;
             // Per-pass opaque depth snapshots for soft particles, reused across frames.
             std::vector<std::shared_ptr<Image>> mSoftDepths;
+            // Depth of the hands in first person alone, for the bloom.
+            std::shared_ptr<Image> mHandDepth;
             // GPU occlusion tiles written by this frame, read after its fence.
             std::unique_ptr<Buffer> mOcclusionBuffer;
             std::uint64_t mOcclusionTag = 0;
@@ -805,6 +807,7 @@ namespace MWRender::Vulkan
             // Soft particles in this pass sample its opaque depth snapshot.
             bool mSoftParticles = false;
             std::shared_ptr<Image> mSoftDepth{};
+            std::shared_ptr<Image> mHandDepth{};
             // The upscaler reads this pass's depth after it ends.
             bool mUpscaleDepth = false;
             std::uint64_t mOcclusionTag = 0;
@@ -3860,6 +3863,17 @@ namespace MWRender::Vulkan
                     snapshot = createDepthSnapshot(width, height);
                 pass.mSoftDepth = snapshot;
                 frame.mResources.push_back(snapshot);
+                const auto draws = mPrepared.begin() + static_cast<std::ptrdiff_t>(pass.mFirst);
+                if (pass.mBloomDepth
+                    && std::any_of(draws, draws + static_cast<std::ptrdiff_t>(pass.mCount),
+                        [](const auto& draw) { return draw.mClearDepthBefore; }))
+                {
+                    auto& hands = frame.mHandDepth;
+                    if (!hands || hands->mWidth != width || hands->mHeight != height)
+                        hands = createDepthSnapshot(width, height);
+                    pass.mHandDepth = hands;
+                    frame.mResources.push_back(hands);
+                }
             }
         }
 
@@ -8433,7 +8447,7 @@ namespace MWRender::Vulkan
                     }
                     if (const auto* groundcover = draw.mGroundcover.get())
                     {
-                        record.mDraw[1] = 1u | (groundcover->mStompMode ? 2u : 0u)
+                        record.mDraw[1] = 1u | (groundcover->mStompMode ? 2u : 0u) | (groundcover->mNaturalLight ? 32u : 0u)
                             | (groundcover->mStompMode >= 2 ? 4u : 0u)
                             | (std::min<std::uint32_t>(groundcover->mStompIntensity, 2u) << 3);
                         record.mDraw[2] = std::bit_cast<std::uint32_t>(groundcover->mFadeStart);
@@ -8493,6 +8507,7 @@ namespace MWRender::Vulkan
                 recordRipples(frame);
             initializeSnapshots(frame);
             const Image* bloomDepth = nullptr;
+            const Image* handDepth = nullptr;
             bool windowWritten = mSwapchainInitialized[imageIndex];
             // The window depth image is left sampled once a compute pass reads it.
             bool windowDepthReadable = false;
@@ -8979,6 +8994,16 @@ namespace MWRender::Vulkan
                 {
                     const std::size_t first = mDrawOrder[position];
                     const auto& draw = mPrepared[first];
+                    if (view.mBloomSources && draw.mClearDepthBefore)
+                    {
+                        // Render::Draw::Bloom::Hands
+                        if (!handDepth)
+                        {
+                            ++position;
+                            continue;
+                        }
+                        bloomDepth = handDepth;
+                    }
                     if (view.mSoftParticles && view.mSoftDepth && !savedSoftDepth
                         && (draw.mSoftParticles || draw.mClearDepthBefore))
                     {
@@ -9349,6 +9374,14 @@ namespace MWRender::Vulkan
                         copyDepth(frame.mCommands, view.mTarget ? *view.mTarget->mDepth : *mDepthImages[mFrameIndex],
                             *view.mSoftDepth, softDepthInitialized, &scissor);
                     bloomDepth = view.mSoftDepth.get();
+                    handDepth = view.mHandDepth.get();
+                    if (handDepth)
+                    {
+                        // What was drawn since the depth was cleared for them.
+                        bool initialized = false;
+                        copyDepth(frame.mCommands, view.mTarget ? *view.mTarget->mDepth : *mDepthImages[mFrameIndex],
+                            *view.mHandDepth, initialized, &scissor);
+                    }
                 }
                 if (view.mPreserveWorldDepth && view.mTarget && view.mTarget->mWorldDepth && !savedWorldDepth)
                     copyWorldDepth(frame.mCommands, *view.mTarget, &scissor);

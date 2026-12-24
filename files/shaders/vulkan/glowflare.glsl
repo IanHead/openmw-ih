@@ -126,7 +126,10 @@ float glowLit(uint slot, vec3 place)
 
 vec3 lampGlow(vec3 direction, float reach, float noise)
 {
-    const float core = 42.0, falloff = 1.175;
+    // Wide and faint, without a bright spot at the lamp: around flames that is
+    // the bloom's part, and many lights of the game have nothing to be seen in
+    // their place.
+    const float core = 110.0, falloff = 1.175, amount = 120.0;
     uint base = uint(alphaPolicy.x + 0.5);
     bool shadowed = opacity > 0.5 && (fog.features.x & 16u) != 0u;
     uint shadowCount = min(min(fog.features.y, uint(pointShadows.parameters.x)), 16u);
@@ -152,8 +155,8 @@ vec3 lampGlow(vec3 direction, float reach, float noise)
             // Shadows only where there is enough glow to see them in: most of its
             // reach is a faint tail.
             vec3 tint = glowLamps[index].diffuse.rgb;
-            float seen = 100.0 * strength * inside * alphaPolicy.y * max(tint.r, max(tint.g, tint.b));
-            float visible = smoothstep(0.02, 0.045, seen);
+            float seen = amount * strength * inside * alphaPolicy.y * max(tint.r, max(tint.g, tint.b));
+            float visible = smoothstep(0.024, 0.054, seen);
             if (shadowed && visible > 0.0 && slot > 0u && slot <= shadowCount)
             {
                 --slot;
@@ -176,7 +179,7 @@ vec3 lampGlow(vec3 direction, float reach, float noise)
                     strength *= 1.0 - shade * (1.0 - lit / float(steps));
                 }
             }
-            sum += glowLamps[index].diffuse.rgb * (100.0 * strength * inside);
+            sum += glowLamps[index].diffuse.rgb * (amount * strength * inside);
         }
     return sum * alphaPolicy.y;
 }

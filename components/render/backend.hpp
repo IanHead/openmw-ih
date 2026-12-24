@@ -338,6 +338,8 @@ namespace Render
         std::uint8_t mStompMode = 0;
         // 0: gentle (range 50, push 20), 1: reduced (80, 40), 2: MGE XE (150, 60).
         std::uint8_t mStompIntensity = 0;
+        // Light it in linear space, like the surfaces around it.
+        bool mNaturalLight = false;
     };
 
     enum class BlendMode : std::uint8_t
@@ -517,7 +519,10 @@ namespace Render
             Source,
             Shrink,
             Grow,
-            Show
+            Show,
+            // Takes away what the hands and the weapon in first person cover.
+            // Sources after it are theirs (mClearDepthBefore is set as well).
+            Hands
         };
         Bloom mBloom = Bloom::None;
         // Particles whose shapes the shader draws (fireandsmoke.glsl).

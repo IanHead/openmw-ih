@@ -3,6 +3,16 @@ uniform_float underwaterBlur {
     static = false;
 }
 
+uniform_float underwaterWarp {
+    default = 0.0;
+    static = false;
+}
+
+uniform_float underwaterTurn {
+    default = 0.0;
+    static = false;
+}
+
 fragment main {
 
     omw_In vec2 omw_TexCoord;
@@ -10,20 +20,28 @@ fragment main {
     // How far a pixel at this distance is blurred, 0 to 1: water scatters more the more of it there is.
     float spread(float distance)
     {
-        return 0.12 + 0.88 * smoothstep(60.0, 1400.0, distance);
+        return 0.25 + 0.75 * smoothstep(40.0, 1100.0, distance);
     }
 
     void main()
     {
-        vec4 scene = omw_GetLastShader(omw_TexCoord);
-        float own = spread(omw_GetLinearDepth(omw_TexCoord));
-        vec2 radius = vec2(omw.resolution.y / omw.resolution.x, 1.0) * 0.007 * clamp(underwaterBlur, 0.0, 1.0) * own;
+        // The slow swim of the first Quake (D_WarpScreen): on its screen of 320 by 200 each row slid
+        // sideways and each column up and down by 3 pixels, a wave 128 pixels long that moved 20 a second.
+        float aspect = omw.resolution.x / omw.resolution.y;
+        vec2 swim = vec2(0.015 / aspect, 0.015) * clamp(underwaterWarp, 0.0, 1.0);
+        // underwaterTurn: how far the waves have come, once round in 6.4 seconds.
+        vec2 turn = 6.2831853 * (vec2(omw_TexCoord.y, omw_TexCoord.x * aspect) * 200.0 / 128.0 + underwaterTurn);
+        // Drawn a little larger, so that the edges have something to slide in from.
+        vec2 here = 0.5 + (omw_TexCoord - 0.5) * (1.0 - 2.0 * swim) + swim * sin(turn);
+        vec4 scene = omw_GetLastShader(here);
+        float own = spread(omw_GetLinearDepth(here));
+        vec2 radius = vec2(omw.resolution.y / omw.resolution.x, 1.0) * 0.012 * clamp(underwaterBlur, 0.0, 1.0) * own;
         vec3 sum = scene.rgb;
         float weights = 1.0;
-        for (int i = 0; i < 12; ++i)
+        for (int i = 0; i < 16; ++i)
         {
             float angle = float(i) * 2.39996;
-            vec2 at = omw_TexCoord + vec2(cos(angle), sin(angle)) * radius * sqrt((float(i) + 0.7) / 12.0);
+            vec2 at = here + vec2(cos(angle), sin(angle)) * radius * sqrt((float(i) + 0.7) / 16.0);
             at = clamp(at, vec2(0.001), vec2(0.999));
             // What is close and sharp must not bleed into the haze behind it.
             float weight = clamp(spread(omw_GetLinearDepth(at)) / own, 0.0, 1.0);
@@ -36,7 +54,7 @@ fragment main {
 }
 
 technique {
-    description = "Blur under water for the Vulkan renderer";
+    description = "Blur and swimming view under water for the Vulkan renderer";
     version = "1.0";
     author = "OpenMW";
     passes = main;

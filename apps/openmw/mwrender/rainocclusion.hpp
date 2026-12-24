@@ -25,6 +25,8 @@ namespace MWRender
         osg::Vec4f mSplashLens;
         // Blur of the view under water, 0-1 (set by the frame driver).
         float mUnderwaterBlur = 0;
+        float mUnderwaterWarp = 0;
+        float mUnderwaterTurn = 0;
 
         // The strongest splash since the last frame: where in the world, and its strength, 0-1. Written by the
         // ripple simulation.

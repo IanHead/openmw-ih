@@ -1,5 +1,7 @@
 #include "lightutil.hpp"
 
+#include <algorithm>
+
 #include <osg/Group>
 
 #include <osgParticle/ParticleSystem>
@@ -36,6 +38,23 @@ namespace
         void apply(osg::Geometry& geometry) override { mEmpty = false; }
 
         bool mEmpty = true;
+    };
+
+    class FindParticleSizeVisitor : public osg::NodeVisitor
+    {
+    public:
+        FindParticleSizeVisitor()
+            : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+        {
+        }
+
+        void apply(osg::Drawable& drawable) override
+        {
+            if (const auto* particles = dynamic_cast<const osgParticle::ParticleSystem*>(&drawable))
+                mSize = std::max(mSize, particles->getDefaultParticleTemplate().getSizeRange().maximum);
+        }
+
+        float mSize = 0.f;
     };
 }
 
@@ -102,6 +121,13 @@ namespace SceneUtil
         osg::ref_ptr<LightSource> lightSource
             = createLightSource(esmLight, lightMask, isExterior, osg::Vec4f(0, 0, 0, 1));
         attachTo->addChild(lightSource);
+
+        // Torches and lamps hang close to walls, which a wandering light takes in and out of the shadow of all that
+        // stands out from them. The flames of campfires and large braziers, twice as big and more, have room.
+        FindParticleSizeVisitor flames;
+        node->accept(flames);
+        const float large = std::clamp((flames.mSize - 15.f) / 20.f, 0.f, 1.f);
+        lightSource->setFlickerReach(0.25f + 1.75f * large);
 
         CheckEmptyLightVisitor emptyVisitor;
         node->accept(emptyVisitor);

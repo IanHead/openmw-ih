@@ -128,6 +128,9 @@ vec4 terrainBlend(vec4 result, bool reversedDepth, vec3 normal)
     // Blending is for surfaces that meet the ground at an angle (rock sides,
     // wall bases). Upward-facing tops of thin slabs (paving, plinths) sit just
     // above the terrain they cover and must not let it show through.
+    vec3 dx = dFdx(viewPosition), dy = dFdy(viewPosition);
+    vec3 flatNormal = normalize(cross(dx, dy) + vec3(0.0, 0.0, 1e-9));
+    flatNormal *= dot(flatNormal, normal) < 0.0 ? -1.0 : 1.0;
     float facingUp = dot(normal, fog.viewUp.xyz);
     float slope = 1.0 - smoothstep(0.5, 0.85, facingUp);
     if (slope <= 0.0)
@@ -156,22 +159,47 @@ vec4 terrainBlend(vec4 result, bool reversedDepth, vec3 normal)
     // the fragment along the view ray: near true contact lines that gap shrinks
     // to zero, while a slab's top keeps a gap of thickness / sin(view angle).
     float rayGap = length(delta);
-    // Concentrated at the contact line (squared falloff) and never a full
-    // replacement: the object keeps at least a quarter of its own colour, so
-    // the seam softens without the base turning into terrain.
-    float weight = 1.0 - smoothstep(0.0, range, max(height, 0.0));
-    weight *= weight;
-    weight *= 1.0 - smoothstep(0.25 * range, range, rayGap);
+    if (height >= range || rayGap >= range || horizontal >= 8.0 * range)
+        return result;
+    // Not an even fade: the ground climbs the object in its own shapes. Where
+    // its relief stands out (grass, stones, clods, which catch the light its
+    // normal map gives them) it reaches higher than in the hollows between;
+    // and it lies on what sticks out of the object rather than below.
+    vec3 ground = texelFetch(terrainSnapshotColor, pixel, 0).rgb;
+    const vec3 luminance = vec3(0.2126, 0.7152, 0.0722);
+    // Some two units of ground to each side, whatever the distance.
+    vec2 perUnit = 1.0 / max(vec2(length(dx), length(dy)), vec2(1e-3));
+    ivec2 reach = ivec2(clamp(perUnit * 2.0, vec2(1.0), vec2(24.0)));
+    float around = 0.0, held = 0.0;
+    for (int k = 0; k < 4; ++k)
+    {
+        ivec2 aside = k < 2 ? ivec2(k * 2 - 1, 0) : ivec2(0, k * 2 - 5);
+        ivec2 at = clamp(pixel + aside * reach, ivec2(0), limit);
+        float there = texelFetch(terrainSnapshotDepth, at, 0).r;
+        float away = abs((p.y - there * p.w) / max(abs(there * p.z - p.x), 1e-8));
+        // Only the same piece of ground.
+        float same = abs(away - terrainDistance) < 2.0 * range ? 1.0 : 0.0;
+        around += same * dot(texelFetch(terrainSnapshotColor, at, 0).rgb, luminance);
+        held += same;
+    }
+    float here = dot(ground, luminance);
+    float relief = held > 0.0 ? clamp(1.6 * log2((here + 0.004) / (around / held + 0.004)), -1.0, 1.0) : 0.0;
+    float ledge = clamp(2.5 * (facingUp - dot(flatNormal, up)), -1.0, 1.0);
+    // Far away the shapes are smaller than a pixel: an even fade again.
+    float seen = clamp(min(perUnit.x, perUnit.y) * 1.5 - 0.5, 0.0, 1.0);
+    float rough = (0.32 * relief + 0.2 * ledge) * seen;
+    float climb = 1.0 - max(height, 0.0) / range;
+    float crisp = mix(0.42, 0.2, seen);
+    float weight = smoothstep(0.55 - crisp, 0.55 + crisp, climb + rough * smoothstep(0.0, 0.25, climb));
+    weight *= smoothstep(0.0, 0.2, climb);
+    weight *= 1.0 - smoothstep(0.35 * range, range, rayGap);
     weight *= 1.0 - smoothstep(4.0 * range, 8.0 * range, horizontal);
-    weight *= slope * 0.75;
-    // A little ordered noise breaks up the iso-height contour on flat ground.
-    float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-    weight = clamp(weight + (noise - 0.5) * 0.08 * weight * (1.0 - weight) * 4.0, 0.0, 1.0);
+    weight *= slope * 0.9;
     // Also where the snapshot holds no terrain: behind the occluder shell the
     // stored depth lies beyond the blending range and the weight is zero.
     if (weight <= 0.0)
         return result;
-    result.rgb = mix(result.rgb, texelFetch(terrainSnapshotColor, pixel, 0).rgb, weight);
+    result.rgb = mix(result.rgb, ground, weight);
     return result;
 }
 

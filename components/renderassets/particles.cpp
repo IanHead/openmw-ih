@@ -99,25 +99,32 @@ namespace RenderAssets
                     plume.mSeat = seat;
                 else if (plume.mPace < 5)
                     plume.mSeat += (seat - plume.mSeat) * (1 - std::exp(-step));
+                const osg::Vec3d carriedTo = plume.mSeat * osg::Matrixd(*emitter);
+                const osg::Vec3d now = carriedTo * plume.mWorldFromModel;
+                // Kept from the start: one that is picked up has a past too.
+                if (jumped)
+                {
+                    plume.mTrail.fill(now);
+                    plume.mTrailNow = now;
+                    plume.mTrailed = 0;
+                }
+                plume.mTrailed += step / Plume::trailStep;
+                while (plume.mTrailed >= 1)
+                {
+                    plume.mTrailed -= 1;
+                    // Where it was at that very moment, between two frames.
+                    const double since = std::clamp(plume.mTrailed * Plume::trailStep / std::max(step, 1e-6), 0.0, 1.0);
+                    std::copy_backward(plume.mTrail.begin(), plume.mTrail.end() - 1, plume.mTrail.end());
+                    plume.mTrail[0] = now + (plume.mTrailNow - now) * since;
+                    ++plume.mShed;
+                }
+                plume.mTrailNow = now;
                 if (plume.mHeld)
                 {
-                    base = plume.mSeat * osg::Matrixd(*emitter);
+                    base = carriedTo;
                     drift = {};
                     if (plume.mPace > 5)
                         spread = plume.mBurning ? plume.mRadius : std::min(spread, 0.6 * size);
-                    const osg::Vec3d now = base * plume.mWorldFromModel;
-                    if (jumped || plume.mTrailed < 0)
-                    {
-                        plume.mTrail.fill(now);
-                        plume.mTrailed = 0;
-                    }
-                    plume.mTrailed += step / Plume::trailStep;
-                    while (plume.mTrailed >= 1)
-                    {
-                        std::copy_backward(plume.mTrail.begin(), plume.mTrail.end() - 1, plume.mTrail.end());
-                        plume.mTrail[0] = now;
-                        plume.mTrailed -= 1;
-                    }
                 }
             }
             const bool held = emitter && plume.mHeld;
@@ -154,7 +161,8 @@ namespace RenderAssets
             const double half = smoke ? std::max(0.36 * size + 0.9 * plume.mRadius, 1.25 * plume.mOverFire)
                                       : 0.62 * size + plume.mRadius;
             plume.mHalf = half;
-            const bool candle = !smoke && size <= 6;
+            // (Those of the game's candles are 2.5, of its torches 6 and more.)
+            const bool candle = !smoke && size < 5.5;
             // Smoke comes off what burns, up through the flames.
             const bool lit = smoke && plume.mOverFire > 0;
             const osg::Vec3d root = lit ? plume.mFireBase : plume.mBase;
@@ -162,7 +170,20 @@ namespace RenderAssets
                 ? std::max(2.1 * plume.mHeight + 2 * size, 6 * plume.mOverFire) + (plume.mBase - root).length()
                 : 0.85 * plume.mHeight + 0.9 * size;
             // In half widths each second.
-            plume.mPhase = std::fmod(plume.mPhase + step * (smoke ? 0.5 + 0.45 * speed / half : 1.9 * (0.9 + plume.mHeight / half)), 4096.0);
+            double rising = smoke ? 0.5 + 0.45 * speed / half : 1.9 * (0.9 + plume.mHeight / half);
+            // The pattern moves the faster the wider the plume gets. Smoke
+            // drifts off at a metre or so a second, whatever the game shoots
+            // out of its chimneys; only vents under pressure blow harder.
+            if (smoke)
+                rising = std::min(rising, 90 * std::max(1.0, std::pow(speed / 120, 2)) / (half + 0.2 * tall));
+            // Hot gas rises at some 7 m/s times the root of the height in metres,
+            // so that small flames are the quicker for their size.
+            const double quick = 0.85 * (1.0 + std::clamp((100 - plume.mHeight) / 65, 0.0, 1.0));
+            plume.mPhase = std::fmod(plume.mPhase + step * (smoke ? rising : quick * rising), 4096.0);
+            // From below or above, what rises does not pass by but turns into
+            // something else where it is: at the pace of a narrow plume, like a
+            // torch's, that would be a whirl.
+            plume.mCutPhase = std::fmod(plume.mCutPhase + step * (smoke ? std::min(rising, 0.8) : 0.85 * rising), 4096.0);
 
             osg::Vec3d up = plume.mWay;
             if (up.normalize() <= 0)
@@ -225,8 +246,8 @@ namespace RenderAssets
             };
             // No two alike.
             const float own = static_cast<float>((reinterpret_cast<std::uintptr_t>(&source) >> 5) % 509) * 0.73f;
-            constexpr unsigned layers = 3, storeys = 16, cuts = 6, smokeCuts = 9, bends = 6;
-            if (vertices.size() < std::max(layers * bends + cuts, storeys + smokeCuts) * 4)
+            constexpr unsigned layers = 5, tallest = 2, storeys = 16, cuts = 6, smokeCuts = 9, bends = 6, puffs = 22;
+            if (vertices.size() < std::max(layers * bends + cuts, storeys + smokeCuts + puffs) * 4)
                 return 0;
             if (vertices.size() < layers * 4)
                 return 0;
@@ -258,7 +279,8 @@ namespace RenderAssets
                 const double gust = strength
                     * (1 + 0.3 * std::sin(0.9 * time + own) + 0.22 * std::sin(2.1 * time + 2.3 * own));
                 constexpr double entries = 32;
-                const double rises = std::clamp(tall / std::max(1.3 * speed, 1e-3), 2.5, 12.0);
+                // As fast as its pattern, half way up.
+                const double rises = std::clamp(tall / std::max(rising * (half + 0.115 * tall), 1e-3), 2.5, 14.0);
                 if (plume.mCarried < 0)
                 {
                     plume.mGusts.fill(static_cast<float>(gust));
@@ -301,7 +323,17 @@ namespace RenderAssets
                 };
                 // At each height as much of the ribbon as the cuts lack.
                 const auto cutAt = [&](double y) { return level * steep(center + along * (y * tall * scale)); };
-                const bool ribbon = std::min(cutAt(0), cutAt(1)) < 1;
+                // Smoke of a torch on the move is no plume but a trail of puffs,
+                // each left where it was let go whatever the bearer does next.
+                double strewn = 0;
+                if (held)
+                {
+                    for (const auto& place : plume.mTrail)
+                        strewn = std::max(strewn, (place - now).length());
+                    strewn = std::clamp((strewn - 8) / 20, 0.0, 1.0);
+                    strewn *= strewn * (3 - 2 * strewn);
+                }
+                const bool ribbon = strewn < 1 && std::min(cutAt(0), cutAt(1)) < 1;
                 // One flat strip along the plume: its rows lie alike, evenly
                 // spaced, and only shift to the sides. Following each bend in
                 // depth as well, they would fold over one another on screen.
@@ -329,18 +361,69 @@ namespace RenderAssets
                         packVertex(vertex, spine[storey + (j >= 2 ? 1 : 0)] + across * ((x * 2 - 1) * wide * half * scale));
                         vertex.mUV = { static_cast<float>(x), static_cast<float>(y) };
                         vertex.mColor = packed;
-                        vertex.mAlpha = static_cast<float>(alive * before * (1 - cutAt(y)));
+                        vertex.mAlpha = static_cast<float>(alive * before * (1 - strewn) * (1 - cutAt(y)));
                         vertex.mMaskUV = { dense, static_cast<float>(heads) };
                         vertex.mUV2 = { static_cast<float>(half * scale), static_cast<float>(-wide) };
                         vertex.mNormal = { static_cast<float>(plume.mPhase), own, 0 };
                     }
-                if (level <= 0)
-                    return rows * 6;
+                unsigned drawn = 0;
+                if (strewn > 0)
+                {
+                    constexpr double life = 2.2;
+                    const auto puffAt = [&](std::size_t entry, double y) {
+                        return osg::Vec3d(plume.mTrail[entry] * viewFromWorld + spineAt(y) - center - behind(y));
+                    };
+                    // The oldest first; every other place of the trail.
+                    for (std::size_t entry = plume.mTrail.size() - 1; entry-- > 1;)
+                    {
+                        const std::uint32_t number = plume.mShed - static_cast<std::uint32_t>(entry);
+                        const double age = (entry + plume.mTrailed) * Plume::trailStep, y = age / life;
+                        if (number % 2 != 0 || y >= 0.98 || drawn == puffs)
+                            continue;
+                        const osg::Vec3d middle = puffAt(entry, y);
+                        const double broad = 1 + 0.23 * heads * y, reach = 1.6 * broad * half * scale;
+                        // Drawn out towards its neighbours when they are far apart.
+                        const double apart = Plume::trailStep / life;
+                        osg::Vec3d way = puffAt(entry + 1, y + apart) - puffAt(entry - 1, std::max(y - apart, 0.0));
+                        osg::Vec3d facing = -middle;
+                        if (facing.normalize() <= 0)
+                            continue;
+                        way -= facing * (way * facing);
+                        const double gap = way.normalize();
+                        if (gap < 1e-3)
+                            way = right;
+                        osg::Vec3d side = way ^ facing;
+                        side.normalize();
+                        const double length = reach + 0.6 * gap;
+                        // The same smoke, however many of them lie over one another.
+                        const double share = std::min(gap / (0.8 * reach), 1.0) * reach / length;
+                        const double clear = std::clamp((middle.length() / length - 1.2) / 1.5, 0.0, 1.0);
+                        const std::array corners{ middle - side * reach - way * length, middle + side * reach - way * length,
+                            middle + side * reach + way * length, middle - side * reach + way * length };
+                        constexpr std::array<std::array<float, 2>, 4> uv{ { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } } };
+                        for (unsigned j = 0; j < 4; ++j)
+                        {
+                            auto& vertex = vertices[(rows + drawn) * 4 + j];
+                            packVertex(vertex, corners[j]);
+                            vertex.mUV = uv[j];
+                            vertex.mColor = packed;
+                            vertex.mAlpha = static_cast<float>(alive * strewn * share * clear);
+                            vertex.mMaskUV = { dense, static_cast<float>(heads) };
+                            vertex.mUV2 = { static_cast<float>(half * scale), static_cast<float>(-1.6 * broad) };
+                            // From 3 up: a level cut that keeps its own pattern, which only
+                            // turns over slowly (smokeSlice).
+                            vertex.mNormal = { static_cast<float>(std::log(broad) / 0.23 * 1.1 - 0.35 * age),
+                                own + 3.7f * static_cast<float>(number / 2 % 61), static_cast<float>(3 + y) };
+                        }
+                        ++drawn;
+                    }
+                }
+                if (level <= 0 || strewn >= 1)
+                    return (rows + drawn) * 6;
                 const osg::Vec3d u = osg::Matrixd::transform3x3(sideOn, viewFromModel) / scale;
                 osg::Vec3d v = along ^ u;
                 v.normalize();
                 const osg::Vec3d flat = v ^ along;
-                unsigned drawn = 0;
                 for (unsigned cut = 0; cut < smokeCuts; ++cut)
                 {
                     // The furthest first.
@@ -361,25 +444,36 @@ namespace RenderAssets
                         packVertex(vertex, corners[j]);
                         vertex.mUV = uv[j];
                         vertex.mColor = packed;
-                        vertex.mAlpha = static_cast<float>(alive * before * shows);
+                        vertex.mAlpha = static_cast<float>(alive * before * (1 - strewn) * shows);
                         vertex.mMaskUV = { dense, static_cast<float>(heads) };
                         vertex.mUV2 = { static_cast<float>(half * scale), static_cast<float>(-1.6 * broad) };
                         // From 1 up: a level cut at that height (plumeSmoke).
-                        vertex.mNormal = { static_cast<float>(plume.mPhase), own, static_cast<float>(1 + y) };
+                        vertex.mNormal = { static_cast<float>(plume.mCutPhase), own, static_cast<float>(1 + y) };
                     }
                     ++drawn;
                 }
                 return (rows + drawn) * 6;
             }
             const unsigned parts = held ? bends : 1;
-            for (unsigned layer = candle ? layers - 1 : 0; layer < layers; ++layer)
+            // Along the ground towards the viewer.
+            osg::Vec3d nearer = toEye - axis * (toEye * axis);
+            if (nearer.normalize() < 1e-3)
+                nearer = toEye;
+            for (unsigned layer = candle ? tallest : 0; layer < (candle ? tallest + 1 : layers); ++layer)
             {
-                // The middle one last: before the others and the tallest.
-                static constexpr std::array<double, layers> aside{ -0.38, 0.42, 0 }, high{ 0.72, 0.8, 1 },
-                    wide{ 0.85, 0.8, 1 };
+                // From the back to the front, the tallest in the middle. Each
+                // stands at a place of its own in the hearth: on one line they
+                // would show from above as the curtain that they are.
+                static constexpr std::array<double, layers> aside{ 0.3, -0.36, 0.05, 0.38, -0.27 },
+                    depth{ -0.6, -0.32, 0, 0.32, 0.6 }, high{ 0.74, 0.84, 1, 0.72, 0.58 },
+                    wide{ 0.72, 0.7, 0.9, 0.68, 0.64 };
                 const double w = (candle ? 0.3 * tall : half * wide[layer] * 1.9) * scale, h = shown * high[layer] * scale;
-                const osg::Vec3d foot = center + right * (aside[layer] * half * scale)
-                    + toEye * ((layer == 2 ? 0.25 : -0.2) * half * scale) - axis * ((0.22 * size + (candle ? 0.35 * above * shown : 0.0)) * scale)
+                const double strength = candle ? 1 : 0.82; // Five shine as three did.
+                // Wide fires on the ground, not torches: only the middle one goes down into the wood.
+                const double hearth = candle || held ? 0 : std::clamp((size - 15) / 20, 0.0, 1.0);
+                const double sunk = 0.22 - (layer == tallest ? 0.0 : 0.16 * hearth);
+                const osg::Vec3d foot = center + right * (candle ? 0.0 : aside[layer] * half * scale)
+                    + nearer * (candle ? 0.0 : depth[layer] * half * scale) + toEye * ((candle ? 0.25 : 0.1) * half * scale) - axis * ((sunk * size + (candle ? 0.35 * above * shown : 0.0)) * scale)
                     + toEye * (candle ? 0.55 * above * tall * scale : 0.0);
                 // Bent back, it keeps its length.
                 const auto place = [&](double y) {
@@ -396,11 +490,11 @@ namespace RenderAssets
                     packVertex(vertex, place(y) + right * ((2 * x - 1) * w));
                     vertex.mUV = { static_cast<float>(x), static_cast<float>(y) };
                     vertex.mColor = packed;
-                    vertex.mAlpha = static_cast<float>(alive * (candle ? 1 : 1 - above));
-                    vertex.mMaskUV = { 0.13f + 0.31f * layer, 0.5f };
+                    vertex.mAlpha = static_cast<float>(alive * strength * (candle ? 1 : 1 - above));
+                    vertex.mMaskUV = { 0.13f + 0.18f * layer, 0.5f };
                     vertex.mUV2 = { static_cast<float>(w), static_cast<float>(-h / w) };
                     vertex.mNormal = { static_cast<float>(plume.mPhase / wide[layer]), own + 2 + 7.3f * layer,
-                        candle ? 1.f : 0.f };
+                        candle ? 1.f : static_cast<float>(0.4 * hearth) };
                 }
             }
             if (candle || above <= 0)
@@ -435,7 +529,7 @@ namespace RenderAssets
                     vertex.mMaskUV = { 0.5f, static_cast<float>(y) };
                     vertex.mUV2 = { static_cast<float>(half * scale), static_cast<float>(-tall / half) };
                     // 3: a level cut (hearthFire).
-                    vertex.mNormal = { static_cast<float>(plume.mPhase), own + 2, 3 };
+                    vertex.mNormal = { static_cast<float>(plume.mCutPhase), own + 2, 3 };
                 }
             }
             return (first + cuts) * 6;
@@ -449,7 +543,7 @@ namespace RenderAssets
         // lets go of a few embers that fly each a way of its own.
         constexpr unsigned embersEach = 4;
         // The most a whole fire or plume takes.
-        constexpr unsigned wholeQuads = 32; // Fires: 3 * 6 + 6, smoke: 16 + 14.
+        constexpr unsigned wholeQuads = 48; // Fires: 5 * 6 + 6, smoke: 16 + 9 + 22.
 
         std::uint32_t importEmbers(const osgParticle::ParticleSystem& source, const osg::Matrixd& viewFromModel,
             const std::vector<int>& order, double time, std::vector<Render::Vertex>& vertices)
@@ -476,16 +570,18 @@ namespace RenderAssets
                         h ^= h >> 13;
                         return (h & 0xffff) / 65536.0;
                     };
-                    const double own = random(1), turn = random(2) * 2 * osg::PI, lasts = 0.45 + 0.55 * random(3);
-                    const double burnt = part / lasts;
-                    if (burnt >= 1)
+                    const double own = random(1), turn = random(2) * 2 * osg::PI, starts = 0.3 * random(8);
+                    // One after another, not all at once.
+                    const double lasts = (1 - starts) * (0.7 + 0.3 * random(3));
+                    const double burnt = (part - starts) / lasts, since = age - starts * life;
+                    if (burnt <= 0 || burnt >= 1)
                         continue;
                     // Wide bends of the draught all share, loops of their
                     // own on top; wilder the higher they are.
                     const double pace = 2.2 + 2.4 * own;
                     const double from = random(4) - 0.5, off = random(5) - 0.5, climb = 0.75 + 0.8 * random(6);
                     const auto place = [&](double earlier) {
-                        const double then = std::max(0.0, age - earlier), now = time - earlier;
+                        const double then = std::max(0.0, since - earlier), now = time - earlier;
                         const double risen = speed * then;
                         const double x = 0.55 * std::sin(1.3 * now + risen * 0.03) + 0.7 * std::sin(pace * then + turn)
                             + 0.3 * std::sin(2.7 * pace * then + 2 * turn);
@@ -496,7 +592,7 @@ namespace RenderAssets
                         // Gusts lift them and let them hang.
                         const double lift = 0.12 * risen * std::sin(1.7 * pace * then + 4 * turn);
                         return side * (from * size + x * reach) + across * (off * size + y * reach)
-                            + along * (risen * (climb - 1) + lift);
+                            + along * (risen * climb + lift - speed * (age - earlier));
                     };
                     const osg::Vec3d here = place(0);
                     constexpr double blink = 0.04;
@@ -517,12 +613,16 @@ namespace RenderAssets
                     constexpr std::array<std::array<float, 2>, 4> uv{ { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } } };
                     // From bright yellow through orange to dull red, each
                     // flickering as air reaches it.
-                    const double heat = (1 - 0.7 * burnt) * (0.78 + 0.22 * std::sin(17 * age + 9 * turn));
+                    const double heat = (1 - 0.7 * burnt) * (0.78 + 0.22 * std::sin(17 * since + 9 * turn));
                     const std::array<double, 4> glow{ heat, heat * (0.62 - 0.45 * burnt), heat * 0.2 * (1 - burnt), 1 };
                     std::array<std::uint8_t, 4> packed;
                     for (unsigned channel = 0; channel < 4; ++channel)
                         packed[channel] = static_cast<std::uint8_t>(std::clamp(glow[channel], 0.0, 1.0) * 255 + .5);
-                    const double shown = std::min(1.0, burnt * 12) * std::min(1.0, (1 - burnt) * 3) * std::min(1.0, thick / wide + 0.25);
+                    const auto fade = [](double x) {
+                        x = std::clamp(x, 0.0, 1.0);
+                        return x * x * (3 - 2 * x);
+                    };
+                    const double shown = fade(burnt / 0.25) * fade((1 - burnt) / 0.6) * std::min(1.0, thick / wide + 0.25);
                     for (unsigned j = 0; j < 4; ++j)
                     {
                         auto& vertex = vertices[count * 4 + j];

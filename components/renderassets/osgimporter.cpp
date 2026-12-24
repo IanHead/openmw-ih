@@ -251,6 +251,16 @@ namespace RenderAssets
             }
         };
 
+        // Some models come with broken numbers in their texture coordinates or
+        // colors. OpenGL draws them all the same; so they must not cost the shape.
+        std::array<float, 4> usable(std::array<float, 4> value, float otherwise)
+        {
+            for (float& v : value)
+                if (!std::isfinite(v))
+                    v = otherwise;
+            return value;
+        }
+
         class VertexReader
         {
             ArrayView mPositions, mUV, mMaskUV, mUV2, mColors, mNormals;
@@ -282,7 +292,7 @@ namespace RenderAssets
                 std::array<float, 4> coord{};
                 if (mUV.mArray)
                 {
-                    coord = mUV.read(source);
+                    coord = usable(mUV.read(source, false, false), 0);
                     const osg::Vec4f transformed = mIdentityUV ? osg::Vec4f(coord[0], coord[1], 0, 1)
                                                                : osg::Vec4f(coord[0], coord[1], 0, 1) * mUVMatrix;
                     if (!std::isfinite(transformed.x()) || !std::isfinite(transformed.y()) || transformed.w() != 1)
@@ -292,14 +302,14 @@ namespace RenderAssets
                 std::array<float, 4> mask{};
                 if (mMaskUV.mArray)
                 {
-                    mask = mUV.mArray == mMaskUV.mArray ? coord : mMaskUV.read(source);
+                    mask = mUV.mArray == mMaskUV.mArray ? coord : usable(mMaskUV.read(source, false, false), 0);
                     vertex.mMaskUV = { mask[0], mask[1] };
                 }
                 if (mUV2.mArray)
                 {
                     const auto uv2 = mUV2.mArray == mUV.mArray          ? coord
                         : mMaskUV.mArray == mUV2.mArray                 ? mask
-                                                                        : mUV2.read(source);
+                                                                        : usable(mUV2.read(source, false, false), 0);
                     vertex.mUV2 = { uv2[0], uv2[1] };
                 }
                 if (mColors.mArray && mColors.mBinding != osg::Array::BIND_OFF)
@@ -317,7 +327,7 @@ namespace RenderAssets
                         }
                         else
                         {
-                            const auto value = mColors.read(index, true);
+                            const auto value = usable(mColors.read(index, true, false), 1);
                             for (unsigned i = 0; i < 4; ++i)
                                 mColor.mColor[i] = byteColor(value[i]);
                             mColor.mAlpha = std::clamp(value[3], 0.f, 1.f);

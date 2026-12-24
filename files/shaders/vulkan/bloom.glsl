@@ -4,7 +4,7 @@
 // glow maps (VulkanFrameDriver::appendBloom). Only what emits light is drawn
 // into a small image of its own, which is shrunk, spread and laid over the
 // scene; the sky and lit surfaces never enter it.
-// opacity: Render::Draw::Bloom. 1 a source, 2 shrink, 3 grow, 4 show.
+// opacity: Render::Draw::Bloom. 1 a source, 2 shrink, 3 grow, 4 show, 5 hands.
 // color: 3 and 4 strength.
 
 // Solid sources have the scene's own depth; flames float (color.a over one).
@@ -21,13 +21,26 @@ float bloomVisible()
     if ((fog.features.x & 2048u) != 0u)
         place.y = 1.0 - place.y;
     ivec2 size = textureSize(opaqueSceneDepth, 0);
-    float raw = texelFetch(opaqueSceneDepth, clamp(ivec2(place * vec2(size)), ivec2(0), size - 1), 0).r;
+    ivec2 texel = clamp(ivec2(place * vec2(size)), ivec2(0), size - 1);
+    float raw = texelFetch(opaqueSceneDepth, texel, 0).r;
     float range = -viewPosition.z;
+    // How far this surface is at the middle of that texel. One over the
+    // distance runs evenly across the screen.
+    float inverse = 1.0 / max(range, 1e-3), slope = fwidth(range);
+    vec2 across = vec2(dFdx(place.x), dFdy(place.y));
+    vec2 aside = ((vec2(texel) + 0.5) / vec2(size) - place) / mix(vec2(1.0), across, notEqual(across, vec2(0.0)));
+    float there = 1.0 / max(inverse + dot(aside, vec2(dFdx(inverse), dFdy(inverse))), 0.5 * inverse);
     if ((uint(alphaPolicy.z) & 8u) != 0u ? raw <= 0.0 : raw >= 1.0)
         return 1.0;
     // A solid surface shines only where the scene shows it: the lit pane deep
-    // in an arrow slit must not shine through the stone.
-    float slack = opacitySolid() ? 0.5 + 0.0008 * range + 2.0 * fwidth(range) : 3.0 + 0.004 * range;
+    // in an arrow slit must not shine through the stone, nor the one behind
+    // closed shutters through those, a hand's breadth before it.
+    if (opacitySolid())
+    {
+        float close = 0.25 + 0.0002 * range + 0.15 * slope;
+        return 1.0 - smoothstep(close, 1.6 * close, there - softSceneDistance(raw));
+    }
+    float slack = 3.0 + 0.004 * range;
     return 1.0 - smoothstep(slack, 2.0 * slack, range - softSceneDistance(raw));
 }
 
@@ -119,11 +132,31 @@ vec3 bloomGrow()
     return sum / 16.0;
 }
 
+// Black where hands and weapon hide the world, whose depth is not in theirs.
+vec4 bloomHands()
+{
+    vec2 place = screenPosition.xy / screenPosition.w * 0.5 + 0.5;
+    if ((fog.features.x & 2048u) != 0u)
+        place.y = 1.0 - place.y;
+    ivec2 size = textureSize(opaqueSceneDepth, 0);
+    ivec2 corner = ivec2(floor(place * vec2(size) - 0.5));
+    bool reversed = (uint(alphaPolicy.z) & 8u) != 0u;
+    float hidden = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        float raw = texelFetch(opaqueSceneDepth, clamp(corner + ivec2(i & 1, i >> 1), ivec2(0), size - 1), 0).r;
+        hidden += (reversed ? raw > 0.0 : raw < 1.0) ? 0.25 : 0.0;
+    }
+    return vec4(0.0, 0.0, 0.0, hidden);
+}
+
 vec4 bloomFragment()
 {
     int step_ = int(opacity + 0.5);
     if (step_ == 1)
         return bloomSource();
+    if (step_ == 5)
+        return bloomHands();
     if (step_ == 2)
         return vec4(bloomShrink(), 1.0);
     vec3 light = bloomGrow() * color.rgb;

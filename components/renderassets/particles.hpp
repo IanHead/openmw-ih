@@ -47,6 +47,8 @@ namespace RenderAssets
         osg::Vec3d mBase, mWay, mDrift;
         double mSettled = 0; // Seconds since it was last carried about.
         double mRadius = 0, mHeight = 0, mPhase = 0;
+        // How far the pattern of level cuts has come, seen along its way.
+        double mCutPhase = 0;
         // Out: half the width of the fire as drawn. In, for smoke: that of the
         // fire it rises from, or 0. In model space.
         double mHalf = 0, mOverFire = 0;
@@ -64,7 +66,9 @@ namespace RenderAssets
         static constexpr double trailStep = 0.05;
         bool mHeld = false;
         double mPace = 0, mTrailed = 0;
-        osg::Vec3d mSeat, mLastAt;
+        // mShed: how many places that trail has held so far.
+        osg::Vec3d mSeat, mLastAt, mTrailNow;
+        std::uint32_t mShed = 0;
         std::array<osg::Vec3d, 50> mTrail{};
         osg::Vec4f mColor;
     };

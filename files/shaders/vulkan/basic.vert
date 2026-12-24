@@ -44,7 +44,7 @@ layout(location = 8) in vec4 inInstanceRow2;
 // The draw's own record, constant over its instances (instance rate, zero
 // stride). gl_InstanceIndex counts placements here, so inDraw.x names the
 // draw's InstanceData. inDraw.y: 1 groundcover animation and fade, 2 stomp,
-// 4 height-sensitive stomp, bits 3-4 stomp intensity; z, w: fade start and
+// 4 height-sensitive stomp, bits 3-4 stomp intensity, 32 grassLight; z, w: fade start and
 // end view distances (float bits).
 layout(location = 9) in uvec4 inDraw;
 layout(location = 10) in vec4 inWorldRow0;
@@ -282,6 +282,11 @@ void main()
     maskUV = vec2(dot(data.maskRow0.xyz, vec3(inMaskUV, 1.0)), dot(data.maskRow1.xyz, vec3(inMaskUV, 1.0)));
     uv2 = vec2(dot(data.uv2Row0.xyz, vec3(inUV2, 1.0)), dot(data.uv2Row1.xyz, vec3(inUV2, 1.0)));
     mapData = data.mapData;
+#ifdef INSTANCED
+    // basic.frag: this one's light comes in linear space.
+    if ((inDraw.y & 33u) == 33u && (surfaceShader == 0u || surfaceShader == 5u))
+        mapData.w = 30u;
+#endif
     softParams = data.softParams;
     bool softSurface = (floatBitsToUint(softParams.w) & 1u) != 0u;
     // The clustered-lights bit would round away the low flags read from this float.
@@ -393,6 +398,58 @@ void main()
 #endif
     vec3 position = viewPosition;
     vec3 normal = viewNormal;
+#ifdef INSTANCED
+    if (mapData.w == 30u)
+    {
+        // Grass beside ground lit by pbrwareya.glsl: the same light by the same
+        // rules, or it stands out from it, most of all by night. Blades are
+        // thin and lie every way: they take light much as the ground does
+        // (their normals lean up), some passes through them, and little
+        // reaches down between them. After an idea from the grass lighting of
+        // Skyrim's Community Shaders.
+        vec3 up = dot(fog.worldUp.xyz, fog.worldUp.xyz) > 0.5 ? fog.worldUp.xyz : normal;
+        vec3 leaning = safeNormal((dot(normal, up) < 0.0 ? -normal : normal) + 1.2 * up);
+        float open = mix(0.3, 1.0, smoothstep(0.0, 36.0, inPosition.z));
+        vec3 look = safeNormal(position);
+        const vec3 gamma = vec3(2.2);
+        // wpbrAmbientGuess for rough ground that looks up, 1.6, less what the blades hide.
+        vec3 sum = pow(max(ambient * data.sunAmbient.rgb, vec3(0.0)), gamma) * mix(0.8, 1.5, dot(leaning, up) * 0.5 + 0.5) * open;
+        vec3 sunward = safeNormal(data.sunPosition.xyz);
+        float through = max(dot(look, sunward), 0.0);
+        float direct = max(dot(leaning, sunward), 0.0) * 0.85 + 0.45 * through * through * through * open;
+        vec3 sunlight = pow(max(diffuse.rgb * data.sunDiffuse.rgb, vec3(0.0)), gamma) * direct * mix(0.55, 1.0, open);
+        sum += sunlight;
+        uvec4 lamps = pointLightRange(data.lighting, position);
+        bool endless = pointLightClassic(data.lighting);
+        for (uint i = 0u; i < lamps.y; ++i)
+        {
+            uint lamp = pointLightIndex(lamps, i);
+            vec4 falloff = lights[lamp].attenuation;
+            vec3 delta = lights[lamp].position.xyz - position;
+            float distance = length(delta);
+            if (!endless && (falloff.w <= 0.0 || distance >= falloff.w))
+                continue;
+            float reach = 1.0 / max(dot(falloff.xyz, vec3(1.0, distance, distance * distance)), 1e-6);
+            if (!endless)
+            {
+                float fade = clamp((distance / falloff.w - 0.75) / 0.25, 0.0, 1.0);
+                fade = 1.0 - fade * fade;
+                reach *= fade * fade;
+            }
+            reach *= pointLightFarFade(data.lighting, position, falloff.w);
+            vec3 toLamp = delta / max(distance, 1e-6);
+            float past = max(dot(look, toLamp), 0.0);
+            float lambert = 0.75 * clamp((dot(leaning, toLamp) + 0.3) / 1.3, 0.0, 1.0) + 0.3 * past * past * past;
+            sum += pow(max(reach * ambient * lights[lamp].ambient.rgb, vec3(0.0)), gamma) * open
+                + pow(max(reach * diffuse.rgb * lights[lamp].diffuse.rgb, vec3(0.0)), gamma) * lambert * mix(0.5, 1.0, open);
+        }
+        vec3 tint = pow(max(data.tint.rgb, vec3(0.0)), gamma);
+        color.rgb = (sum + pow(max(emission, vec3(0.0)), gamma)) * tint;
+        sunDiffuseColor = receivesShadows ? sunlight * tint : vec3(0.0);
+        specularColor = vec3(0.0);
+        return;
+    }
+#endif
     bool hasSpecular = data.specular.w > 0.0 && any(notEqual(specular, vec3(0.0)));
     vec3 eye = hasSpecular ? safeNormal(-position) : vec3(0.0);
     vec3 direction = safeNormal(data.sunPosition.xyz);

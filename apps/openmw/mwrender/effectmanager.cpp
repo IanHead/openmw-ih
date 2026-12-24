@@ -30,9 +30,14 @@ namespace MWRender
                 const unsigned frame = nv->getTraversalNumber();
                 if (nv->getVisitorType() == osg::NodeVisitor::CULL_VISITOR)
                 {
-                    // Emitters switch off the culling of all they are attached to, so test it here.
+                    // Emitters switch off the culling of all they are attached to, so test it here. The visitor is
+                    // already in the space of the children, so their bounds count and not the node's own.
                     osgUtil::CullVisitor* cv = static_cast<osgUtil::CullVisitor*>(nv);
-                    if (!cv->getCurrentCullingSet().isCulled(node->getBound()))
+                    osg::BoundingSphere bound;
+                    const osg::Group* group = node->asGroup();
+                    for (unsigned i = 0; i < group->getNumChildren(); ++i)
+                        bound.expandBy(group->getChild(i)->getBound());
+                    if (!bound.valid() || !cv->getCurrentCullingSet().isCulled(bound))
                         mLastVisible = frame;
                 }
                 else if (!mFirst && mLastVisible + 3 <= frame)

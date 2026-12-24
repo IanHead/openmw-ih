@@ -28,7 +28,7 @@ namespace Settings
         SettingValue<float> mLightFlickerStrength{ mIndex, "Shaders", "light flicker strength",
             makeClampSanitizerFloat(0.f, 1.f) };
         SettingValue<float> mLightFlickerMovement{ mIndex, "Shaders", "light flicker movement",
-            makeClampSanitizerFloat(0.f, 16.f) };
+            makeClampSanitizerFloat(0.f, 4.f) };
         // Obsolete: wareya's OpenMW-PBR lighting is the only Vulkan PBR shading
         // model. The key is still read so old configurations load, and any value
         // means wareya (the earlier "native" GGX model was removed).
@@ -73,6 +73,8 @@ namespace Settings
             makeClampSanitizerFloat(0, 1) };
         SettingValue<bool> mVulkanWaterRipples{ mIndex, "Shaders", "vulkan water ripples" };
         SettingValue<float> mVulkanUnderwaterBlur{ mIndex, "Shaders", "vulkan underwater blur",
+            makeClampSanitizerFloat(0, 1) };
+        SettingValue<float> mVulkanUnderwaterDistortion{ mIndex, "Shaders", "vulkan underwater distortion",
             makeClampSanitizerFloat(0, 1) };
         SettingValue<float> mVulkanWaterFoam{ mIndex, "Shaders", "vulkan water foam", makeClampSanitizerFloat(0, 1) };
         SettingValue<float> mVulkanLightGlow{ mIndex, "Shaders", "vulkan light glow", makeClampSanitizerFloat(0, 2) };

@@ -109,3 +109,12 @@ Groundcover Settings
 
    The Vulkan renderer honours this setting with ``vulkan clustered lighting`` as well. OpenGL's
    clustered lighting always lights groundcover from the clusters.
+
+.. omw-setting::
+   :title: vulkan natural lighting
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan only, with ``native pbr``. Grass takes light as the ground under it does, darker between
+   its roots, and glows a little where the sun shines through it. False lights it as OpenGL does.

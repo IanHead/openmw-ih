@@ -98,6 +98,12 @@ struct WareyaSurface
     bool indoors;
 };
 
+// 1 by night, 0 by day: the light of the moons, broad, dim and without
+// shadows. A sharp glint from it on every bump, even behind a hill, looks wet
+// and gives away that nothing stands in its way; its diffuse light and the
+// relief that shows stay as they are.
+float wpbrMoonlight = 0.0;
+
 // radius < 0 selects the sun. Returns the contribution; negative lights feed ambientBias.
 vec3 wpbrLight(WareyaSurface s, float shadowing, vec3 lightDir, float radius, float falloff, float cutoff,
     vec3 ambientLightColor, vec3 lightColor, inout vec3 ambientBias)
@@ -134,7 +140,8 @@ vec3 wpbrLight(WareyaSurface s, float shadowing, vec3 lightDir, float radius, fl
     diffuseColor *= mix(specularMask, 1.0, 0.4);
 
     vec3 fresnel = wpbrFresnel(max(dot(h, v), 0.0), s.f0, s.f90);
-    float specular = wpbrBRDF(n, v, lightDir, h, s.roughness);
+    float moonlit = radius < 0.0 ? wpbrMoonlight * (1.0 - s.metallicity) : 0.0;
+    float specular = wpbrBRDF(n, v, lightDir, h, mix(s.roughness, max(s.roughness, 0.6), moonlit));
 
     baseIncidence = max(baseIncidence, 0.0);
 
@@ -174,7 +181,11 @@ vec3 wpbrLight(WareyaSurface s, float shadowing, vec3 lightDir, float radius, fl
     if (radius >= 0.0)
         spec *= falloff;
     else
+    {
         spec *= mix(WPBR_SUN_SPECULAR, 1.0, s.metallicity);
+        // Least where it only grazes the surface: there hills and trees would hide it.
+        spec *= mix(1.0, 0.35 * ao * ao * smoothstep(0.05, 0.7, baseIncidence), moonlit);
+    }
     return light + diff + spec;
 }
 
@@ -261,6 +272,7 @@ vec3 wpbrShade(WareyaSurface s, InstanceData data, float shadowing)
     vec3 sunDir = pbrUnit(data.sunPosition.xyz);
     vec3 sunColor = data.sunDiffuse.rgb * WPBR_LIGHT_STRENGTH;
     vec3 ambientAdjust = data.sunAmbient.rgb;
+    wpbrMoonlight = clamp(data.sunSpecular.w, 0.0, 1.0);
     if (any(notEqual(sunColor, vec3(0.0))))
         olight += wpbrLight(s, shadowing, sunDir, -1.0, 1.0, 1.0, vec3(0.0), sunColor, ambientBias);
 

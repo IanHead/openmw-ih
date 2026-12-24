@@ -877,12 +877,16 @@ void main()
             result = skyDiffuse;
     }
     // An enchanted thing that is lit is only drawn plainly.
-    bool ownShape = (surfaceShader == 0u || surfaceShader == 5u) && mapData.w != 0u
+    bool ownShape = (surfaceShader == 0u || surfaceShader == 5u) && mapData.w != 0u && mapData.w != 30u
         && (mapData.w != 12u || (uint(alphaPolicy.z) & 1u) == 0u);
     if (ownShape)
     {
         if (mapData.w == 1u)
-            result = particleFlame() * wispSoft(uv2.x * 0.12);
+            {
+            // Softer where a hearth's sheets of flame meet the ground.
+            float hearth = uv2.y < 0.0 && sunDiffuseColor.z < 0.5 ? sunDiffuseColor.z / 0.4 : 0.0;
+            result = particleFlame() * wispSoft(uv2.x * mix(0.12, 0.5, hearth * (1.0 - smoothstep(0.05, 0.4, uv.y))));
+        }
         else if (mapData.w == 11u)
             result = spellVolume(texelFetch(opaqueSceneDepth,
                 clamp(ivec2(gl_FragCoord.xy), ivec2(0), textureSize(opaqueSceneDepth, 0) - 1), 0).r, 28.0);
@@ -962,19 +966,33 @@ void main()
         outColor = vec4(gl_FragCoord.z);
         return;
     }
+    // Grass (basic.vert): the light is linear, and so is the sum.
+    bool natural = mapData.w == 30u && (surfaceShader == 0u || surfaceShader == 5u);
+    if (natural)
+    {
+        vec3 shade = max(color.rgb - sunDiffuseColor, vec3(0.0));
+        if ((lightingExtras & 1u) != 0u && (fog.features.x & 32u) != 0u)
+            shade *= screenAmbientOcclusion(viewPosition, occlusionSlope);
+        vec3 sunny = min(sunDiffuseColor, color.rgb);
+        if (receivesShadows && shadows.flags.x > 0u && any(notEqual(sunny, vec3(0.0))))
+            sunny *= sunVisibility();
+        if (receivesShadows)
+            sunny *= waterCaustics(viewPosition);
+        result.rgb = pow(max(pow(max(sampled.rgb, vec3(0.0)), vec3(2.2)) * (shade + sunny), vec3(0.0)), vec3(1.0 / 2.2));
+    }
     // Vertex lighting arrives summed: occlude all of it but the sunlight
     // (ambient, lamps and emission; the nearest to "ambient only" here).
-    if (!ownShape && (lightingExtras & 1u) != 0u && (surfaceShader == 0u || surfaceShader == 5u) && (fog.features.x & 32u) != 0u)
+    if (!natural && !ownShape && (lightingExtras & 1u) != 0u && (surfaceShader == 0u || surfaceShader == 5u) && (fog.features.x & 32u) != 0u)
     {
         vec3 sunlight = receivesShadows ? sampled.rgb * sunDiffuseColor + sunSpecularColor : vec3(0.0);
         result.rgb = max(result.rgb - sunlight, vec3(0.0)) * screenAmbientOcclusion(viewPosition, occlusionSlope)
             + min(sunlight, result.rgb);
     }
-    if (receivesShadows)
+    if (receivesShadows && !natural)
         result.rgb = max(result.rgb + (sampled.rgb * sunDiffuseColor + sunSpecularColor)
             * (waterCaustics(viewPosition) - 1.0), vec3(0.0));
     // Vertices facing away from the sun carry no sunlight to shadow.
-    if (receivesShadows && shadows.flags.x > 0u
+    if (!natural && receivesShadows && shadows.flags.x > 0u
         && (any(notEqual(sunDiffuseColor, vec3(0.0))) || any(notEqual(sunSpecularColor, vec3(0.0)))))
         result.rgb = max(result.rgb - (sampled.rgb * sunDiffuseColor + sunSpecularColor) * (1.0 - sunVisibility()), vec3(0.0));
 #endif

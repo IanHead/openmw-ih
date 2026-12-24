@@ -1542,6 +1542,9 @@ namespace MWRender
             MaterialTextures result;
             if (const auto* uniform = RenderAssets::nativeUniform(resolved, NativeUniform::WaterSurface))
                 uniform->get(result.mWater);
+            // The plain water ([Water] shader = false, the map) says it is water
+            // too, but has only the animated picture to show: any other surface.
+            result.mWater = result.mWater && RenderAssets::textureUnit(resolved, "normalMap");
             result.mDiffuse = RenderAssets::textureUnit(resolved, result.mWater ? "normalMap" : "diffuseMap");
             result.mMask = RenderAssets::textureUnit(resolved, result.mWater ? "reflectionMap" : "blendMap");
             if (!result.mWater)
@@ -2276,6 +2279,7 @@ namespace MWRender
                 value->mFadeEnd = distance;
                 value->mStompMode = static_cast<std::uint8_t>(Settings::groundcover().mStompMode.get());
                 value->mStompIntensity = static_cast<std::uint8_t>(Settings::groundcover().mStompIntensity.get());
+                value->mNaturalLight = mPbrActive && Settings::groundcover().mVulkanNaturalLighting;
                 mGroundcoverState = std::move(value);
                 mGroundcoverFrame = mSerial;
             }
@@ -2569,6 +2573,8 @@ namespace MWRender
             vectorUniform(NativeUniform::SunAmbient, draw.mSunAmbient);
             vectorUniform(NativeUniform::SunDiffuse, draw.mSunDiffuse);
             vectorUniform(NativeUniform::SunSpecular, draw.mSunSpecular);
+            // How far the sunlight is moonlight, which casts no shadows (wpbrLight).
+            draw.mSunSpecular[3] = mFrameExterior ? 1.f - SceneUtil::ShadowManager::instance().getSunShadowFade() : 0.f;
             if (const auto* uniform = RenderAssets::nativeUniform(state, NativeUniform::MaterialShininess))
                 uniform->get(draw.mShininess);
             if (const auto* uniform = RenderAssets::nativeUniform(state, NativeUniform::MaterialVertexColorMode))
@@ -4432,6 +4438,31 @@ namespace MWRender
             plan.mLeaves.back().mPointDynamic = pointDynamic;
         }
 
+        // Sorted by the middle of their particles, a fire, its smoke and its
+        // embers change places all the time, and the embers would go out and
+        // light up again behind the others. They come after them.
+        static void embersLast(DrawPlan& plan, std::size_t first)
+        {
+            const auto center = [](const LeafRequest& leaf) {
+                return osg::Vec3d(leaf.mParticles->getBoundingBox().center()) * *leaf.mLeaf->_modelview;
+            };
+            auto& leaves = plan.mLeaves;
+            for (std::size_t i = leaves.size(); i-- > first;)
+            {
+                if (!leaves[i].mParticles || leaves[i].mState->mEffectKind != EffectKind::Spark)
+                    continue;
+                const osg::Vec3d here = center(leaves[i]);
+                std::size_t last = i;
+                for (std::size_t j = i + 1; j < leaves.size(); ++j)
+                    if (leaves[j].mParticles
+                        && (leaves[j].mState->mEffectKind == EffectKind::Flame
+                            || leaves[j].mState->mEffectKind == EffectKind::Smoke)
+                        && (center(leaves[j]) - here).length2() < 200 * 200)
+                        last = j;
+                std::rotate(leaves.begin() + i, leaves.begin() + i + 1, leaves.begin() + last + 1);
+            }
+        }
+
         void bin(osgUtil::RenderBin& bin, DrawPlan& plan, bool parentSky = false, bool parentDepthSorted = false)
         {
             if (bin.getBinNum() == RenderBin_Distortion && mDistortionOutput)
@@ -4480,6 +4511,8 @@ namespace MWRender
                     queueLeaf(*entry, plan, sky, graphState, depthSorted);
                 }
             }
+            if (depthSorted && !mShadowCasting && !sky)
+                embersLast(plan, own);
             if (mTerrainBlendCapture && !sky && bin.getBinNum() == RenderBin_Default && plan.mLeaves.size() != own)
             {
                 // Terrain blending samples complete terrain: draw the base
@@ -4518,6 +4551,8 @@ namespace MWRender
             std::vector<Render::Draw> mDepthReplay;
             // What emits light in the window view (bloomSource).
             std::vector<Render::Draw> mBloom;
+            // Where in them those of the hands in first person begin.
+            std::optional<std::size_t> mBloomHands;
             DrawPlan mScenePlan, mDistortionPlan;
             const osgUtil::RenderStage* mStage = nullptr;
             std::optional<std::array<float, 4>> mClip;
@@ -4924,6 +4959,7 @@ namespace MWRender
             precomputeTransforms(plan);
             Render::reserveFor(draws, plan.mLeaves.size());
             plan.mRanges.begin(plan.mLeaves.size(), draws.size());
+            mBloomStarts.clear();
             mSkyProjection.reset();
             mDepthReplay = view.mWindow && !mShadowCasting ? &view.mDepthReplay : nullptr;
             for (std::size_t i = 0; i < plan.mLeaves.size(); ++i)
@@ -4931,6 +4967,8 @@ namespace MWRender
                 const auto& request = plan.mLeaves[i];
                 mProjectionOutput = request.mProjection ? &view.mProjection : nullptr;
                 const auto begin = draws.size();
+                if (mBloomOutput)
+                    mBloomStarts.emplace_back(begin, mBloomOutput->size());
                 leaf(request, draws);
                 if (request.mDistortion)
                     for (auto j = begin; j < draws.size(); ++j)
@@ -4948,7 +4986,14 @@ namespace MWRender
             // Nothing but sky in sight: rain, mist and the flare still need one.
             if (view.mWindow && !view.mProjection)
                 view.mProjection = mSkyProjection;
-            plan.mRanges.apply([&](std::size_t draw) { draws[draw].mClearDepthBefore = true; });
+            plan.mRanges.apply([&](std::size_t draw) {
+                draws[draw].mClearDepthBefore = true;
+                // The last leaf that began at or before this draw.
+                const auto after = std::upper_bound(mBloomStarts.begin(), mBloomStarts.end(), draw,
+                    [](std::size_t value, const auto& start) { return value < start.first; });
+                if (after != mBloomStarts.begin() && !view.mBloomHands)
+                    view.mBloomHands = std::prev(after)->second;
+            });
             if (mPhysicalSky && !mShadowCasting)
                 skyBehindWorld(draws);
             if (!mShadowCasting && !mFrameUnderwater)
@@ -5062,6 +5107,7 @@ namespace MWRender
                 mJitterActive = view.mWindow && mUpscaleActive;
                 mClusteredView = view.mWindow && mFrame.mClustered;
                 view.mBloom.clear();
+                view.mBloomHands.reset();
                 mBloomOutput = view.mWindow && !mUpscaleActive && Settings::shaders().mVulkanBloom > 0 ? &view.mBloom
                                                                                                     : nullptr;
                 assemble(view.mScenePlan, view.mDraws, view);
@@ -6023,25 +6069,33 @@ namespace MWRender
                 // morphs) refreshes on a shorter staggered cadence; reusing
                 // the cached faces between updates keeps a room with many
                 // static lights cheap even while actors animate.
-                // Flame wander is sub-texel: keep the faces and let shadow
-                // sampling follow the moving light until it drifts by half a
-                // shadow-map texel (or a caster changes on the next cadence).
+                // Flames that wander redraw on that cadence too, in turns, so
+                // that their shadows waver at an even cost; other lights once
+                // they have moved by half a shadow-map texel.
                 const bool cacheReady = mPointShadowCaching && !slot.mIncomplete
                     && slot.mCulledGeneration == mPointAtlasGeneration && slot.mCulledRadius == slot.mRadius;
                 bool refresh = !cacheReady;
                 if (cacheReady)
                 {
                     const double texel = 2.0 * std::max(slot.mRadius, 1.0) / static_cast<double>(faceSize);
-                    const double tolerance = 0.5 * texel;
-                    if ((slot.mWorld - slot.mCulledWorld).length2() > tolerance * tolerance)
+                    const bool flame = slot.mSource->getFlickerOffset().length2() > 0;
+                    // The shader matches lights within 2 units.
+                    const double tolerance = flame ? 1.5 : std::min(0.5 * texel, 1.9);
+                    const double moved = (slot.mWorld - slot.mCulledWorld).length();
+                    const bool wanders = flame && moved > 0.02;
+                    if (moved > tolerance || (wanders && (mSerial + i) % kPointShadowDynamicInterval == 0))
                         refresh = true;
                     else
                     {
+                        // The shadows are looked up from where they were drawn
+                        // from: from anywhere else, walls close by would lie
+                        // behind their own image, in patches that come and go.
+                        slot.mWorld = slot.mCulledWorld;
                         // Static slots need every face to have matched before
                         // they may skip; a dynamic slot always refreshes on its
                         // cadence even when the last cull redrew some faces.
                         const unsigned interval = slot.mDynamic ? kPointShadowDynamicInterval : 8;
-                        const bool maySkip = slot.mDynamic || slot.mClean;
+                        const bool maySkip = slot.mDynamic || slot.mClean || wanders;
                         if (maySkip && (mSerial + i) % interval != 0)
                         {
                             slot.mFaceReuse.fill(true);
@@ -7378,6 +7432,8 @@ namespace MWRender
         std::vector<Render::Draw> mGuiDraws;
         DrawPlan* mDistortionOutput = nullptr;
         std::vector<Render::Draw>* mBloomOutput = nullptr;
+        // Of each leaf: how many draws and sources of bloom came before it.
+        std::vector<std::pair<std::size_t, std::size_t>> mBloomStarts;
         std::optional<osg::Matrixd>* mProjectionOutput = nullptr;
         std::optional<osg::Matrixd> mSkyProjection;
         std::vector<Render::TextureLevel> mLevels;
@@ -7867,6 +7923,8 @@ namespace MWRender
             const double elapsed = std::clamp(now - mSplashLensTime, 0.0, 0.25);
             mSplashLensTime = now;
             state.mUnderwaterBlur = mFrameUnderwater ? Settings::shaders().mVulkanUnderwaterBlur.get() : 0.f;
+            state.mUnderwaterTurn = static_cast<float>(std::fmod(now, 6.4) / 6.4);
+            state.mUnderwaterWarp = mFrameUnderwater ? Settings::shaders().mVulkanUnderwaterDistortion.get() : 0.f;
             osg::Vec4f& lens = state.mSplashLens;
             osg::Matrixd inverse;
             inverse.invert(camera.getViewMatrix());
@@ -8619,6 +8677,21 @@ namespace MWRender
                 step(Render::Draw::Bloom::Grow, mBloomImages[i], 0.9f);
             step(Render::Draw::Bloom::Show, mBloomImages[1], 0.75f * Settings::shaders().mVulkanBloom);
 
+            if (view.mBloomHands
+                && std::any_of(view.mDraws.begin(), view.mDraws.end(),
+                    [](const Render::Draw& draw) { return draw.mClearDepthBefore; }))
+            {
+                Render::Draw hands;
+                hands.mMesh = mBloomQuad->mHandle;
+                hands.mBloom = Render::Draw::Bloom::Hands;
+                hands.mClearDepthBefore = true;
+                hands.mUseVertexColor = false;
+                hands.mDoubleSided = true;
+                hands.mDepthTest = hands.mDepthWrite = false;
+                hands.mBlend = Render::BlendMode::PremultipliedAlpha;
+                const auto at = std::min(*view.mBloomHands, view.mBloom.size());
+                view.mBloom.insert(view.mBloom.begin() + static_cast<std::ptrdiff_t>(at), std::move(hands));
+            }
             mPasses[scenePass].mBloomDepth = true;
             auto environment = mPasses[scenePass].mEnvironment;
             // The scene's other features need the scene's own data.

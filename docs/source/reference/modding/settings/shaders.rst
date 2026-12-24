@@ -61,12 +61,13 @@ Shaders Settings
 .. omw-setting::
    :title: light flicker movement
    :type: float
-   :range: 0 to 16
-   :default: 0.75
+   :range: 0 to 4
+   :default: 1.0
 
    Vulkan only. Flickering open flames (flickering lights with the "Fire" flag: fires, braziers,
-   torches; not lanterns) near the camera move by up to this many world units,
-   so their light and shadows waver like a real flame. Vertical movement is
+   torches; not lanterns) near the camera move,
+   so their light and shadows waver like a real flame: torches and candles by up to 0.25 world
+   units, campfires and large braziers by up to 2. This multiplies both. Vertical movement is
    upward only, so a light doesn't sink into its candle. The movement fades out
    between 512 and 768 units from the camera, so distant lights keep their
    cached shadows. 0 turns it off.
@@ -464,9 +465,18 @@ Shaders Settings
    :title: vulkan underwater blur
    :type: float32
    :range: 0 to 1
-   :default: 0.5
+   :default: 0.7
 
    Vulkan renderer only. Blurs the view under water, more with distance.
+
+.. omw-setting::
+   :title: vulkan underwater distortion
+   :type: float32
+   :range: 0 to 1
+   :default: 0.7
+
+   Vulkan only. The view sways in slow waves under water, as in the first Quake; 1 is as strong as
+   there, 0 turns it off.
 
 .. omw-setting::
    :title: vulkan light glow

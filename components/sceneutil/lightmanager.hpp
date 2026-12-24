@@ -168,8 +168,13 @@ namespace SceneUtil
         void setFlickerOffset(const osg::Vec3f& offset) { mFlickerOffset = offset; }
         const osg::Vec3f& getFlickerOffset() const { return mFlickerOffset; }
 
+        /// How far, in world units, a flame wanders at a "light flicker movement" of 1.
+        void setFlickerReach(float reach) { mFlickerReach = reach; }
+        float getFlickerReach() const { return mFlickerReach; }
+
     private:
         osg::Vec3f mFlickerOffset;
+        float mFlickerReach = 0.25f;
 
     public:
 

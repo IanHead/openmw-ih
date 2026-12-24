@@ -119,7 +119,8 @@ float curlNoise(vec2 p)
 // After photographs of burning logs: flames are thin sheets, brightest where
 // they are seen edge on.
 // p: x across, y up, both in half widths; tall: height in the same.
-vec4 fireSheet(vec2 p, float tall, float risen, float own, vec3 hue)
+// hearth: 1 for a wide fire on the ground, 0 for a torch.
+vec4 fireSheet(vec2 p, float tall, float risen, float own, float hearth, vec3 hue)
 {
     float y = p.y / tall;
     // Rolls of hot air at the sides pull the sheet about, more the higher.
@@ -152,6 +153,9 @@ vec4 fireSheet(vec2 p, float tall, float risen, float own, vec3 hue)
     power *= mix(1.0, clamp(streak, 0.2, 1.4), 0.75);
     // At its foot the gas has not caught yet.
     power *= smoothstep(0.0, 0.16, y + 0.12 * s);
+    // Seen from above, the feet of the sheets must not show as lines on the
+    // ground: they thin out below, sooner towards their sides.
+    power *= mix(1.0, smoothstep(0.0, 0.34, y + 0.1 * s - 0.16 * p.x * p.x), hearth);
     // Young flame, just off the wood, burns hottest.
     float young = exp(-max(y, 0.0) * 5.5);
     power *= 1.12 + 0.95 * young;
@@ -165,8 +169,11 @@ vec4 fireSheet(vec2 p, float tall, float risen, float own, vec3 hue)
 // to 1 its length.
 vec4 candleFlame(vec2 p, float time, float own, vec3 hue)
 {
-    float y = p.y / (0.9 + 0.1 * curlNoise(vec2(time * 1.7, own)));
-    float x = p.x + pow(max(y, 0.0), 1.6) * (0.55 * curlNoise(vec2(time * 0.9, own + 3.1)) + 0.22 * curlNoise(vec2(y * 1.5 - time * 3.0, own)));
+    // It quivers about ten times a second, in fits, and stands calmer between.
+    float fit = 0.3 + 0.7 * smoothstep(-0.2, 0.35, curlNoise(vec2(time * 0.6, own + 8.3)));
+    float y = p.y / (0.87 + 0.04 * curlNoise(vec2(time * 1.7, own)) + 0.14 * fit * curlNoise(vec2(time * 15.0, own + 1.7)));
+    float x = p.x + pow(max(y, 0.0), 1.6) * (0.2 * curlNoise(vec2(time * 0.9, own + 3.1)) + 0.34 * fit * curlNoise(vec2(time * 8.0, own + 5.9))
+        + (0.12 + 0.24 * fit) * curlNoise(vec2(y * 1.7 - time * 12.0, own)));
     if (y <= 0.0 || y >= 1.0)
         return vec4(0.0);
     // A drop: round below, drawn to a point.
@@ -182,6 +189,7 @@ vec4 candleFlame(vec2 p, float time, float own, vec3 hue)
     vec3 light = mix(warm, hot, core * bright) * body * (0.22 + 1.0 * bright);
     // Blue where it takes its air.
     light += vec3(0.05, 0.12, 0.4) * body * (1.0 - smoothstep(0.05, 0.28, y)) * smoothstep(0.0, 0.05, y);
+    light *= 1.0 + 0.3 * fit * curlNoise(vec2(time * 13.0, own + 11.3));
     return vec4(light, body * (0.1 + 0.8 * bright));
 }
 
@@ -243,7 +251,7 @@ vec4 emberStreak()
 
 // One whole fire (RenderAssets::importFire). sunDiffuseColor: how far its
 // pattern has risen and a number of the layer's own; -uv2.y: height over half
-// the width of its quad. Candles: sunDiffuseColor.z is 1.
+// the width of its quad. Candles: sunDiffuseColor.z is 1; up to 0.4: a hearth.
 vec4 hearthFire(vec3 hue)
 {
     if (sunDiffuseColor.z > 2.5)
@@ -251,9 +259,9 @@ vec4 hearthFire(vec3 hue)
     if (sunDiffuseColor.z > 1.5)
         return emberStreak();
     if (sunDiffuseColor.z > 0.5)
-        return candleFlame(vec2((uv.x * 2.0 - 1.0) * 1.15, uv.y), skyMoon.x, sunDiffuseColor.y, hue) * color.a;
+        return candleFlame(vec2((uv.x * 2.0 - 1.0) * 1.15, uv.y), 0.85 * skyMoon.x, sunDiffuseColor.y, hue) * color.a;
     vec2 p = vec2((uv.x * 2.0 - 1.0) * 1.9, uv.y * -uv2.y * 1.9);
-    return fireSheet(p, -uv2.y * 1.9, sunDiffuseColor.x, sunDiffuseColor.y, hue) * color.a;
+    return fireSheet(p, -uv2.y * 1.9, sunDiffuseColor.x, sunDiffuseColor.y, sunDiffuseColor.z / 0.4, hue) * color.a;
 }
 
 // Multiplied by its coverage: flames lie over one another, for added up they
@@ -270,16 +278,16 @@ vec4 particleFlame()
     // By the size they start with: large flames shrink as they go out.
     if (uv2.y > 6.0)
         return woodFlame(hue);
-    // The flame of a candle or a lamp stands nearly still.
+    // The flame of a candle or a lamp quivers where it stands.
     float seed = maskUV.x * 61.0;
-    float time = skyMoon.x * (0.85 + 0.3 * maskUV.x) + seed;
+    float time = skyMoon.x * (0.72 + 0.26 * maskUV.x) + seed;
     float x = uv.x * 2.0 - 1.0, y = uv.y;
-    x += (wispNoise(vec2(y * 1.6 - time * 1.7, seed)) - 0.5) * pow(y, 1.2) * 0.35;
+    x += (wispNoise(vec2(y * 1.6 - time * 9.0, seed)) - 0.5) * pow(y, 1.2) * 0.35;
     float width = 0.62 * sin(3.14159 * pow(clamp(y, 0.0, 1.0), 0.75));
     float inside = 1.0 - abs(x) / max(width, 1e-3);
     if (inside <= 0.0)
         return vec4(0.0);
-    float lick = wispNoise(vec2(x * 2.4 + seed, y * 2.2 - time * 1.4));
+    float lick = wispNoise(vec2(x * 2.4 + seed, y * 2.2 - time * 7.0));
     float body = smoothstep(0.0, 0.6, inside - lick * y * 0.25 + 0.05) * smoothstep(0.02, 0.35, y);
     float heat = body * min(inside * 1.4, 1.0) * (1.1 - 0.6 * y);
     vec3 flame = mix(hue * hue * hue * 0.7, hue * hue, smoothstep(0.05, 0.5, heat));
@@ -356,7 +364,7 @@ vec3 smokeTint()
 // another. p: from the middle of the plume there, in half widths of its own;
 // y: how high, 0 to 1; wide: its half width over that of the mouth; heads: the
 // height of the whole in half widths of the mouth.
-vec4 smokeSlice(vec2 p, float y, float wide, float heads, float cuts, float risen, float own, vec3 sun, vec3 sunlight, vec3 sky, float dense)
+vec4 smokeSlice(vec2 p, float y, float wide, float heads, float cuts, float begun, float risen, float own, vec3 sun, vec3 sunlight, vec3 sky, float dense)
 {
     float far2 = dot(p, p);
     if (far2 > 2.56 || y > 0.98)
@@ -378,7 +386,7 @@ vec4 smokeSlice(vec2 p, float y, float wide, float heads, float cuts, float rise
     if (mass <= 0.0)
         return vec4(0.0);
     mass = mass * mass / (mass + 0.16);
-    float thin = dense / pow(wide, 0.75) * (1.0 - smoothstep(0.35, 1.0, y)) * smoothstep(0.0, 1.5, y * heads);
+    float thin = dense / pow(wide, 0.75) * (1.0 - smoothstep(0.35, 1.0, y)) * begun;
     // As thick as the way to the next cut, against the width of the plume.
     float cover = 0.8 * (1.0 - exp(-mass * thin * min(2.6 * heads / (cuts * wide), 1.1)));
     // Billows bulge towards the viewer: their crests catch the light.
@@ -396,7 +404,11 @@ vec4 plumeSmoke()
 {
     float tall = maskUV.y;
     bool cut = sunDiffuseColor.z >= 1.0;
-    float y = sunDiffuseColor.z - 1.0;
+    // A puff that a torch on the move left behind: it is seen by its age, or
+    // the bearer would be gone before his smoke shows.
+    bool trail = sunDiffuseColor.z >= 3.0;
+    float y = sunDiffuseColor.z - (trail ? 3.0 : 1.0);
+    float begun = trail ? smoothstep(0.02, 0.12, y) : smoothstep(0.0, 1.5, y * tall);
     vec2 p = cut ? vec2(0.0, y * tall) : vec2((uv.x * 2.0 - 1.0) * -uv2.y, uv.y * tall);
     // The sun as the level cut lies.
     vec3 dx = dFdx(viewPosition), dy = dFdy(viewPosition);
@@ -409,7 +421,7 @@ vec4 plumeSmoke()
         vec3 across = normalize((dx * uy.y - dy * ux.y) * turned + 1e-9), along = normalize((dy * ux.x - dx * uy.x) * turned + 1e-9);
         vec3 way = vec3(dot(across, sunSpecularColor), dot(along, sunSpecularColor), 0.0);
         way.z = sqrt(max(1.0 - dot(way.xy, way.xy), 0.0));
-        smoke = smokeSlice((uv * 2.0 - 1.0) * 1.6, y, uv2.y / -1.6, tall, 9.0, sunDiffuseColor.x, sunDiffuseColor.y, way, sun, specularColor, abs(maskUV.x));
+        smoke = smokeSlice((uv * 2.0 - 1.0) * 1.6, y, uv2.y / -1.6, tall, 9.0, begun, sunDiffuseColor.x, sunDiffuseColor.y, way, sun, specularColor, abs(maskUV.x));
     }
     else
         smoke = smokePlume(p, 0.23, tall, 0.0, sunDiffuseColor.x, sunDiffuseColor.y,
@@ -426,7 +438,8 @@ vec4 plumeSmoke()
         if (cut)
         {
             glow *= 0.4;
-            smoke.a *= smoothstep(0.5, 4.0, p.y);
+            if (!trail)
+                smoke.a *= smoothstep(0.5, 4.0, p.y);
         }
     }
     // Thin smoke before the sun lights up.
