@@ -267,6 +267,8 @@ namespace MWRender
             int mGrassCull = -1;
             // 0: shadow casters at rest are walked and drawn one by one.
             int mRestingCasters = -1;
+            // 0: the frame thread reads all states and materials itself.
+            int mParallelStates = -1;
             // Kinds of things (vismask.hpp) left out of the scene and its sun shadows.
             unsigned mLeftOut = 0;
             // Render::SceneFeature debug bits.
@@ -285,7 +287,7 @@ namespace MWRender
             {
                 constexpr std::uint32_t NoSun = Render::SceneFeature::DebugNoSunShadows;
                 constexpr std::uint32_t Unlit = Render::SceneFeature::DebugUnlit;
-                static const std::array<FeatureSet, 23> all{ {
+                static const std::array<FeatureSet, 24> all{ {
                     { "baseline" },
                     { .mName = "shadows-pcf", .mShadowFilter = 1 },
                     { .mName = "shadows-hard", .mShadowFilter = 0 },
@@ -300,6 +302,7 @@ namespace MWRender
                     { .mName = "far-cascade-every-frame", .mFarCascadeReuse = 0 },
                     { .mName = "grass-cull-off", .mGrassCull = 0 },
                     { .mName = "resting-casters-off", .mRestingCasters = 0 },
+                    { .mName = "serial-states", .mParallelStates = 0 },
                     { .mName = "no-chunks", .mLeftOut = Mask_Static },
                     { .mName = "no-objects", .mLeftOut = Mask_Object },
                     { .mName = "no-actors", .mLeftOut = Mask_Actor },
@@ -2750,6 +2753,11 @@ namespace MWRender
             bool mShadowsPrepared = false;
             bool mStreamedDraw = false;
             std::uint64_t mDrawFrame = 0;
+            // Its applyState is done for this frame (applyStates).
+            std::uint64_t mAppliedFrame = 0;
+            // The texture that rockTexture was last asked about.
+            std::string mRockName;
+            bool mRock = false;
             std::array<std::uint64_t, 2> mImagesPlannedFrame{};
             std::uint64_t mTexturesFrame = 0;
             // All colour channels masked off (GL occlusion-query proxies).
@@ -3137,7 +3145,12 @@ namespace MWRender
             const auto& resolved = cached.mState;
             const auto& textures = materialTextures(cached);
             auto& draw = cached.mDraw;
-            applyState(draw, resolved);
+            // Once only: what follows changes it.
+            if (std::exchange(cached.mAppliedFrame, 0) != mSerial)
+            {
+                draw = {};
+                applyState(draw, resolved);
+            }
             cached.mLightsPrepared = false;
             cached.mShadowsPrepared = false;
             cached.mLights.reset();
@@ -3183,7 +3196,17 @@ namespace MWRender
                 auto* image = dynamic_cast<const osg::Texture2D*>(
                     resolved.getTextureAttribute(*diffuseUnit, osg::StateAttribute::TEXTURE));
                 draw.mTexture = texture(image, false, mStreamMaterialTextures && !water);
-                draw.mCraggy = image && image->getImage() && rockTexture(image->getImage()->getFileName());
+                if (image && image->getImage())
+                {
+                    if (const auto& name = image->getImage()->getFileName(); cached.mRockName != name)
+                    {
+                        cached.mRockName = name;
+                        cached.mRock = rockTexture(name);
+                    }
+                    draw.mCraggy = cached.mRock;
+                }
+                else
+                    draw.mCraggy = false;
                 cached.mEffectKind
                     = draw.mBlend != Render::BlendMode::Opaque && !water ? effectKind(image) : EffectKind::Unknown;
                 cached.mMagicForm
@@ -3370,16 +3393,50 @@ namespace MWRender
             auto& entry = mBindings[local];
             if (entry.mSource.get() != local || entry.mFrame != mSerial)
             {
-                RenderAssets::collectNativeBindings(*local, mBindingScratch);
-                if (entry.mSource.get() != local || entry.mBindings != mBindingScratch)
+                const bool collected = entry.mCollectedFrame == mSerial && entry.mSource.get() == local;
+                auto& bindings = collected ? entry.mCollected : mBindingScratch;
+                if (!collected)
+                    RenderAssets::collectNativeBindings(*local, bindings);
+                if (collected ? entry.mChanged : entry.mSource.get() != local || entry.mBindings != bindings)
                 {
-                    entry.mBindings.swap(mBindingScratch);
+                    entry.mBindings.swap(bindings);
                     entry.mSource = local;
                     entry.mRevision = ++mBindingRevision;
                 }
                 entry.mFrame = mSerial;
+                mBindingsNow.push_back(&entry);
             }
             return entry.mRevision;
+        }
+
+        // Most state sets are those of the last frame: compare their bindings
+        // on the worker threads before bindingRevision asks for them.
+        void collectBindings()
+        {
+            constexpr std::size_t Chunk = 32;
+            mBindingsBefore.swap(mBindingsNow);
+            mBindingsNow.clear();
+            // Records are kept for longer than one unused frame.
+            if (mFeatures.mParallelStates == 0 || !mAssetWorkers.workerCount()
+                || std::exchange(mBindingsSerial, mSerial) + 1 != mSerial)
+                return;
+            mAssetWorkers.run(
+                (mBindingsBefore.size() + Chunk - 1) / Chunk,
+                [](void* context, std::size_t chunk) {
+                    auto& owner = *static_cast<Impl*>(context);
+                    const auto end = std::min(owner.mBindingsBefore.size(), (chunk + 1) * Chunk);
+                    for (std::size_t i = chunk * Chunk; i < end; ++i)
+                    {
+                        auto& entry = *owner.mBindingsBefore[i];
+                        osg::ref_ptr<const osg::StateSet> source;
+                        if (!entry.mSource.lock(source))
+                            continue;
+                        RenderAssets::collectNativeBindings(*source, entry.mCollected);
+                        entry.mChanged = entry.mCollected != entry.mBindings;
+                        entry.mCollectedFrame = owner.mSerial;
+                    }
+                },
+                this);
         }
 
         // Resolved state is keyed by the chain of state sets, not by the cull
@@ -3872,7 +3929,6 @@ namespace MWRender
                 }
                 if (!shadowSolid && (cached.mDrawFrame != mSerial || cached.mStreamedDraw != mStreamMaterialTextures))
                 {
-                    cached.mDraw = {};
                     prepareDraw(cached);
                     cached.mDrawFrame = mSerial;
                     cached.mStreamedDraw = mStreamMaterialTextures;
@@ -4563,10 +4619,7 @@ namespace MWRender
                     return queueBlock(*block, leaf, plan);
             if ((!geometry || !geometry->getVertexArray()) && !particle)
                 return;
-            State& cached = resolvedState ? *resolvedState : [&]() -> State& {
-                PrepareTimer timer{ mPrepare.mStateResolve };
-                return state(leaf._parent);
-            }();
+            State& cached = resolvedState ? *resolvedState : state(leaf._parent);
             const auto& resolved = cached.mState;
             if (!mShadowCasting && invisible(cached))
                 return; // GL occlusion-query proxies have no visible output.
@@ -4642,7 +4695,6 @@ namespace MWRender
                         for (const auto* map : pbrInputs(cached).mMaps)
                             planTexture(map, mStreamMaterialTextures);
                     const auto uv = materialTextures(cached).mDiffuse.value_or(0);
-                    PrepareTimer timer{ mPrepare.mGeometryPlan };
                     // GPU-skinned rigs need no CPU vertex stream.
                     if (!gpuSkinned)
                         mesh = &planMesh(*geometry, uv);
@@ -4731,7 +4783,6 @@ namespace MWRender
                         continue;
                     if (stateGraph != entry->_parent)
                     {
-                        PrepareTimer timer{ mPrepare.mStateResolve };
                         graphState = &state(entry->_parent);
                         stateGraph = entry->_parent;
                     }
@@ -5269,6 +5320,46 @@ namespace MWRender
             std::rotate(sky, world, end);
         }
 
+        // The values of the materials of this frame, on the worker threads.
+        void applyStates()
+        {
+            constexpr std::size_t Chunk = 16;
+            if (mFeatures.mParallelStates == 0 || !mAssetWorkers.workerCount())
+                return;
+            mStateJobs.clear();
+            for (std::size_t i = 0; i < mViewCount; ++i)
+                for (const auto& request : mViews[i].mScenePlan.mLeaves)
+                    if (auto& cached = *request.mState;
+                        !request.mShadowSolid && !request.mBlock && cached.mAppliedFrame != mSerial)
+                    {
+                        cached.mAppliedFrame = mSerial;
+                        // Fills what the states below share, before they do.
+                        cached.mState.prepareNativeUniforms();
+                        mStateJobs.push_back(&cached);
+                    }
+            mAssetWorkers.run(
+                (mStateJobs.size() + Chunk - 1) / Chunk,
+                [](void* context, std::size_t chunk) {
+                    auto& owner = *static_cast<Impl*>(context);
+                    const auto end = std::min(owner.mStateJobs.size(), (chunk + 1) * Chunk);
+                    for (std::size_t i = chunk * Chunk; i < end; ++i)
+                    {
+                        auto& cached = *owner.mStateJobs[i];
+                        try
+                        {
+                            cached.mDraw = {};
+                            owner.applyState(cached.mDraw, cached.mState);
+                        }
+                        catch (...)
+                        {
+                            // Again in prepareDraw, which knows whose it is.
+                            cached.mAppliedFrame = 0;
+                        }
+                    }
+                },
+                this);
+        }
+
         void prepareViews()
         {
             {
@@ -5327,6 +5418,7 @@ namespace MWRender
                         Log(Debug::Warning) << "Vulkan terrain composite: " << error.what();
                 }
             }
+            applyStates();
             for (std::size_t i = 0; i < mViewCount; ++i)
             {
                 auto& view = mViews[i];
@@ -6727,8 +6819,6 @@ namespace MWRender
                                     << "ms), native states=" << mPrepare.mStateBindings
                                     << ", transforms=" << mPrepare.mTransforms;
                 Log(Debug::Warning) << "Vulkan scene CPU detail (nested): plan=" << mPrepare.mPlan
-                                    << "ms state=" << mPrepare.mStateResolve
-                                    << "ms geometry plan=" << mPrepare.mGeometryPlan
                                     << "ms assembly=" << mPrepare.mAssembly << "ms material=" << mPrepare.mMaterials
                                     << "ms transform=" << mPrepare.mTransformWork << "ms";
                 logMeshConversion(Debug::Warning, true);
@@ -7036,6 +7126,7 @@ namespace MWRender
                 PrepareTimer timer{ mPrepare.mScene };
                 {
                     PrepareTimer planning{ mPrepare.mPlan };
+                    collectBindings();
                     for (std::size_t i = 0; i < mViewCount; ++i)
                         planView(mViews[i]);
                     planPointShadows();
@@ -7675,10 +7766,18 @@ namespace MWRender
             osg::observer_ptr<const osg::StateSet> mSource;
             RenderAssets::NativeBindings mBindings;
             std::uint64_t mFrame = 0, mRevision = 0;
+            // Read again by collectBindings: for which frame, and what of it is new.
+            RenderAssets::NativeBindings mCollected;
+            std::uint64_t mCollectedFrame = 0;
+            bool mChanged = false;
         };
         std::unordered_map<const osg::StateSet*, BindingRecord> mBindings;
         RenderAssets::NativeBindings mBindingScratch;
+        // Records the last frame used, and this one.
+        std::vector<BindingRecord*> mBindingsBefore, mBindingsNow;
+        std::vector<State*> mStateJobs;
         std::uint64_t mBindingRevision = 0;
+        std::uint64_t mBindingsSerial = 0;
         Render::FrameCache<ProjectionKey, Projection, ProjectionHash> mProjections;
         Render::FrameCache<TransformKey, Transform, TransformHash> mTransforms;
         // precomputeTransforms scratch.
