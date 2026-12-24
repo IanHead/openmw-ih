@@ -12,6 +12,7 @@ add_library(openmw-renderer-vulkan MODULE
     skinning.inl
     check.hpp pipelineworker.hpp
     clusteredlighting.cpp clusteredlighting.hpp
+    instanceculling.cpp instanceculling.hpp
     memory.cpp memory.hpp
     module.cpp
 )
@@ -90,7 +91,7 @@ endforeach()
 # Compute passes: FSR input preparation, GPU occlusion depth reduction, skinning,
 # clustered light binning, ambient occlusion and the physical sky's tables.
 foreach(compute fsrprepare occlusiondepth skinning clusterlights ambientocclusion ambientocclusionfilter
-        skytransmittance skyview skyrays distantland ripples)
+        skytransmittance skyview skyrays distantland ripples cullinstances)
     set(compute_output "${vulkan_resource_root}/resources/shaders/vulkan/${compute}.comp.spv")
     add_custom_command(OUTPUT "${compute_output}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${vulkan_resource_root}/resources/shaders/vulkan"

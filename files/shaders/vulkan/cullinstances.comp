@@ -1,0 +1,57 @@
+#version 450
+
+// Picks the placements of one hardware-instanced draw (grass) that can be seen,
+// packs them together and counts them into the draw's indirect command
+// (instanceculling.cpp). Everything is tested in the model space of the draw.
+layout(local_size_x = 64) in;
+
+// Render::MeshInstance: three rows of an affine matrix.
+layout(std430, set = 0, binding = 0) readonly buffer Placements { vec4 rows[]; } placements;
+layout(std430, set = 0, binding = 1) writeonly buffer Visible { vec4 rows[]; } visible;
+// VkDrawIndexedIndirectCommand: five words, the second one the instance count.
+layout(std430, set = 0, binding = 2) buffer Commands { uint words[]; } commands;
+
+layout(push_constant) uniform Job
+{
+    mat4 clipFromModel;
+    // Bounding sphere of the mesh itself.
+    vec4 sphere;
+    // xyz: the eye; w: how far away a placement may be, 0 for any distance.
+    vec4 eye;
+    // First row of the placements, their number, first row to write, command.
+    uvec4 range;
+    // How far wind and feet can move a vertex.
+    float margin;
+} job;
+
+void main()
+{
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= job.range.y)
+        return;
+    uint source = job.range.x + index * 3u;
+    vec4 row0 = placements.rows[source];
+    vec4 row1 = placements.rows[source + 1u];
+    vec4 row2 = placements.rows[source + 2u];
+
+    // The same test as in basic.vert, which would collapse the placement.
+    if (job.eye.w > 0.0 && distance(vec3(row0.w, row1.w, row2.w), job.eye.xyz) > job.eye.w)
+        return;
+
+    vec4 local = vec4(job.sphere.xyz, 1.0);
+    vec4 center = vec4(dot(row0, local), dot(row1, local), dot(row2, local), 1.0);
+    // A rotation times a uniform scale: any row has the length of the scale.
+    float radius = job.sphere.w * length(row0.xyz) + job.margin;
+
+    mat4 rows = transpose(job.clipFromModel);
+    vec4 planes[6] = vec4[6](rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[2],
+        rows[3] - rows[2]);
+    for (int i = 0; i < 6; ++i)
+        if (dot(planes[i], center) < -radius * length(planes[i].xyz))
+            return;
+
+    uint slot = job.range.z + atomicAdd(commands.words[job.range.w * 5u + 1u], 1u) * 3u;
+    visible.rows[slot] = row0;
+    visible.rows[slot + 1u] = row1;
+    visible.rows[slot + 2u] = row2;
+}

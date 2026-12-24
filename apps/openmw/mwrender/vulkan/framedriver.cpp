@@ -262,6 +262,8 @@ namespace MWRender
             int mCasterCull = -1;
             // 0: render the far sun cascade every frame.
             int mFarCascadeReuse = -1;
+            // 0: draw every placement of a grass chunk in view.
+            int mGrassCull = -1;
             // Render::SceneFeature debug bits.
             std::uint32_t mDebug = 0;
         };
@@ -278,7 +280,7 @@ namespace MWRender
             {
                 constexpr std::uint32_t NoSun = Render::SceneFeature::DebugNoSunShadows;
                 constexpr std::uint32_t Unlit = Render::SceneFeature::DebugUnlit;
-                static const std::array<FeatureSet, 17> all{ {
+                static const std::array<FeatureSet, 18> all{ {
                     { "baseline" },
                     { .mName = "shadows-pcf", .mShadowFilter = 1 },
                     { .mName = "shadows-hard", .mShadowFilter = 0 },
@@ -291,6 +293,7 @@ namespace MWRender
                     { .mName = "point-shadows-off", .mPointShadows = 0 },
                     { .mName = "caster-cull-off", .mCasterCull = 0 },
                     { .mName = "far-cascade-every-frame", .mFarCascadeReuse = 0 },
+                    { .mName = "grass-cull-off", .mGrassCull = 0 },
                     { .mName = "unlit", .mParallax = 0, .mDebug = Unlit | NoSun },
                     { .mName = "gl-equivalent-classic", .mShadowFilter = 1, .mParallax = 0, .mPbr = 0,
                         .mTerrainBlend = 0, .mPointShadows = 0 },
@@ -2173,6 +2176,22 @@ namespace MWRender
         }
 
         // Placements of a hardware-instanced geometry, uploaded once.
+        // Of the vertices themselves: the bound of the geometry holds all placements.
+        static Render::InstanceBounds instanceBounds(const osg::Geometry& geometry)
+        {
+            const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry.getVertexArray());
+            if (!vertices || vertices->empty())
+                return {};
+            osg::BoundingBox box;
+            for (const auto& vertex : *vertices)
+                box.expandBy(vertex);
+            const osg::Vec3f center = box.center();
+            float radius2 = 0;
+            for (const auto& vertex : *vertices)
+                radius2 = std::max(radius2, (vertex - center).length2());
+            return { { center.x(), center.y(), center.z() }, std::sqrt(radius2) * 1.001f + 0.01f, box.zMax() };
+        }
+
         Render::InstanceHandle instances(GpuMesh& mesh, const osg::Geometry& geometry)
         {
             std::size_t revision = geometry.getNumPrimitiveSets() && geometry.getPrimitiveSet(0)
@@ -2192,7 +2211,7 @@ namespace MWRender
                 try
                 {
                     const auto placements = RenderAssets::OsgImporter::importInstances(geometry);
-                    set->mHandle = backend().createInstances(placements);
+                    set->mHandle = backend().createInstances(placements, instanceBounds(geometry));
                     set->mResidency.set(placements.size() * sizeof(Render::MeshInstance));
                     ++mMeshChanges;
                 }
@@ -2280,6 +2299,7 @@ namespace MWRender
                 value->mFadeEnd = distance;
                 value->mStompMode = static_cast<std::uint8_t>(Settings::groundcover().mStompMode.get());
                 value->mStompIntensity = static_cast<std::uint8_t>(Settings::groundcover().mStompIntensity.get());
+                value->mCullInstances = mFeatures.mGrassCull != 0 && Settings::groundcover().mVulkanGpuCulling;
                 value->mNaturalLight = mPbrActive && Settings::groundcover().mVulkanNaturalLighting;
                 mGroundcoverState = std::move(value);
                 mGroundcoverFrame = mSerial;

@@ -319,6 +319,15 @@ namespace Render
     };
     static_assert(sizeof(MeshInstance) == 48);
 
+    // Of the instanced mesh itself, before it is placed: bounding sphere and
+    // highest vertex. No radius: unknown, and its placements are never culled.
+    struct InstanceBounds
+    {
+        std::array<float, 3> mCenter{};
+        float mRadius = 0;
+        float mTop = 0;
+    };
+
     // Animation and distance fade shared by a frame's groundcover (grass),
     // following OpenMW's groundcover shader: wind harmonics by world position
     // and time, bending away from the player, and a fade to nothing at the
@@ -340,6 +349,8 @@ namespace Render
         std::uint8_t mStompIntensity = 0;
         // Light it in linear space, like the surfaces around it.
         bool mNaturalLight = false;
+        // A compute pass leaves out the placements that cannot be seen.
+        bool mCullInstances = false;
     };
 
     enum class BlendMode : std::uint8_t
@@ -1221,7 +1232,7 @@ namespace Render
         // Immutable per-instance placements for Draw::mInstances; available
         // when DeviceInfo::mInstancing is set. Submitted frames retain their
         // storage after release.
-        virtual InstanceHandle createInstances(std::span<const MeshInstance>)
+        virtual InstanceHandle createInstances(std::span<const MeshInstance>, const InstanceBounds& = {})
         {
             throw std::runtime_error("This renderer does not support hardware instancing");
         }
@@ -1270,7 +1281,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 52;
+    inline constexpr std::uint32_t BackendAbi = 53;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

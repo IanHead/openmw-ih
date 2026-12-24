@@ -25,6 +25,7 @@ namespace Settings
         SettingValue<int> mStompIntensity{ mIndex, "Groundcover", "stomp intensity",
             makeEnumSanitizerInt({ 0, 1, 2 }) };
         SettingValue<bool> mPointLighting{ mIndex, "Groundcover", "point lighting" };
+        SettingValue<bool> mVulkanGpuCulling{ mIndex, "Groundcover", "vulkan gpu culling" };
         SettingValue<bool> mVulkanNaturalLighting{ mIndex, "Groundcover", "vulkan natural lighting" };
     };
 }

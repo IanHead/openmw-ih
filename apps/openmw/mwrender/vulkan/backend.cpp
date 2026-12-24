@@ -2,6 +2,7 @@
 
 #include "check.hpp"
 #include "clusteredlighting.hpp"
+#include "instanceculling.hpp"
 #include "memory.hpp"
 #include "pipelineworker.hpp"
 
@@ -231,6 +232,7 @@ namespace MWRender::Vulkan
             std::shared_ptr<GeometryBuffer> mBuffer;
             std::uint32_t mCount = 0;
             std::optional<std::size_t> mUpload;
+            Render::InstanceBounds mBounds;
         };
 
         struct DescriptorPage
@@ -449,6 +451,12 @@ namespace MWRender::Vulkan
             // instance-rate vertex stream by hardware-instanced draws.
             std::unique_ptr<Buffer> mInstancedDraws;
             std::size_t mInstancedDrawCapacity = 0;
+            // What InstanceCullPipeline leaves of the placements, and one
+            // indirect command for each instanced draw it handles.
+            std::unique_ptr<Buffer> mVisibleInstances;
+            std::size_t mVisibleInstanceCapacity = 0;
+            std::unique_ptr<Buffer> mInstanceCommands;
+            std::size_t mInstanceCommandCapacity = 0;
             std::unique_ptr<Buffer> mLightUpload;
             std::unique_ptr<Buffer> mLights;
             std::size_t mLightCapacity = 0;
@@ -700,6 +708,11 @@ namespace MWRender::Vulkan
             VkDeviceSize mInstanceBinding = 0;
             std::uint32_t mInstanceCount = 0;
             std::uint32_t mInstancedRecord = 0;
+            const InstanceSet* mInstanceSet = nullptr;
+            // Drawn with this command of the frame's mInstanceCommands, from
+            // the placements left at mVisibleFirst.
+            std::optional<std::uint32_t> mInstanceCommand;
+            std::uint32_t mVisibleFirst = 0;
             // View distance of the model origin (sortableDepth), ordering
             // reorderable opaque draws front to back.
             std::uint32_t mSortDepth = 0;
@@ -1022,7 +1035,8 @@ namespace MWRender::Vulkan
             }
             void releaseMesh(Render::MeshHandle mesh) override;
             void releaseTexture(Render::TextureHandle texture) override;
-            Render::InstanceHandle createInstances(std::span<const Render::MeshInstance> instances) override;
+            Render::InstanceHandle createInstances(
+                std::span<const Render::MeshInstance> instances, const Render::InstanceBounds& bounds) override;
             void releaseInstances(Render::InstanceHandle instances) override;
             bool render(std::span<const Render::Draw> draws, const std::array<float, 4>& clearColor) override;
             bool renderPasses(std::span<const Render::Pass> passes) override;
@@ -1409,6 +1423,10 @@ namespace MWRender::Vulkan
             std::vector<std::uint32_t> mDrawLightOffsets;
             // Clustered lighting (Render::ClusteredLightSet) for this frame.
             std::unique_ptr<ClusterPipeline> mClusterPipeline;
+            std::unique_ptr<InstanceCullPipeline> mInstanceCull;
+            std::vector<InstanceCullPipeline::Item> mInstanceCullItems;
+            std::vector<VkDrawIndexedIndirectCommand> mInstanceCullCommands;
+            void prepareInstanceCulling(Frame& frame);
             const Render::ClusteredLightSet* mClusterSet = nullptr;
             std::optional<ClusterFrame> mClusterFrame;
             void ensureClusterBuffers(Frame& frame);
@@ -1579,6 +1597,7 @@ namespace MWRender::Vulkan
                 destroyRipples();
                 destroyPhysicalSky();
                 mClusterPipeline.reset();
+                mInstanceCull.reset();
                 savePipelineCache();
                 // All submissions are complete and these pools/blocks are
                 // about to be destroyed in bulk. Avoid thousands of individual
@@ -2591,7 +2610,7 @@ namespace MWRender::Vulkan
             buffer->mRange = mGeometryPages.allocate(size, alignment, [&](VkDeviceSize capacity) {
                 return createBuffer(capacity,
                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
-                        | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                        | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                     MemoryKind::Geometry);
             });
             return buffer;
@@ -6077,7 +6096,8 @@ namespace MWRender::Vulkan
             cancelUpload(resource->mIndexUpload);
         }
 
-        Render::InstanceHandle VulkanBackend::createInstances(std::span<const Render::MeshInstance> instances)
+        Render::InstanceHandle VulkanBackend::createInstances(
+            std::span<const Render::MeshInstance> instances, const Render::InstanceBounds& bounds)
         {
             if (!mInfo.mInstancing)
                 throw std::runtime_error("This Vulkan device does not support hardware instancing");
@@ -6085,6 +6105,7 @@ namespace MWRender::Vulkan
                 throw std::invalid_argument("Vulkan instance set requires a nonempty 32-bit instance count");
             auto set = std::make_shared<InstanceSet>();
             set->mCount = static_cast<std::uint32_t>(instances.size());
+            set->mBounds = bounds;
             set->mBuffer = allocateGeometry(instances.size_bytes(), 16);
             auto staging = stage(std::as_bytes(instances));
             Render::reserveFor(mPendingUploads, mPendingUploads.size() + 1);
@@ -6989,6 +7010,10 @@ namespace MWRender::Vulkan
                 ensureInstancedModule(false);
                 if (mOptions.mPbr)
                     ensureInstancedModule(true);
+                if (!mInstanceCull)
+                    mInstanceCull = std::make_unique<InstanceCullPipeline>(mDevice);
+                mInstanceCull->ensure(mPipelineCache, FramesInFlight,
+                    [&] { return readShader(mOptions.mShaderPath / "cullinstances.comp.spv"); });
             }
 
             auto jobs = std::make_shared<PrecompileJobs>();
@@ -7367,6 +7392,70 @@ namespace MWRender::Vulkan
             {
                 frame.mResources.push_back(buffer);
                 buffer->mLastSubmission = mSubmission;
+            }
+        }
+
+        // Chooses the instanced draws whose placements the GPU sorts out, and
+        // makes room for what is left of them.
+        void VulkanBackend::prepareInstanceCulling(Frame& frame)
+        {
+            mInstanceCullItems.clear();
+            mInstanceCullCommands.clear();
+            std::size_t visible = 0;
+            std::vector<VkBuffer> pages;
+            for (std::size_t i = 0; i < mFrameDraws.size(); ++i)
+            {
+                const auto& draw = *mFrameDraws[i];
+                auto& prepared = mPrepared[i];
+                if (!prepared.mInstanceCount || !draw.mGroundcover || !draw.mGroundcover->mCullInstances)
+                    continue;
+                if (!mInstanceCull)
+                    mInstanceCull = std::make_unique<InstanceCullPipeline>(mDevice);
+                if (!mInstanceCull->ensure(mPipelineCache, FramesInFlight,
+                        [&] { return readShader(mOptions.mShaderPath / "cullinstances.comp.spv"); }))
+                    return;
+                auto job = prepareInstanceCull(draw, prepared.mInstanceSet->mBounds);
+                const auto row = prepared.mInstanceBinding / 16;
+                // All of a page is bound: it must not be larger than a binding may be.
+                if (!job || (visible + prepared.mInstanceCount) * sizeof(Render::MeshInstance)
+                        > mProperties.limits.maxStorageBufferRange
+                    || prepared.mInstanceBinding + VkDeviceSize{ prepared.mInstanceCount } * sizeof(Render::MeshInstance)
+                        > mProperties.limits.maxStorageBufferRange
+                    || prepared.mInstanceBinding % 16 != 0
+                    || (prepared.mInstanceCount + 63) / 64 > mProperties.limits.maxComputeWorkGroupCount[0])
+                    continue;
+                if (std::find(pages.begin(), pages.end(), prepared.mInstanceBuffer) == pages.end())
+                {
+                    if (pages.size() == InstanceCullPipeline::MaxPages)
+                        continue;
+                    pages.push_back(prepared.mInstanceBuffer);
+                }
+                prepared.mInstanceCommand = static_cast<std::uint32_t>(mInstanceCullCommands.size());
+                prepared.mVisibleFirst = static_cast<std::uint32_t>(visible);
+                job->mRange = { static_cast<std::uint32_t>(row), prepared.mInstanceCount,
+                    static_cast<std::uint32_t>(visible * 3), *prepared.mInstanceCommand };
+                mInstanceCullItems.push_back({ *job, prepared.mInstanceBuffer });
+                mInstanceCullCommands.push_back(
+                    { prepared.mIndexCount, 0, prepared.mFirstIndex, prepared.mBaseVertex, 0 });
+                visible += prepared.mInstanceCount;
+            }
+            if (visible > frame.mVisibleInstanceCapacity)
+            {
+                const auto capacity
+                    = std::max(visible, std::max(std::size_t{ 4096 }, frame.mVisibleInstanceCapacity * 3 / 2));
+                frame.mVisibleInstances = createBuffer(capacity * sizeof(Render::MeshInstance),
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, MemoryKind::Geometry);
+                frame.mVisibleInstanceCapacity = capacity;
+            }
+            if (mInstanceCullCommands.size() > frame.mInstanceCommandCapacity)
+            {
+                const auto capacity = std::max(
+                    mInstanceCullCommands.size(), std::max(std::size_t{ 256 }, frame.mInstanceCommandCapacity * 2));
+                frame.mInstanceCommands = createBuffer(capacity * sizeof(VkDrawIndexedIndirectCommand),
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT
+                        | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                    MemoryKind::Geometry);
+                frame.mInstanceCommandCapacity = capacity;
             }
         }
 
@@ -8119,6 +8208,7 @@ namespace MWRender::Vulkan
                         prepared.mInstanceBinding = placements->mRange.offset();
                         prepared.mInstanceCount = (*instanceSet)->mCount;
                         prepared.mInstancedRecord = instancedDraws++;
+                        prepared.mInstanceSet = instanceSet->get();
                     }
                 }
                 mPrepared.back().mTerrainLayer = draw.mTerrainLayer;
@@ -8202,6 +8292,7 @@ namespace MWRender::Vulkan
                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, MemoryKind::Upload);
                 frame.mInstancedDrawCapacity = capacity;
             }
+            prepareInstanceCulling(frame);
             if (mGroupDraws && mMultiDrawIndirect && draws.size() + prepassDraws > frame.mIndirectCapacity)
             {
                 // Every logical draw is covered by exactly one command, and
@@ -8508,6 +8599,13 @@ namespace MWRender::Vulkan
                 vkCmdResetQueryPool(frame.mCommands, frame.mQueries, 0, TimingQueries);
             recordUploads(frame, draws.size() * sizeof(InstanceData), mLightData.size() * sizeof(Render::PointLight));
             recordSkinning(frame);
+            if (!mInstanceCullItems.empty())
+            {
+                const auto timing = beginTiming(frame, "Grass culling");
+                mInstanceCull->record(frame.mCommands, mFrameIndex, mInstanceCullItems, mInstanceCullCommands,
+                    frame.mVisibleInstances->mBuffer, frame.mInstanceCommands->mBuffer);
+                endTiming(frame, timing);
+            }
             if (mClusterFrame && frame.mLights)
             {
                 const auto timing = beginTiming(frame, "Clustered lights");
@@ -9302,12 +9400,21 @@ namespace MWRender::Vulkan
                     {
                         // One draw for every placement. gl_InstanceIndex counts
                         // placements, so the draw's record names its InstanceData.
-                        const std::array buffers{ draw.mInstanceBuffer, frame.mInstancedDraws->mBuffer };
-                        const std::array<VkDeviceSize, 2> offsets{ draw.mInstanceBinding,
+                        const std::array buffers{ draw.mInstanceCommand ? frame.mVisibleInstances->mBuffer
+                                                                        : draw.mInstanceBuffer,
+                            frame.mInstancedDraws->mBuffer };
+                        const std::array<VkDeviceSize, 2> offsets{ draw.mInstanceCommand
+                                ? VkDeviceSize{ draw.mVisibleFirst } * sizeof(Render::MeshInstance)
+                                : draw.mInstanceBinding,
                             VkDeviceSize{ draw.mInstancedRecord } * sizeof(InstancedDrawRecord) };
                         vkCmdBindVertexBuffers(frame.mCommands, 1, 2, buffers.data(), offsets.data());
-                        vkCmdDrawIndexed(frame.mCommands, draw.mIndexCount, draw.mInstanceCount, draw.mFirstIndex,
-                            draw.mBaseVertex, 0);
+                        if (draw.mInstanceCommand)
+                            vkCmdDrawIndexedIndirect(frame.mCommands, frame.mInstanceCommands->mBuffer,
+                                VkDeviceSize{ *draw.mInstanceCommand } * sizeof(VkDrawIndexedIndirectCommand), 1,
+                                sizeof(VkDrawIndexedIndirectCommand));
+                        else
+                            vkCmdDrawIndexed(frame.mCommands, draw.mIndexCount, draw.mInstanceCount, draw.mFirstIndex,
+                                draw.mBaseVertex, 0);
                         ++mDrawStats.mStateBinds;
                         ++mDrawStats.mDrawCalls;
                         position = end;

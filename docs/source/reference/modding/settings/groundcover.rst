@@ -118,3 +118,12 @@ Groundcover Settings
 
    Vulkan only, with ``native pbr``. Grass takes light as the ground under it does, darker between
    its roots, and glows a little where the sun shines through it. False lights it as OpenGL does.
+
+.. omw-setting::
+   :title: vulkan gpu culling
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan only. A compute pass leaves out each plant that is out of view, instead of drawing every plant of
+   a patch of which some is in view. The picture is the same.
