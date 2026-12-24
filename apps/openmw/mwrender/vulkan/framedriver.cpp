@@ -6705,9 +6705,11 @@ namespace MWRender
                         static_cast<double>(MWBase::Environment::get().getWorld()->getWindSpeed()), 0.0, 1.0);
                 if (mFrameExterior)
                 {
-                    // The way ash and blight storms blow.
-                    osg::Vec3d way(MWBase::Environment::get().getWorld()->getStormDirection());
-                    way.z() = 0;
+                    // The way ash and blight storms blow, in any weather: away from
+                    // Red Mountain (scripts/omw/weather.lua).
+                    const auto* at
+                        = MWBase::Environment::get().getWorld()->getPlayerPtr().getRefData().getPosition().pos;
+                    osg::Vec3d way(at[0] - 25000.0, at[1] - 70000.0, 0);
                     if (way.normalize() > 1e-3)
                         mFrameWindWay = way;
                 }
