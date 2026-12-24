@@ -62,6 +62,10 @@ namespace Settings
         SettingValue<bool> mSmoothMovement{ mIndex, "Game", "smooth movement" };
         SettingValue<float> mSmoothMovementPlayerTurningDelay{ mIndex, "Game", "smooth movement player turning delay",
             makeMaxSanitizerFloat(0.01f) };
+        SettingValue<float> mPlayerMomentum{ mIndex, "Game", "player momentum", makeClampSanitizerFloat(0, 3) };
+        SettingValue<bool> mFixedPlayerSpeed{ mIndex, "Game", "fixed player speed" };
+        SettingValue<float> mFixedPlayerRunSpeed{ mIndex, "Game", "fixed player run speed",
+            makeClampSanitizerFloat(100, 1000) };
         SettingValue<bool> mNPCsAvoidCollisions{ mIndex, "Game", "NPCs avoid collisions" };
         SettingValue<bool> mNPCsGiveWay{ mIndex, "Game", "NPCs give way" };
         SettingValue<bool> mSwimUpwardCorrection{ mIndex, "Game", "swim upward correction" };

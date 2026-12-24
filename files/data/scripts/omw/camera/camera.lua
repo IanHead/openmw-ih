@@ -66,6 +66,7 @@ local noModeControl = {}
 local noStandingPreview = {}
 local noHeadBobbing = {}
 local noZoom = {}
+camera._allowViewBob(true)
 
 local function init()
     camera.setFieldOfView(camera.getBaseFieldOfView())
@@ -234,7 +235,7 @@ local function onFrame(dt)
     end
 
     third_person.update(dt, smoothedSpeed)
-    if not next(noHeadBobbing) then head_bobbing.update(dt, smoothedSpeed) end
+    if not next(noHeadBobbing) and not camera._isViewBobActive() then head_bobbing.update(dt, smoothedSpeed) end
     if slowViewChange then
         local maxIncrease = dt * (100 + third_person.baseDistance)
         camera.setPreferredThirdPersonDistance(
@@ -301,15 +302,21 @@ return {
         --- Whether head bobbing is enabled.
         -- @function [parent=#Camera] isHeadBobbingEnabled
         -- @return #boolean
-        isHeadBobbingEnabled = function() return head_bobbing.enabled and not next(noHeadBobbing) end,
+        isHeadBobbingEnabled = function() return (head_bobbing.enabled or camera._isViewBobActive()) and not next(noHeadBobbing) end,
         --- Disable with (optional) tag until the corresponding enable function is called with the same tag.
         -- @function [parent=#Camera] disableHeadBobbing
         -- @param #string tag (optional, empty string by default) Will be disabled until the enabling function is called with the same tag
-        disableHeadBobbing = function(tag) noHeadBobbing[tag or ''] = true end,
+        disableHeadBobbing = function(tag)
+            noHeadBobbing[tag or ''] = true
+            camera._allowViewBob(false)
+        end,
         --- Undo disableHeadBobbing
         -- @function [parent=#Camera] enableHeadBobbing
         -- @param #string tag (optional, empty string by default)
-        enableHeadBobbing = function(tag) noHeadBobbing[tag or ''] = nil end,
+        enableHeadBobbing = function(tag)
+            noHeadBobbing[tag or ''] = nil
+            camera._allowViewBob(not next(noHeadBobbing))
+        end,
 
         --- Whether the built-in zooming is enabled.
         -- @function [parent=#Camera] isZoomEnabled

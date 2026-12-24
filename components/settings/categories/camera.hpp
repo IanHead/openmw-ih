@@ -26,6 +26,14 @@ namespace Settings
         SettingValue<float> mFieldOfView{ mIndex, "Camera", "field of view", makeClampSanitizerFloat(1, 179) };
         SettingValue<float> mFirstPersonFieldOfView{ mIndex, "Camera", "first person field of view",
             makeClampSanitizerFloat(1, 179) };
+        SettingValue<float> mViewBob{ mIndex, "Camera", "view bob", makeClampSanitizerFloat(0, 3) };
+        SettingValue<float> mViewBobHeight{ mIndex, "Camera", "view bob height", makeClampSanitizerFloat(0, 20) };
+        SettingValue<float> mViewBobYaw{ mIndex, "Camera", "view bob yaw", makeClampSanitizerFloat(0, 3) };
+        SettingValue<float> mViewBobPitch{ mIndex, "Camera", "view bob pitch", makeClampSanitizerFloat(0, 3) };
+        SettingValue<float> mViewBobRoll{ mIndex, "Camera", "view bob roll", makeClampSanitizerFloat(0, 5) };
+        SettingValue<float> mViewBobSneaking{ mIndex, "Camera", "view bob sneaking", makeClampSanitizerFloat(0, 2) };
+        SettingValue<float> mViewBobSmoothing{ mIndex, "Camera", "view bob smoothing",
+            makeClampSanitizerFloat(0.01f, 0.3f) };
         SettingValue<bool> mReverseZ{ mIndex, "Camera", "reverse z" };
     };
 }

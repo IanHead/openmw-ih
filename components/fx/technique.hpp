@@ -46,6 +46,8 @@ namespace Fx
             , mInternalDistortion(other.mInternalDistortion)
             , mInternalRainLens(other.mInternalRainLens)
             , mInternalUnderwater(other.mInternalUnderwater)
+            , mInternalMotionBlur(other.mInternalMotionBlur)
+            , mMotionBlurMod(other.mMotionBlurMod)
             , mLightGlow(other.mLightGlow)
             , mRootStateSet(other.mRootStateSet)
         {
@@ -114,6 +116,10 @@ namespace Fx
         bool mInternalRainLens = false;
         // Blur under water (Vulkan renderer): skipped above it.
         bool mInternalUnderwater = false;
+        // Blur of what moves past (Vulkan renderer): skipped while the camera is still.
+        bool mInternalMotionBlur = false;
+        // The shader of the mod "Motion Blur (Dynamic)", which that takes the place of.
+        bool mMotionBlurMod = false;
         // glowflare: the Vulkan renderer may draw the same in its scene.
         bool mLightGlow = false;
 

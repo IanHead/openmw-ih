@@ -5,6 +5,7 @@
 #include <components/misc/mathutil.hpp>
 #include <components/sceneutil/nodecallback.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
+#include <components/settings/values.hpp>
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/windowmanager.hpp"
@@ -14,6 +15,7 @@
 #include "../mwworld/ptr.hpp"
 #include "../mwworld/refdata.hpp"
 
+#include "../mwmechanics/creaturestats.hpp"
 #include "../mwmechanics/movement.hpp"
 
 #include "../mwphysics/raycasting.hpp"
@@ -143,7 +145,35 @@ namespace MWRender
 
         if (!paused)
             updateFocalPointOffset(duration);
+        updateViewBob(duration, paused || wm->isGuiMode());
         updatePosition();
+    }
+
+    bool Camera::isViewBobActive() const
+    {
+        return mViewBobAllowed && Settings::camera().mViewBob > 0;
+    }
+
+    ViewBob::Walk Camera::getWalk() const
+    {
+        const auto& actor = mTrackingPtr.getClass();
+        return { actor.getCurrentSpeed(mTrackingPtr), MWBase::Environment::get().getWorld()->isOnGround(mTrackingPtr),
+            actor.getCreatureStats(mTrackingPtr).getStance(MWMechanics::CreatureStats::Stance_Sneak) };
+    }
+
+    void Camera::footfall(bool left)
+    {
+        if (mMode == Mode::FirstPerson && isViewBobActive() && !mTrackingPtr.isEmpty())
+            mViewBob.footfall(left, getWalk());
+    }
+
+    void Camera::updateViewBob(float duration, bool paused)
+    {
+        if (mMode != Mode::FirstPerson || !isViewBobActive() || mTrackingPtr.isEmpty()
+            || !mTrackingPtr.getClass().isActor())
+            mViewBob.reset();
+        else if (!paused) // Held where it is in a menu, or the view would jump when that closes.
+            mViewBob.update(duration, getWalk());
     }
 
     osg::Vec3d Camera::calculateFirstPersonPosition(const osg::Vec3d& trackedPosition) const
@@ -153,7 +183,7 @@ namespace MWRender
             = Misc::rotateVec2f(osg::Vec2f(mFirstPersonOffset.x(), mFirstPersonOffset.y()), mYaw);
         res.x() += horizontalOffset.x();
         res.y() += horizontalOffset.y();
-        res.z() += mFirstPersonOffset.z();
+        res.z() += mFirstPersonOffset.z() + mViewBob.getHeight();
         return res;
     }
 
@@ -210,8 +240,10 @@ namespace MWRender
 
     osg::Quat Camera::getOrient() const
     {
-        return osg::Quat(mRoll + mExtraRoll, osg::Vec3d(0, 1, 0)) * osg::Quat(mPitch + mExtraPitch, osg::Vec3d(1, 0, 0))
-            * osg::Quat(mYaw + mExtraYaw, osg::Vec3d(0, 0, 1));
+        const osg::Vec3f& bob = mViewBob.getTurn();
+        return osg::Quat(mRoll + mExtraRoll + bob.y(), osg::Vec3d(0, 1, 0))
+            * osg::Quat(mPitch + mExtraPitch + bob.x(), osg::Vec3d(1, 0, 0))
+            * osg::Quat(mYaw + mExtraYaw + bob.z(), osg::Vec3d(0, 0, 1));
     }
 
     void Camera::setMode(Mode newMode, bool force)

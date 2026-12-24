@@ -100,6 +100,18 @@ Camera Settings
    while small values can result in the hands not being visible.
 
 .. omw-setting::
+   :title: view bob
+   :type: float32
+   :range: 0 to 3
+   :default: 1.0
+
+   How much the view bobs with each step in first person; 0 turns it off. It takes the place of the
+   head bobbing of the built-in camera script. A script that calls ``I.Camera.disableHeadBobbing``
+   turns it off as well. ``view bob height`` (4 units), ``view bob yaw`` (0.15 degrees),
+   ``view bob pitch`` (0.1), ``view bob roll`` (0.1), ``view bob sneaking`` (0.6 of it) and
+   ``view bob smoothing`` (0.08 seconds) shape it.
+
+.. omw-setting::
    :title: reverse z
    :type: boolean
    :range: true, false

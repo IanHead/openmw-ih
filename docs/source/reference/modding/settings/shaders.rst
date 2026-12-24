@@ -479,6 +479,23 @@ Shaders Settings
    there, 0 turns it off.
 
 .. omw-setting::
+   :title: vulkan motion blur
+   :type: float32
+   :range: 0 to 3
+   :default: 1.0
+
+   Vulkan renderer only. Blurs the view as the camera turns; 0 turns it off. It takes the place of
+   the shader of the mod "Motion Blur (Dynamic)", which is then skipped.
+
+.. omw-setting::
+   :title: vulkan motion blur movement
+   :type: float32
+   :range: 0 to 1
+   :default: 0.1
+
+   Vulkan renderer only. How much moving about adds to the motion blur.
+
+.. omw-setting::
    :title: vulkan light glow
    :type: float32
    :range: 0 to 2

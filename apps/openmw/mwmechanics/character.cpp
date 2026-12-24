@@ -33,6 +33,7 @@
 #include <components/sceneutil/positionattitudetransform.hpp>
 
 #include "../mwrender/animation.hpp"
+#include "../mwrender/camera.hpp"
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/luamanager.hpp"
@@ -1041,6 +1042,10 @@ namespace MWMechanics
                 }
             }
 
+            if ((soundgen == "left" || soundgen == "right") && mPtr == getPlayer())
+                if (auto* camera = MWBase::Environment::get().getWorld()->getCamera())
+                    camera->footfall(soundgen == "left");
+
             const ESM::RefId sound = charClass.getSoundIdFromSndGen(mPtr, soundgen);
             if (!sound.empty())
             {
@@ -1967,6 +1972,62 @@ namespace MWMechanics
         }
     }
 
+    void CharacterController::resetMomentum()
+    {
+        mMomentum = osg::Vec2f();
+        mAskedVelocity = osg::Vec2f();
+        mActualVelocity = osg::Vec2f();
+        mLastAsked = osg::Vec2f();
+        mLastPosition = mPtr.getRefData().getPosition().asVec3();
+    }
+
+    void CharacterController::updateMomentum(
+        float duration, const osg::Vec2f& wish, float maxSpeed, bool onGround, bool inWater)
+    {
+        if (duration <= 0)
+            return;
+
+        // Nobody keeps pushing with full force against a wall: without this the player would stick to it for a moment.
+        const osg::Vec3f position = mPtr.getRefData().getPosition().asVec3();
+        const osg::Vec3f moved = position - mLastPosition;
+        mLastPosition = position;
+        const float share = 1 - std::exp(-duration / 0.1f);
+        mAskedVelocity += (mLastAsked - mAskedVelocity) * share;
+        mActualVelocity += (osg::Vec2f(moved.x(), moved.y()) / duration - mActualVelocity) * share;
+        if (onGround && mAskedVelocity.length() > 40 && mActualVelocity.length() < 0.5f * mAskedVelocity.length())
+            mMomentum += (mActualVelocity - mMomentum) * std::min(1.f, 10 * duration);
+
+        // Friction and acceleration of Quake, in short steps for the same result at any frame rate.
+        const float heaviness = std::max(0.01f, Settings::game().mPlayerMomentum.get());
+        const float hold = (inWater ? 0.4f : onGround ? 1.f : 0.25f) / heaviness;
+        const float friction = 4 * hold;
+        const float acceleration = 10 * hold;
+        const float wishSpeed = wish.length();
+        // Below this speed friction no longer lessens, for a firm stop. Has to leave the slow the strength to set off.
+        const float stopSpeed = std::min(133.f, 0.4f * (wishSpeed > 0 ? wishSpeed : maxSpeed > 0 ? maxSpeed : 333.f));
+        const int steps = std::clamp(static_cast<int>(std::ceil(duration * 240)), 1, 48);
+        const float step = duration / steps;
+        for (int i = 0; i < steps; ++i)
+        {
+            const float before = mMomentum.length();
+            if (before > 0)
+                mMomentum *= std::max(0.f, before - std::max(before, stopSpeed) * friction * step) / before;
+            if (wishSpeed <= 0)
+                continue;
+            const osg::Vec2f direction = wish / wishSpeed;
+            const float missing = wishSpeed - mMomentum * direction;
+            if (missing > 0)
+                mMomentum += direction * std::min(missing, acceleration * step * wishSpeed);
+            // Quake lets those who turn cleverly outrun themselves. Not here.
+            const float after = mMomentum.length();
+            const float limit = std::max(before, wishSpeed);
+            if (after > limit)
+                mMomentum *= limit / after;
+        }
+        if (wishSpeed <= 0 && mMomentum.length() < 2)
+            mMomentum = osg::Vec2f();
+    }
+
     void CharacterController::update(float duration)
     {
         if (!mAnimation)
@@ -1986,7 +2047,8 @@ namespace MWMechanics
 
         float scale = mPtr.getCellRef().getScale();
 
-        if (!Settings::game().mNormaliseRaceSpeed && cls.isNpc())
+        if (!Settings::game().mNormaliseRaceSpeed && cls.isNpc()
+            && !(isPlayer && Settings::game().mFixedPlayerSpeed))
         {
             const ESM::NPC* npc = mPtr.get<ESM::NPC>()->mBase;
             const ESM::Race* race = world->getStore().get<ESM::Race>().find(npc->mRace);
@@ -1997,6 +2059,7 @@ namespace MWMechanics
         if (cls.isActor() && cls.getCreatureStats(mPtr).wasTeleported())
         {
             mSmoothedSpeed = osg::Vec2f();
+            resetMomentum();
             cls.getCreatureStats(mPtr).setTeleported(false);
         }
 
@@ -2034,7 +2097,39 @@ namespace MWMechanics
             vec.normalize();
 
             const bool smoothMovement = Settings::game().mSmoothMovement;
-            if (smoothMovement)
+            const bool hasMomentum
+                = isPlayer && Settings::game().mPlayerMomentum > 0 && !movementSettings.mTakenOver && solid;
+            const float topSpeed = hasMomentum ? cls.getMaxSpeed(mPtr) : 0.f;
+            if (isPlayer && (!hasMomentum || isKnockedOut() || isKnockedDown() || isRecovery() || mSkipAnim))
+                resetMomentum();
+            if (hasMomentum)
+            {
+                const float angle = mPtr.getRefData().getPosition().rot[2];
+                osg::Vec2f wish(movementSettings.mPosition[0], movementSettings.mPosition[1]);
+                const float effort = std::min(wish.normalize(), 1.f);
+                const bool wishStrafing = std::abs(wish.x()) > std::abs(wish.y()) * 2;
+                wish *= effort * topSpeed * (wishStrafing ? 0.75f : 1.f);
+                updateMomentum(duration, Misc::rotateVec2f(wish, -angle), topSpeed, onground || flying, inwater);
+
+                osg::Vec2f local = Misc::rotateVec2f(mMomentum, angle);
+                const float momentum = local.normalize();
+                movementSettings.mSpeedFactor = topSpeed > 0 ? momentum / topSpeed : 0.f;
+                if (momentum <= 0 || topSpeed <= 0)
+                {
+                    movementSettings.mSpeedFactor = 0;
+                    local = osg::Vec2f();
+                }
+                // While both directions are close to each other, the legs go by the keys: no flicker between the
+                // animations for forwards and backwards.
+                else if (effort > 0 && std::abs(local.y()) < 0.1f && std::abs(wish.y()) > 0
+                    && (local.y() < 0) != (wish.y() < 0))
+                    local.y() = wish.y() < 0 ? -0.001f : 0.001f;
+                vec.x() = local.x();
+                vec.y() = local.y();
+                vec.z() = movementSettings.mPosition[2];
+                mSmoothedSpeed = osg::Vec2f();
+            }
+            else if (smoothMovement)
             {
                 float angle = mPtr.getRefData().getPosition().rot[2];
                 osg::Vec2f targetSpeed
@@ -2119,6 +2214,10 @@ namespace MWMechanics
                 mAnimation->setUpperBodyYawRadians(stats.getSideMovementAngle() / 4);
             if (smoothMovement && !isPlayer && !inwater)
                 mAnimation->setUpperBodyYawRadians(mAnimation->getUpperBodyYawRadians() + mAnimation->getHeadYaw() / 2);
+
+            // Momentum already has the lower speed to the side in it, which would otherwise come and go at once.
+            if (hasMomentum && movementSettings.mIsStrafing)
+                movementSettings.mSpeedFactor /= 0.75f;
 
             speed = cls.getCurrentSpeed(mPtr);
             vec.x() *= speed;
@@ -2230,6 +2329,15 @@ namespace MWMechanics
                     mInJump = true;
                     if (vec.x() == 0 && vec.y() == 0)
                         vec.z() = jumpHeight;
+                    else if (hasMomentum && !isMoving)
+                    {
+                        // Coming to a stop: as far as there is momentum left.
+                        osg::Vec2f lat(vec.x(), vec.y());
+                        const float share = std::min(1.f, lat.normalize() / std::max(topSpeed, 1.f));
+                        vec = osg::Vec3f(lat.x() * share * 0.707f, lat.y() * share * 0.707f,
+                                  std::sqrt(1 - 0.5f * share * share))
+                            * jumpHeight;
+                    }
                     else
                     {
                         osg::Vec3f lat(vec.x(), vec.y(), 0.0f);
@@ -2507,6 +2615,9 @@ namespace MWMechanics
 
             movement.x() *= scale;
             movement.y() *= scale;
+            if (isPlayer)
+                mLastAsked = Misc::rotateVec2f(
+                    osg::Vec2f(movement.x(), movement.y()), -mPtr.getRefData().getPosition().rot[2]);
             world->queueMovement(mPtr, movement);
         }
 

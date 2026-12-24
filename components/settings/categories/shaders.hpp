@@ -79,6 +79,9 @@ namespace Settings
         SettingValue<float> mVulkanWaterFoam{ mIndex, "Shaders", "vulkan water foam", makeClampSanitizerFloat(0, 1) };
         SettingValue<float> mVulkanLightGlow{ mIndex, "Shaders", "vulkan light glow", makeClampSanitizerFloat(0, 2) };
         SettingValue<float> mVulkanBloom{ mIndex, "Shaders", "vulkan bloom", makeClampSanitizerFloat(0, 2) };
+        SettingValue<float> mVulkanMotionBlur{ mIndex, "Shaders", "vulkan motion blur", makeClampSanitizerFloat(0, 3) };
+        SettingValue<float> mVulkanMotionBlurMovement{ mIndex, "Shaders", "vulkan motion blur movement",
+            makeClampSanitizerFloat(0, 1) };
         SettingValue<bool> mVulkanFlames{ mIndex, "Shaders", "vulkan flames" };
         SettingValue<bool> mVulkanSmoke{ mIndex, "Shaders", "vulkan smoke" };
         SettingValue<bool> mVulkanMagic{ mIndex, "Shaders", "vulkan magic" };

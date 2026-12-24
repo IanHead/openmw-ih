@@ -12,7 +12,10 @@
 #include "../mwbase/environment.hpp"
 #include "../mwbase/inputmanager.hpp"
 #include "../mwbase/windowmanager.hpp"
+#include "../mwbase/world.hpp"
 #include "../mwinput/actions.hpp"
+#include "../mwmechanics/movement.hpp"
+#include "../mwworld/class.hpp"
 
 #include "context.hpp"
 #include "luamanagerimp.hpp"
@@ -165,6 +168,11 @@ namespace MWLua
                 }));
 
         api["actions"] = std::ref(context.mLuaManager->inputActions());
+        api["_setMovementTakenOver"] = [](bool value) {
+            const MWWorld::Ptr player = MWBase::Environment::get().getWorld()->getPlayerPtr();
+            if (!player.isEmpty())
+                player.getClass().getMovementSettings(player).mTakenOver = value;
+        };
         api["registerAction"]
             = [manager = context.mLuaManager, persistent = context.mType == Context::Menu](sol::table options) {
                   LuaUtil::InputAction::Info parsedOptions;

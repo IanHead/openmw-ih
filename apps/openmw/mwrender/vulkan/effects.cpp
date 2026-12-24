@@ -229,6 +229,7 @@ namespace MWRender::Vulkan
         bool mNeedsSceneDepth = false;
         bool mRainLensCompiled = false;
         bool mUnderwaterCompiled = false;
+        bool mMotionBlurCompiled = false;
         bool mNativeGlow = false;
         struct Prepared
         {
@@ -730,6 +731,8 @@ void main() {
             // The scene draws these itself (Shaders, vulkan light glow).
             if (mNativeGlow)
                 std::erase_if(mPlan.mNodes, [&](const auto index) { return canvas.getPasses()[index].mLightGlow; });
+            if (Settings::shaders().mVulkanMotionBlur > 0)
+                std::erase_if(mPlan.mNodes, [&](const auto index) { return canvas.getPasses()[index].mMotionBlurMod; });
             const auto& plan = mPlan;
             mInverseProjection = osg::Matrixf::inverse(osg::Matrixf(projection));
             if (plan.mNodes.empty())
@@ -802,6 +805,24 @@ void main() {
                         node.mRootStateSet->getOrCreateUniform("underwaterWarp", osg::Uniform::FLOAT)->set(warp);
                         node.mRootStateSet->getOrCreateUniform("underwaterTurn", osg::Uniform::FLOAT)
                             ->set(RainState::current().mUnderwaterTurn);
+                    }
+                    if (node.mInternalMotionBlur)
+                    {
+                        const auto& state = RainState::current();
+                        if (state.mMotionUp.w() <= 0)
+                        {
+                            if (Settings::shaders().mVulkanMotionBlur > 0)
+                                compile(mMotionBlurCompiled);
+                            continue;
+                        }
+                        const auto set = [&](const char* name, const osg::Vec4f& value) {
+                            node.mRootStateSet->getOrCreateUniform(name, osg::Uniform::FLOAT_VEC4)->set(value);
+                        };
+                        set("motionBlurX", state.mMotionX);
+                        set("motionBlurY", state.mMotionY);
+                        set("motionBlurW", state.mMotionW);
+                        set("motionBlurPlayer", state.mMotionPlayer);
+                        set("motionBlurUp", state.mMotionUp);
                     }
                     if (node.mInternalRainLens)
                     {

@@ -200,6 +200,16 @@ namespace MWMechanics
         bool mIsMovingBackward{ false };
         osg::Vec2f mSmoothedSpeed;
 
+        // Of the player, in the world and in units per second.
+        osg::Vec2f mMomentum;
+        // What was asked of the physics and what became of it, both evened out in the same way.
+        osg::Vec2f mAskedVelocity;
+        osg::Vec2f mActualVelocity;
+        osg::Vec2f mLastAsked;
+        osg::Vec3f mLastPosition;
+        void resetMomentum();
+        void updateMomentum(float duration, const osg::Vec2f& wish, float maxSpeed, bool onGround, bool inWater);
+
         std::string_view getMovementBasedAttackType() const;
 
         void clearStateAnimation(std::string& anim) const;

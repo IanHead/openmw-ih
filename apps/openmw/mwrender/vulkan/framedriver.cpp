@@ -7998,6 +7998,69 @@ namespace MWRender
             mWaterLight = std::move(frame);
         }
 
+        // [Shaders] vulkan motion blur: where the last frame showed what this one shows
+        // (internal_motionblur.omwfx).
+        void prepareMotionBlur(const osg::Camera& camera)
+        {
+            auto& state = RainState::current();
+            state.mMotionUp = {};
+            const osg::Matrixd& view = camera.getViewMatrix();
+            const osg::Matrixd& projection = camera.getProjectionMatrix();
+            osg::Matrixd inverse;
+            inverse.invert(view);
+            const double now = mViewer.getFrameStamp()->getSimulationTime();
+            const double elapsed = now - mMotionTime;
+            const osg::Matrixd before = std::exchange(mMotionView, view);
+            mMotionTime = now;
+            const double strength = Settings::shaders().mVulkanMotionBlur;
+            if (strength <= 0 || elapsed <= 1e-4 || elapsed > 0.25 || projection(0, 0) <= 0 || projection(1, 1) <= 0)
+                return;
+            osg::Matrixd motion = inverse * before;
+            // A door, a spell or another point of view, not a move.
+            if (motion.getTrans().length() > 60 + 3000 * elapsed || motion(2, 2) < 0.5)
+                return;
+            const double movement = Settings::shaders().mVulkanMotionBlurMovement;
+            motion.setTrans(motion.getTrans() * movement);
+            const double wide = 1 / projection(0, 0), high = 1 / projection(1, 1);
+            // For the place on the screen, 0 to 1, and one over the distance.
+            const auto row = [&](int axis, double scale) {
+                return osg::Vec4f(2 * wide * motion(0, axis) * scale, 2 * high * motion(1, axis) * scale,
+                    (-wide * motion(0, axis) - high * motion(1, axis) - motion(2, axis)) * scale,
+                    motion(3, axis) * scale);
+            };
+            state.mMotionX = row(0, projection(0, 0));
+            state.mMotionY = row(1, projection(1, 1));
+            state.mMotionW = row(2, -1);
+            // The shutter is open for as long at any frame rate: 5 ms at a strength of 1.
+            const double shutter = strength * 0.16 / (60 * elapsed);
+            // Anywhere on the screen, near or far: is there anything to see?
+            double most = 0;
+            for (const double x : { 0.0, 0.5, 1.0 })
+                for (const double y : { 0.0, 0.5, 1.0 })
+                    for (const double near : { 0.0, 1.0 / 60 })
+                    {
+                        const osg::Vec4d at(x, y, 1, near);
+                        const double w = osg::Vec4d(state.mMotionW) * at;
+                        if (w <= 1e-4)
+                            continue;
+                        most = std::max({ most, std::abs(x - 0.5 - 0.5 * (osg::Vec4d(state.mMotionX) * at) / w),
+                            std::abs(y - 0.5 - 0.5 * (osg::Vec4d(state.mMotionY) * at) / w) });
+                    }
+            if (2 * most * shutter * 3000 < 0.7)
+                return;
+            const auto world = MWBase::Environment::get().getWorld();
+            if (!world->isFirstPerson())
+            {
+                const auto player = world->getPlayerPtr();
+                const osg::Vec3d middle = player.getRefData().getPosition().asVec3() + osg::Vec3f(0, 0, 65);
+                state.mMotionPlayer = osg::Vec4f(osg::Vec3f(middle * view), 1);
+            }
+            else
+                state.mMotionPlayer = {};
+            state.mMotionUp
+                = osg::Vec4f(osg::Vec3f(osg::Matrixd::transform3x3(osg::Vec3d(0, 0, 1), view)), static_cast<float>(shutter));
+        }
+
         // Water on the lens after a splash close by or on coming up for air. Going under washes it off.
         void prepareSplashLens(const osg::Camera& camera)
         {
@@ -8047,6 +8110,7 @@ namespace MWRender
         void prepareRain(PostProcessor* post, const osg::Camera& camera)
         {
             prepareSplashLens(camera);
+            prepareMotionBlur(camera);
             mRain.reset();
             const auto& state = RainState::current();
             const bool drawn = RainState::nativeRain();
@@ -8961,6 +9025,8 @@ namespace MWRender
         bool mFrameUnderwater = false;
         // Water on the lens (prepareSplashLens).
         double mSplashLensTime = 0;
+        osg::Matrixd mMotionView;
+        double mMotionTime = 0;
         osg::Vec3d mSplashLensEye;
         float mSecondsUnder = 0;
         unsigned mSplashLensCount = 0;

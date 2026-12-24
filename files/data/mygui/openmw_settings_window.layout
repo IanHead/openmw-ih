@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <MyGUI type="Layout" version="3.2.0">
     <Widget type="Window" skin="MW_Window" position="0 0 400 485" layer="Settings" name="_Main">
-        <Property key="MinSize" value="640 550"/>
+        <Property key="MinSize" value="640 590"/>
         <Widget type="TabControl" skin="TabControl" position="8 8 368 405" align="Stretch" name="SettingsTab">
             <Property key="ButtonAutoWidth" value="true"/>
             <Widget type="TabItem">
@@ -221,6 +221,60 @@
                     <Widget type="TextBox" skin="SandText" position="0 38 290 16" align="Left Top">
                         <Property key="Caption" value="#{OMWEngine:SmoothSteppingTimeHigh}"/>
                         <Property key="TextAlign" value="Right"/>
+                    </Widget>
+                </Widget>
+                <!-- Movement -->
+                <Widget type="Widget" position="300 404 290 36" align="Left Top">
+                    <Widget type="TextBox" skin="NormalText" position="0 0 290 16" align="Left Top" name="PlayerMomentumText">
+                        <UserString key="ToolTipType" value="Layout"/>
+                        <UserString key="ToolTipLayout" value="TextToolTip"/>
+                        <UserString key="Caption_Text" value="#{OMWEngine:PlayerMomentumTooltip}"/>
+                    </Widget>
+                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 20 290 14" align="Left Top">
+                        <Property key="Range" value="61"/>
+                        <Property key="Page" value="1"/>
+                        <Property key="WheelPage" value="1"/>
+                        <UserString key="SettingType" value="Slider"/>
+                        <UserString key="SettingCategory" value="Game"/>
+                        <UserString key="SettingName" value="player momentum"/>
+                        <UserString key="SettingValueType" value="Float"/>
+                        <UserString key="SettingMin" value="0"/>
+                        <UserString key="SettingMax" value="3"/>
+                        <UserString key="SettingLabelWidget" value="PlayerMomentumText"/>
+                        <UserString key="SettingLabelCaption" value="PlayerMomentumValue"/>
+                    </Widget>
+                </Widget>
+                <Widget type="HBox" position="4 400 290 28">
+                    <Widget type="AutoSizedButton" skin="MW_Button" position="0 0 24 24" align="Left Top">
+                        <UserString key="SettingCategory" value="Game"/>
+                        <UserString key="SettingName" value="fixed player speed"/>
+                        <UserString key="SettingType" value="CheckButton"/>
+                    </Widget>
+                    <Widget type="AutoSizedTextBox" skin="SandText" position="28 4 89 16" align="Left Top">
+                        <Property key="Caption" value="#{OMWEngine:FixedPlayerSpeed}"/>
+                        <UserString key="ToolTipType" value="Layout"/>
+                        <UserString key="ToolTipLayout" value="TextToolTip"/>
+                        <UserString key="Caption_Text" value="#{OMWEngine:FixedPlayerSpeedTooltip}"/>
+                    </Widget>
+                </Widget>
+                <Widget type="Widget" position="4 436 286 36" align="Left Top">
+                    <Widget type="TextBox" skin="NormalText" position="0 0 286 16" align="Left Top" name="FixedPlayerRunSpeedText">
+                        <UserString key="ToolTipType" value="Layout"/>
+                        <UserString key="ToolTipLayout" value="TextToolTip"/>
+                        <UserString key="Caption_Text" value="#{OMWEngine:FixedPlayerRunSpeedTooltip}"/>
+                    </Widget>
+                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 20 286 14" align="Left Top">
+                        <Property key="Range" value="181"/>
+                        <Property key="Page" value="1"/>
+                        <Property key="WheelPage" value="1"/>
+                        <UserString key="SettingType" value="Slider"/>
+                        <UserString key="SettingCategory" value="Game"/>
+                        <UserString key="SettingName" value="fixed player run speed"/>
+                        <UserString key="SettingValueType" value="Float"/>
+                        <UserString key="SettingMin" value="100"/>
+                        <UserString key="SettingMax" value="1000"/>
+                        <UserString key="SettingLabelWidget" value="FixedPlayerRunSpeedText"/>
+                        <UserString key="SettingLabelCaption" value="FixedPlayerRunSpeedValue"/>
                     </Widget>
                 </Widget>
             </Widget>
@@ -1845,6 +1899,75 @@
                                         <UserString key="SettingMax" value="2"/>
                                         <UserString key="SettingLabelWidget" value="VulkanBloomText"/>
                                         <UserString key="SettingLabelCaption" value="VulkanBloomValue"/>
+                                    </Widget>
+
+                                    <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Widget type="TextBox" skin="SandText" position_real="0 0 1 1" align="Stretch" name="VulkanMotionBlurText">
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanMotionBlurTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+                                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 0 0 18" align="HStretch Top">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Property key="Range" value="61"/>
+                                        <Property key="Page" value="1"/>
+                                        <Property key="WheelPage" value="1"/>
+                                        <UserString key="SettingType" value="Slider"/>
+                                        <UserString key="SettingCategory" value="Shaders"/>
+                                        <UserString key="SettingName" value="vulkan motion blur"/>
+                                        <UserString key="SettingValueType" value="Float"/>
+                                        <UserString key="SettingMin" value="0"/>
+                                        <UserString key="SettingMax" value="3"/>
+                                        <UserString key="SettingLabelWidget" value="VulkanMotionBlurText"/>
+                                        <UserString key="SettingLabelCaption" value="VulkanMotionBlurValue"/>
+                                    </Widget>
+
+                                    <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Widget type="TextBox" skin="SandText" position_real="0 0 1 1" align="Stretch" name="VulkanMotionBlurMovementText">
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanMotionBlurMovementTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+                                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 0 0 18" align="HStretch Top">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Property key="Range" value="21"/>
+                                        <Property key="Page" value="1"/>
+                                        <Property key="WheelPage" value="1"/>
+                                        <UserString key="SettingType" value="Slider"/>
+                                        <UserString key="SettingCategory" value="Shaders"/>
+                                        <UserString key="SettingName" value="vulkan motion blur movement"/>
+                                        <UserString key="SettingValueType" value="Float"/>
+                                        <UserString key="SettingMin" value="0"/>
+                                        <UserString key="SettingMax" value="1"/>
+                                        <UserString key="SettingLabelWidget" value="VulkanMotionBlurMovementText"/>
+                                        <UserString key="SettingLabelCaption" value="VulkanMotionBlurMovementValue"/>
+                                    </Widget>
+
+                                    <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Widget type="TextBox" skin="SandText" position_real="0 0 1 1" align="Stretch" name="ViewBobText">
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:ViewBobTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+                                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 0 0 18" align="HStretch Top">
+                                        <UserString key="HStretch" value="true"/>
+                                        <Property key="Range" value="61"/>
+                                        <Property key="Page" value="1"/>
+                                        <Property key="WheelPage" value="1"/>
+                                        <UserString key="SettingType" value="Slider"/>
+                                        <UserString key="SettingCategory" value="Camera"/>
+                                        <UserString key="SettingName" value="view bob"/>
+                                        <UserString key="SettingValueType" value="Float"/>
+                                        <UserString key="SettingMin" value="0"/>
+                                        <UserString key="SettingMax" value="3"/>
+                                        <UserString key="SettingLabelWidget" value="ViewBobText"/>
+                                        <UserString key="SettingLabelCaption" value="ViewBobValue"/>
                                     </Widget>
 
                                     <Widget type="Widget" position="0 0 0 18" align="Top Left HStretch">

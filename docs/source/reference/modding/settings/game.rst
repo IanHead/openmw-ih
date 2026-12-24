@@ -369,6 +369,30 @@ Game Settings
    Max delay of turning (in seconds) if player drastically changes direction on the run. Makes sense only if "smooth movement" is enabled.
 
 .. omw-setting::
+   :title: player momentum
+   :type: float32
+   :range: 0 to 3
+   :default: 1.0
+
+   How long the player takes to get up to speed, to stop and to change direction, with the ground friction and acceleration of Quake. 0 turns it off. It never makes the player faster. A script that takes over the movement controls (``I.Controls.overrideMovementControls``) turns it off as well.
+
+.. omw-setting::
+   :title: fixed player speed
+   :type: boolean
+   :range: true, false
+   :default: false
+
+   The player always moves equally fast, whatever the Speed attribute, the Athletics skill and the carried weight, as long as it can be carried at all. A full suit of light, medium or heavy armor slows by up to 4, 8 or 14 percent, less as the skill in that armor grows, and not at all at 100. This is a cheat.
+
+.. omw-setting::
+   :title: fixed player run speed
+   :type: float32
+   :range: 100 to 1000
+   :default: 333
+
+   Running speed in units per second for "fixed player speed". Walking is 45 percent of it.
+
+.. omw-setting::
    :title: NPCs avoid collisions
    :type: boolean
    :range: true, false

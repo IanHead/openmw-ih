@@ -11,6 +11,8 @@
 
 #include "../mwworld/ptr.hpp"
 
+#include "viewbob.hpp"
+
 namespace osg
 {
     class Camera;
@@ -107,6 +109,13 @@ namespace MWRender
         void setFirstPersonOffset(const osg::Vec3f& v) { mFirstPersonOffset = v; }
         osg::Vec3f getFirstPersonOffset() const { return mFirstPersonOffset; }
 
+        /// A foot of the player touches the ground.
+        void footfall(bool left);
+        /// For a script that moves the view of its own.
+        void allowViewBob(bool allowed) { mViewBobAllowed = allowed; }
+        /// Whether the engine bobs the view in first person.
+        bool isViewBobActive() const;
+
         int getCollisionType() const { return mCollisionType; }
         void setCollisionType(int collisionType) { mCollisionType = collisionType; }
 
@@ -146,6 +155,12 @@ namespace MWRender
         float mCameraDistance, mPreferredCameraDistance;
 
         osg::Vec3f mFirstPersonOffset{ 0, 0, 0 };
+
+        ViewBob mViewBob;
+        bool mViewBobAllowed = true;
+
+        ViewBob::Walk getWalk() const;
+        void updateViewBob(float duration, bool paused);
 
         osg::Vec2d mFocalPointCurrentOffset;
         osg::Vec2d mFocalPointTargetOffset;

@@ -83,6 +83,10 @@ end
 
 local movementControlsOverridden = false
 
+-- This mod brings momentum of its own, without overriding the controls here.
+local sourceMovement = core.contentFiles.has('sourcemovement.omwscripts')
+    and storage.playerSection('SettingsPlayerSourceMovementCore')
+
 local autoMove = false
 local attemptToJump = false
 local function processMovement()
@@ -221,6 +225,8 @@ input.registerTriggerHandler('QuickKeysMenu', async:callback(function()
 end))
 
 local function onFrame(_)
+    input._setMovementTakenOver(movementControlsOverridden and true
+        or sourceMovement and sourceMovement:get('enabled') ~= false or false)
     if movementAllowed() then
         processMovement()
     elseif not movementControlsOverridden then

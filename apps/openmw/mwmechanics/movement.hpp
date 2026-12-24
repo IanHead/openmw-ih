@@ -19,6 +19,9 @@ namespace MWMechanics
         float mSpeedFactor;
         bool mIsStrafing;
 
+        // A script moves the player in its own way: no momentum on top of that.
+        bool mTakenOver = false;
+
         Movement()
         {
             mPosition[0] = mPosition[1] = mPosition[2] = 0.0f;

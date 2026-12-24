@@ -27,6 +27,9 @@ namespace MWRender
         float mUnderwaterBlur = 0;
         float mUnderwaterWarp = 0;
         float mUnderwaterTurn = 0;
+        // Motion blur (VulkanFrameDriver::prepareMotionBlur, internal_motionblur.omwfx): where the picture was
+        // a frame ago, the player and which way is up as the camera sees them. Nothing to do if mMotionUp.w is 0.
+        osg::Vec4f mMotionX, mMotionY, mMotionW, mMotionPlayer, mMotionUp;
 
         // The strongest splash since the last frame: where in the world, and its strength, 0-1. Written by the
         // ripple simulation.

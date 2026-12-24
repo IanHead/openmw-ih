@@ -847,6 +847,40 @@ namespace MWClass
         return ref->mBase->mScript;
     }
 
+    static bool hasFixedSpeed(const MWWorld::Ptr& ptr)
+    {
+        return Settings::game().mFixedPlayerSpeed && ptr == MWMechanics::getPlayer();
+    }
+
+    // What worn armor leaves of the speed: a full suit of light, medium or heavy armor costs 4, 8 or 14 percent
+    // without any skill in it, and nothing for its master.
+    static float getArmorSpeedShare(const MWWorld::Ptr& ptr)
+    {
+        constexpr std::pair<int, float> parts[] = {
+            { MWWorld::InventoryStore::Slot_Cuirass, 0.3f },
+            { MWWorld::InventoryStore::Slot_CarriedLeft, 0.1f },
+            { MWWorld::InventoryStore::Slot_Helmet, 0.1f },
+            { MWWorld::InventoryStore::Slot_Greaves, 0.1f },
+            { MWWorld::InventoryStore::Slot_Boots, 0.1f },
+            { MWWorld::InventoryStore::Slot_LeftPauldron, 0.1f },
+            { MWWorld::InventoryStore::Slot_RightPauldron, 0.1f },
+            { MWWorld::InventoryStore::Slot_LeftGauntlet, 0.05f },
+            { MWWorld::InventoryStore::Slot_RightGauntlet, 0.05f },
+        };
+        const MWWorld::InventoryStore& store = ptr.getClass().getInventoryStore(ptr);
+        float share = 1;
+        for (const auto& [slot, part] : parts)
+        {
+            const MWWorld::ConstContainerStoreIterator item = store.getSlot(slot);
+            if (item == store.end() || item->getType() != ESM::Armor::sRecordId)
+                continue;
+            const ESM::RefId skill = item->getClass().getEquipmentSkill(*item);
+            const float cost = skill == ESM::Skill::HeavyArmor ? 0.14f : skill == ESM::Skill::MediumArmor ? 0.08f : 0.04f;
+            share -= part * cost * (1 - std::clamp(ptr.getClass().getSkill(ptr, skill) / 100.f, 0.f, 1.f));
+        }
+        return share;
+    }
+
     float Npc::getMaxSpeed(const MWWorld::Ptr& ptr) const
     {
         // TODO: This function is called several times per frame for each NPC.
@@ -869,7 +903,7 @@ namespace MWClass
         else if (mageffects.getOrDefault(ESM::MagicEffect::Levitate).getMagnitude() > 0 && world->isLevitationEnabled())
         {
             float flySpeed = 0.01f
-                * (stats.getAttribute(ESM::Attribute::Speed).getModified()
+                * ((hasFixedSpeed(ptr) ? 50.f : stats.getAttribute(ESM::Attribute::Speed).getModified())
                     + mageffects.getOrDefault(ESM::MagicEffect::Levitate).getMagnitude());
             flySpeed = gmst.fMinFlySpeed->mValue.getFloat()
                 + flySpeed * (gmst.fMaxFlySpeed->mValue.getFloat() - gmst.fMinFlySpeed->mValue.getFloat());
@@ -1365,6 +1399,8 @@ namespace MWClass
                 * (gmst.fMaxWalkSpeed->mValue.getFloat() - gmst.fMinWalkSpeed->mValue.getFloat());
         walkSpeed *= 1.0f - gmst.fEncumberedMoveEffect->mValue.getFloat() * normalizedEncumbrance;
         walkSpeed = std::max(0.0f, walkSpeed);
+        if (hasFixedSpeed(ptr))
+            walkSpeed = 0.45f * Settings::game().mFixedPlayerRunSpeed * getArmorSpeedShare(ptr);
         if (sneaking)
             walkSpeed *= gmst.fSneakSpeedMultiplier->mValue.getFloat();
 
@@ -1373,6 +1409,8 @@ namespace MWClass
 
     float Npc::getRunSpeed(const MWWorld::Ptr& ptr) const
     {
+        if (hasFixedSpeed(ptr))
+            return getWalkSpeed(ptr) / 0.45f;
         const GMST& gmst = getGmst();
         return getWalkSpeed(ptr)
             * (0.01f * getSkill(ptr, ESM::Skill::Athletics) * gmst.fAthleticsRunBonus->mValue.getFloat()

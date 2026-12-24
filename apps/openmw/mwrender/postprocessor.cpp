@@ -220,6 +220,10 @@ namespace MWRender
 
         if (native)
         {
+            auto motionBlur = loadTechnique("internal_motionblur");
+            motionBlur->setInternal(true);
+            motionBlur->setLocked(true);
+            mInternalTechniques.push_back(std::move(motionBlur));
             auto lens = loadTechnique("internal_rainlens");
             lens->setInternal(true);
             lens->setLocked(true);
@@ -721,6 +725,8 @@ namespace MWRender
             node.mInternalDistortion = technique->getInternal() && technique->getName() == "internal_distortion";
             node.mInternalRainLens = technique->getInternal() && technique->getName() == "internal_rainlens";
             node.mInternalUnderwater = technique->getInternal() && technique->getName() == "internal_underwater";
+            node.mInternalMotionBlur = technique->getInternal() && technique->getName() == "internal_motionblur";
+            node.mMotionBlurMod = technique->getName() == "MotionBlur-dynamic";
 
             if (technique->getHDR())
                 mHDR = true;
