@@ -455,6 +455,19 @@ float softParticleFade(vec3 viewPos, vec3 viewNormal)
 
 void main()
 {
+#if defined(BINDLESS) && !defined(NATIVE_PBR)
+    if (materialShader == 23u) // MaterialShader::DepthCutout
+    {
+        // A little more than the surface's own test: a pixel kept here and
+        // discarded there would show nothing at all.
+        if (texture(diffuseMap, uv).a * color.a <= alphaPolicy.x + 0.004)
+            discard;
+        outColor = vec4(0.0);
+        if (writeNormals)
+            outNormals = vec4(0.0);
+        return;
+    }
+#endif
 #ifndef NATIVE_PBR
     if (materialShader == RainMaterial)
     {

@@ -623,6 +623,10 @@ namespace MWRender::Vulkan
             Rain,
             // Steps of the bloom (Render::Draw::mBloom); bloom.glsl tests this value.
             Bloom,
+            // Depth pre-pass of alpha-tested surfaces: DepthOnly with a
+            // fragment stage that discards. basic.vert and basic.frag test
+            // this value.
+            DepthCutout,
             Count
         };
         constexpr bool isInstanced(MaterialShader shader)
@@ -661,6 +665,7 @@ namespace MWRender::Vulkan
         static_assert(static_cast<unsigned>(MaterialShader::DepthShell) == 19);
         static_assert(static_cast<unsigned>(MaterialShader::Rain) == 21);
         static_assert(static_cast<unsigned>(MaterialShader::Bloom) == 22);
+        static_assert(static_cast<unsigned>(MaterialShader::DepthCutout) == 23);
         constexpr bool isSolidSurface(MaterialShader shader)
         {
             return shader == MaterialShader::SolidSurface || shader == MaterialShader::SolidSurfaceShadowed
@@ -862,6 +867,7 @@ namespace MWRender::Vulkan
             bool mClusteredLights = false;
             // Solid opaque draws of this pass get a depth pre-pass.
             bool mDepthPrepass = false;
+            bool mCutoutPrepass = false;
             // Time this pass's draws by content kind (diagnostics).
             bool mCategoryTimings = false;
             struct Sample
@@ -6640,6 +6646,8 @@ namespace MWRender::Vulkan
             {
                 warm(MaterialShader::DepthOnly, Render::BlendMode::Opaque);
                 warm(MaterialShader::DepthOnly, Render::BlendMode::WeightedReplace);
+                if (mBindless)
+                    warm(MaterialShader::DepthCutout, Render::BlendMode::Opaque);
                 if (mOptions.mPbr && mOptions.mTerrainOccluders)
                     warm(MaterialShader::DepthShell, Render::BlendMode::Opaque);
             }
@@ -6810,7 +6818,8 @@ namespace MWRender::Vulkan
             raster.depthClampEnable = material == static_cast<unsigned>(MaterialShader::Shadow) && mFeatures.depthClamp;
             // Depth pre-pass: the vertex stage alone, no colour writes, and a
             // bias (set while recording) away from the viewer.
-            const bool depthOnly = variant == MaterialShader::DepthOnly || variant == MaterialShader::DepthShell;
+            const bool depthOnly = variant == MaterialShader::DepthOnly || variant == MaterialShader::DepthShell
+                || variant == MaterialShader::DepthCutout;
             raster.depthBiasEnable = material == static_cast<unsigned>(MaterialShader::Shadow) || depthOnly;
             auto samples = vkInfo<VkPipelineMultisampleStateCreateInfo>(
                 VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
@@ -6840,7 +6849,8 @@ namespace MWRender::Vulkan
             dynamic.dynamicStateCount = mDynamicRaster ? static_cast<std::uint32_t>(dynamicStates.size()) : 3;
             dynamic.pDynamicStates = dynamicStates.data();
             auto pipeline = vkInfo<VkGraphicsPipelineCreateInfo>(VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO);
-            pipeline.stageCount = depthOnly || variant == MaterialShader::ShadowSolid
+            pipeline.stageCount
+                = (depthOnly && variant != MaterialShader::DepthCutout) || variant == MaterialShader::ShadowSolid
                 ? 1
                 : static_cast<std::uint32_t>(shaders.size());
             pipeline.pStages = shaders.data();
@@ -6994,6 +7004,8 @@ namespace MWRender::Vulkan
                 {
                     add(target, MaterialShader::DepthOnly, BlendMode::Opaque);
                     add(target, MaterialShader::DepthOnly, BlendMode::WeightedReplace);
+                    if (mBindless)
+                        add(target, MaterialShader::DepthCutout, BlendMode::Opaque);
                     if (mOptions.mPbr && mOptions.mTerrainOccluders)
                         add(target, MaterialShader::DepthShell, BlendMode::Opaque);
                 }
@@ -7909,6 +7921,8 @@ namespace MWRender::Vulkan
                 // pipeline, and follows the opaque sort's runs.
                 mPreparedPasses.back().mDepthPrepass = pass.mDepthPrepass && !pass.mEffect && mDepthPrepassEnabled
                     && mDynamicRaster && mGroupDraws && mOptions.mSortOpaqueDraws && (!target || target->mDepth);
+                mPreparedPasses.back().mCutoutPrepass
+                    = mPreparedPasses.back().mDepthPrepass && pass.mCutoutPrepass && mBindless;
                 mPreparedPasses.back().mOcclusionTag = pass.mEffect ? 0 : pass.mOcclusionTag;
                 mPreparedPasses.back().mCategoryTimings = pass.mCategoryTimings && !pass.mEffect && mDiagnostics;
                 mPreparedPasses.back().mBloomSources = pass.mBloomSources;
@@ -8324,6 +8338,34 @@ namespace MWRender::Vulkan
                             createPipeline(prepared.mShellPipeline);
                         ++prepassDraws;
                     }
+                }
+                // Leaves and the like: their pre-pass discards what the shading
+                // draw would, by the same texture. Not where that takes more
+                // than the texture's alpha to tell.
+                else if (mPreparedPasses[drawPass].mCutoutPrepass
+                    && (material == MaterialShader::Surface || material == MaterialShader::SurfaceShadowed
+                        || material == MaterialShader::PbrSurface || material == MaterialShader::PbrSurfaceShadowed)
+                    && (draw.mAlphaCompare == Render::AlphaCompare::Greater
+                        || draw.mAlphaCompare == Render::AlphaCompare::GreaterEqual)
+                    && draw.mBlend == Render::BlendMode::Opaque && draw.mDepthTest && draw.mDepthWrite && !draw.mClip
+                    && !draw.mClearDepthBefore && !draw.mInstances && !draw.mCasters && !draw.mEffectDepthReplay
+                    && !draw.mMaskTexture && !draw.mParallax && !draw.mTerrainLayer && !draw.mSoftParticles
+                    && draw.mParticleStyle == Render::Draw::ParticleStyle::Texture
+                    && std::none_of(draw.mLegacyMaps.begin(), draw.mLegacyMaps.end(),
+                        [](const auto& map) { return static_cast<bool>(map); })
+                    && (comparison == Render::AlphaCompare::LessEqual
+                        || comparison == Render::AlphaCompare::GreaterEqual))
+                {
+                    auto& prepared = mPrepared.back();
+                    prepared.mPrepass = true;
+                    prepared.mPrepassPipeline
+                        = (offscreen ? PipelinesPerTarget * (static_cast<std::size_t>(destination->mTargetFormat) + 1)
+                                     : 0)
+                        + RasterKeys * static_cast<std::size_t>(MaterialShader::DepthCutout)
+                        + Render::bakedRasterKey(rasterKey, mDynamicRaster);
+                    if (!mPipelines[prepared.mPrepassPipeline])
+                        createPipeline(prepared.mPrepassPipeline);
+                    ++prepassDraws;
                 }
                 {
                     // Whole-vertex/index offsets into the shared geometry pages:

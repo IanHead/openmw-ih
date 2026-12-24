@@ -4,6 +4,7 @@
 // Surface, water, sky, distortion, overlay, solid surface. Fixed when creating a pipeline,
 // allowing the driver to eliminate unrelated work and varyings.
 // 14 (MaterialShader::DepthOnly): the depth pre-pass, this stage alone, position only.
+// 23 (MaterialShader::DepthCutout): the depth pre-pass of alpha-tested surfaces.
 // 19 (MaterialShader::DepthShell): the same, pushed away from the viewer.
 layout(constant_id = 0) const uint materialShader = 0u;
 #ifdef NATIVE_PBR
@@ -248,6 +249,17 @@ void main()
     // Depth pre-pass: no fragment stage reads the outputs.
     if (materialShader == 14u)
         return;
+#ifdef BINDLESS
+    // MaterialShader::DepthCutout: what basic.frag tells its holes by.
+    if (materialShader == 23u)
+    {
+        uv = vec2(dot(data.uvRow0.xyz, vec3(inUV, 1.0)), dot(data.uvRow1.xyz, vec3(inUV, 1.0)));
+        float vertexAlpha = inAlpha < 0.0 ? inColor.a : inAlpha;
+        color = vec4((data.lighting.w == 2u || data.lighting.w == 4u ? vertexAlpha : data.diffuse.a) * data.tint.a);
+        alphaPolicy = vec3(data.parameters.x, 0.0, 0.0);
+        return;
+    }
+#endif
     // Terrain occluder shell (MaterialShader::DepthShell): the same surface
     // pushed fog.color.x units away from the viewer along view depth. Each
     // vertex keeps its pixel; fog.depthProjection holds the projection's

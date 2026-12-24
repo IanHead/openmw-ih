@@ -1043,6 +1043,9 @@ namespace Render
         // final colour and depth are unchanged. For passes with heavy opaque
         // overdraw (the main scene view).
         bool mDepthPrepass = false;
+        // The depth pre-pass also takes alpha-tested surfaces (needs bindless
+        // textures; ignored otherwise).
+        bool mCutoutPrepass = false;
         // With GPU timings on, also time this pass's draws by content kind
         // (Draw::mCategory and material), reported as "<label>: <kind>".
         bool mCategoryTimings = false;
@@ -1310,7 +1313,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 54;
+    inline constexpr std::uint32_t BackendAbi = 55;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }
