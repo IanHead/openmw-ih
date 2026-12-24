@@ -10,6 +10,46 @@
 
 namespace RenderAssets
 {
+    void WindPath::advance(double time, double strength)
+    {
+        constexpr double calm = 5, apart = 0.25;
+        const double step = time - mNow.mTime;
+        if (mCount == 0 || step < 0 || step > 2)
+        {
+            mStrength = strength;
+            mNow = { time, 0 };
+            mPast[0] = mNow;
+            mCount = 1;
+            return;
+        }
+        mStrength += (strength - mStrength) * (1 - std::exp(-step / calm));
+        mNow = { time, mNow.mWay + step * mStrength };
+        if (time - mPast[0].mTime < apart)
+            return;
+        std::copy_backward(mPast.begin(), mPast.end() - 1, mPast.end());
+        mPast[0] = mNow;
+        mCount = std::min(mCount + 1, mPast.size());
+    }
+
+    double WindPath::blown(double seconds) const
+    {
+        const double from = mNow.mTime - seconds;
+        Entry later = mNow;
+        for (std::size_t i = 0; i < mCount; ++i)
+        {
+            const Entry& entry = mPast[i];
+            if (entry.mTime <= from)
+            {
+                const double span = later.mTime - entry.mTime;
+                const double part = span > 1e-9 ? (from - entry.mTime) / span : 1;
+                return mNow.mWay - (entry.mWay + (later.mWay - entry.mWay) * part);
+            }
+            later = entry;
+        }
+        // Before anything is known it blew as it does now.
+        return mNow.mWay - later.mWay + (later.mTime - from) * mStrength;
+    }
+
     namespace
     {
         // The smoke of a chimney or a vent: puffs that leave it one after
@@ -38,8 +78,7 @@ namespace RenderAssets
             const osg::Vec3d windward = strength > 1e-6 ? plume.mWind / strength
                                                         : osg::Matrixd::transform3x3(osg::Vec3d(1, 0, 0), viewFromWorld);
             const osg::Vec3d crosswind = windward ^ plume.mUp;
-            // Vents under pressure blow harder than a chimney.
-            const double pace = 88 * std::clamp(std::round(plume.mHeight * scale / 420), 1.0, 3.0);
+            const double pace = 88;
             const double narrow = 0.42 * std::min(size, 90.0) * scale;
             // How far the gusts have blown up to a moment.
             const auto blown = [&](double t) {
@@ -66,14 +105,21 @@ namespace RenderAssets
                 // The wind takes hold of it little by little.
                 const double taken = age - 1.5 * (1 - std::exp(-age / 1.5));
                 const double gust = age > 1e-3 ? (blown(time) - blown(born)) / age : 1;
+                // All of it that has blown on this one, not how it blows now:
+                // else the whole plume would swing as one with every change.
+                const double wind = strength <= 0 ? 0
+                    : plume.mWindPath && age > 1e-3 ? 0.25 + 0.75 * plume.mWindPath->blown(age) / age
+                                                    : strength;
                 // The air it left in swings to and fro; those before and after
                 // it left in almost the same.
                 const double swing = std::sin(1.1 * born + own) + 0.5 * std::sin(2.3 * born + 1.7 * own);
                 const double sway = std::cos(0.9 * born + 2.1 * own) + 0.4 * std::sin(1.9 * born + own);
                 const double broad = (1.2 + 0.85 * age) * (0.85 + 0.3 * random(1)), reach = narrow * broad;
+                // The wind carries some further than others.
+                const double light = 0.86 + 0.28 * random(11);
                 const double turn = 2 * osg::PI * random(2), off = 0.3 * reach * std::sqrt(random(3)) * std::min(age, 1.0);
                 const osg::Vec3d center = from + plume.mUp * risen
-                    + windward * (64 * strength * gust * taken + 0.06 * risen * sway + off * std::cos(turn))
+                    + windward * (64 * wind * light * gust * taken + 0.06 * risen * sway + off * std::cos(turn))
                     + crosswind * (0.09 * risen * swing + off * std::sin(turn));
                 const double away = center.length();
                 if (!center.valid() || away < 1e-3)

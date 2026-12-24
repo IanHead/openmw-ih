@@ -19,6 +19,28 @@ namespace RenderAssets
     // For fire and smoke whose shape the shader draws (fireandsmoke.glsl).
     // Smoke rises further and grows wider than the simulation takes it, and
     // each vertex gets its place in the cloud that rises with them.
+    // How far the wind has blown. The game rolls its strength anew every frame;
+    // smoke must be told of a calm wind, and only of what blew since it left.
+    class WindPath
+    {
+    public:
+        // strength: 0 to 1, as the game has it now.
+        void advance(double time, double strength);
+        double strength() const { return mStrength; }
+        // The way within the last so many seconds, for a full wind one each.
+        double blown(double seconds) const;
+
+    private:
+        struct Entry
+        {
+            double mTime = 0, mWay = 0;
+        };
+        double mStrength = 0;
+        Entry mNow;
+        std::array<Entry, 48> mPast{};
+        std::size_t mCount = 0;
+    };
+
     struct Plume
     {
         osg::Vec3d mRisen;
@@ -26,6 +48,7 @@ namespace RenderAssets
         bool mGrow = false;
         // Where the wind blows, in view space; its length the speed, 0 to 1.
         osg::Vec3d mWind;
+        const WindPath* mWindPath = nullptr; // The same wind over time; none indoors.
         // Up in the world, in view space.
         osg::Vec3d mUp;
         // Embers: they dance on the hot air and cool as they rise.

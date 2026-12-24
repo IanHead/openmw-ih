@@ -13,13 +13,23 @@ bool opacitySolid()
     return color.a > 1.5;
 }
 
-// How much of a source shows past the world in front of it.
-float bloomVisible()
+// Where this is in the depth of the scene. Before an upscaler the view fills only
+// the lower left of that: fog.features.y, two shares of 65535.
+vec2 bloomPlace()
 {
     vec2 place = screenPosition.xy / screenPosition.w * 0.5 + 0.5;
+    if (fog.features.y != 0u)
+        place *= unpackUnorm2x16(fog.features.y);
     // Render::SceneFeature::BloomWindow: the window's rows run downwards.
     if ((fog.features.x & 2048u) != 0u)
         place.y = 1.0 - place.y;
+    return place;
+}
+
+// How much of a source shows past the world in front of it.
+float bloomVisible()
+{
+    vec2 place = bloomPlace();
     ivec2 size = textureSize(opaqueSceneDepth, 0);
     ivec2 texel = clamp(ivec2(place * vec2(size)), ivec2(0), size - 1);
     float raw = texelFetch(opaqueSceneDepth, texel, 0).r;
@@ -60,9 +70,7 @@ vec4 bloomSource()
     }
     if (mapData.w == 11u)
     {
-        vec2 place = screenPosition.xy / screenPosition.w * 0.5 + 0.5;
-        if ((fog.features.x & 2048u) != 0u)
-            place.y = 1.0 - place.y;
+        vec2 place = bloomPlace();
         ivec2 size = textureSize(opaqueSceneDepth, 0);
         vec4 spell = spellVolume(texelFetch(opaqueSceneDepth, clamp(ivec2(place * vec2(size)), ivec2(0), size - 1), 0).r, 14.0);
         return vec4(spell.rgb * (uint(skyMoon.w) >> 3u == 3u ? 0.0 : uint(skyMoon.w) >> 3u == 8u ? 0.15 : 0.45), spell.a); // Poison is dirt.
@@ -140,9 +148,7 @@ vec3 bloomGrow()
 // Black where hands and weapon hide the world, whose depth is not in theirs.
 vec4 bloomHands()
 {
-    vec2 place = screenPosition.xy / screenPosition.w * 0.5 + 0.5;
-    if ((fog.features.x & 2048u) != 0u)
-        place.y = 1.0 - place.y;
+    vec2 place = bloomPlace();
     ivec2 size = textureSize(opaqueSceneDepth, 0);
     ivec2 corner = ivec2(floor(place * vec2(size) - 0.5));
     bool reversed = (uint(alphaPolicy.z) & 8u) != 0u;

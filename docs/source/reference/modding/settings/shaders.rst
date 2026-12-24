@@ -497,8 +497,7 @@ Shaders Settings
 
    Vulkan renderer only. Light spilling over around what emits it: surfaces with a glow
    map, and particles whose texture's file name tells that they are fire, sparks,
-   lightning, a glow or a flare, spells and enchantments. Never the sky, water, smoke or lit surfaces. Not
-   available with FSR upscaling.
+   lightning, a glow or a flare, spells and enchantments. Never the sky, water, smoke or lit surfaces.
 
 .. omw-setting::
    :title: vulkan flames

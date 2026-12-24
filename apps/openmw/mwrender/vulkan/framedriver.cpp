@@ -3406,6 +3406,22 @@ namespace MWRender
             RenderAssets::ParticleOrder mOrder;
         };
 
+        // What is too small on the screen is culled at once; smoke is gone from
+        // sight before that.
+        float farFade(const RenderAssets::Plume& flow, const osg::Matrixd& viewFromModel, double scale) const
+        {
+            const auto& camera = Settings::camera();
+            const auto* viewport = mViewer.getCamera()->getViewport();
+            if (!camera.mSmallFeatureCulling || !viewport)
+                return 1;
+            const double away = (flow.mBase * viewFromModel).length();
+            const double pixels = 2 * (flow.mHeight + flow.mHalf) * scale * mFrame.mProjection(1, 1) * 0.5
+                * viewport->height() / std::max(away, 1.0);
+            const double least = camera.mSmallFeatureCullingPixelSize;
+            const double part = std::clamp((pixels / std::max(least, 1e-3) - 1.15) / 0.95, 0.0, 1.0);
+            return static_cast<float>(part * part * (3 - 2 * part));
+        }
+
         void particles(const osgParticle::ParticleSystem& source, const osgUtil::RenderLeaf& leaf, Render::Draw& draw,
             EffectKind kind, MagicForm form)
         {
@@ -3454,8 +3470,9 @@ namespace MWRender
             flow.mGrow = smoke;
             // The way the grass bends (groundcoverDisplacement).
             flow.mWind = mFrameExterior
-                ? osg::Matrixd::transform3x3(osg::Vec3d(0.7071, 0.7071, 0) * (0.25 + 0.75 * mFrameWind), mFrame.mView)
+                ? osg::Matrixd::transform3x3(osg::Vec3d(0.7071, 0.7071, 0) * (0.25 + 0.75 * mWindPath.strength()), mFrame.mView)
                 : osg::Vec3d();
+            flow.mWindPath = mFrameExterior ? &mWindPath : nullptr;
             flow.mUp = osg::Matrixd::transform3x3(osg::Vec3d(0, 0, 1), mFrame.mView);
             flow.mEmbers = embers;
             flow.mFire = kind == EffectKind::Flame;
@@ -3493,6 +3510,20 @@ namespace MWRender
             mPrepare.mParticleWait += record.mOrder.mLockWaitMs;
             if (plume && flow.mFire && flow.mBurning && draw.mIndexCount)
                 mFires.emplace_back(flow.mBase * worldFromModel, flow.mHalf * scale);
+            if (smoke && draw.mIndexCount && flow.mBurning)
+            {
+                const float seen = farFade(flow, *leaf._modelview, scale);
+                if (seen <= 0.004f)
+                    draw.mIndexCount = 0;
+                else if (seen < 1)
+                    for (std::size_t i = 0; i < std::size_t(draw.mIndexCount / 6) * 4; ++i)
+                    {
+                        auto& vertex = record.mVertices[i];
+                        if (vertex.mAlpha < 0)
+                            vertex.mAlpha = vertex.mColor[3] / 255.f;
+                        vertex.mAlpha *= seen;
+                    }
+            }
             if (!draw.mIndexCount)
                 return;
             record.mMesh->upload(record.mVertices, record.mIndices, true, std::size_t(draw.mIndexCount / 6) * 4);
@@ -4267,12 +4298,12 @@ namespace MWRender
         // Whatever emits light is drawn again into the bloom's own image.
         void bloomSource(const Render::Draw& draw, EffectKind kind, bool particles)
         {
-            if (mUpscaleActive)
+            if (draw.mParticleStyle == Render::Draw::ParticleStyle::Smoke)
             {
-                // No bloom then; the upscaler needs to know where smoke is.
-                if (draw.mParticleStyle != Render::Draw::ParticleStyle::Smoke)
+                // No light of its own; but the upscaler must know where it is.
+                if (!mUpscaleActive)
                     return;
-                auto& smoke = mBloomOutput->emplace_back(draw);
+                auto& smoke = mSmokeOutput->emplace_back(draw);
                 smoke.mBloom = Render::Draw::Bloom::Source;
                 smoke.mSoftParticles = smoke.mClip = smoke.mClearDepthBefore = false;
                 smoke.mShadows.reset();
@@ -4280,6 +4311,8 @@ namespace MWRender
                 smoke.mBlend = Render::BlendMode::PremultipliedAlpha;
                 return;
             }
+            if (Settings::shaders().mVulkanBloom <= 0)
+                return;
             const bool map = !particles && (draw.mLegacyMaps[3] || (draw.mPbr && draw.mPbrMaps[3]));
             // Materials that shine at full strength: lantern paper, lit windows,
             // lava. Many ordinary ones are only brightened a little.
@@ -4572,6 +4605,7 @@ namespace MWRender
             std::vector<Render::Draw> mDepthReplay;
             // What emits light in the window view (bloomSource).
             std::vector<Render::Draw> mBloom;
+            std::vector<Render::Draw> mSmoke; // For the upscaler (appendSmokeMap).
             // Where in them those of the hands in first person begin.
             std::optional<std::size_t> mBloomHands;
             DrawPlan mScenePlan, mDistortionPlan;
@@ -5128,11 +5162,13 @@ namespace MWRender
                 mJitterActive = view.mWindow && mUpscaleActive;
                 mClusteredView = view.mWindow && mFrame.mClustered;
                 view.mBloom.clear();
+                view.mSmoke.clear();
+                mSmokeOutput = &view.mSmoke;
                 view.mBloomHands.reset();
                 mBloomOutput = view.mWindow && (mUpscaleActive || Settings::shaders().mVulkanBloom > 0) ? &view.mBloom
                                                                                                     : nullptr;
                 assemble(view.mScenePlan, view.mDraws, view);
-                mBloomOutput = nullptr;
+                mBloomOutput = mSmokeOutput = nullptr;
                 assemble(view.mDistortionPlan, view.mDistortion, view);
                 mJitterActive = false;
                 mClusteredView = false;
@@ -6747,6 +6783,7 @@ namespace MWRender
             mFrame.mFrameNumber = stamp->getFrameNumber();
             mFrame.mReferenceTime = stamp->getReferenceTime();
             mFrame.mSimulationTime = stamp->getSimulationTime();
+            mWindPath.advance(mFrame.mSimulationTime, mFrameWind);
             auto& view = *mSceneViews[scene];
             captureStage(*view.getRenderStage(), true);
             cullPointShadows(mFrame.mEye, mFrameExterior);
@@ -6815,7 +6852,7 @@ namespace MWRender
                         appendGlow(mViews[i]);
                     }
                     const auto& view = mViews[i];
-                    const bool smoky = view.mWindow && mUpscaleActive && !view.mBloom.empty();
+                    const bool smoky = view.mWindow && mUpscaleActive && !view.mSmoke.empty();
                     if (smoky)
                         appendSmokeMap(view);
                     if (view.mWindow)
@@ -7456,6 +7493,7 @@ namespace MWRender
         std::vector<Render::Draw> mGuiDraws;
         DrawPlan* mDistortionOutput = nullptr;
         std::vector<Render::Draw>* mBloomOutput = nullptr;
+        std::vector<Render::Draw>* mSmokeOutput = nullptr;
         // Of each leaf: how many draws and sources of bloom came before it.
         std::vector<std::pair<std::size_t, std::size_t>> mBloomStarts;
         std::optional<osg::Matrixd>* mProjectionOutput = nullptr;
@@ -8667,7 +8705,7 @@ namespace MWRender
                     size[0], size[1], sampler, Render::TargetFormat::ColorRGBA16F, false);
                 mSmokeMapSize = size;
             }
-            mPasses.push_back({ view.mBloom, mSmokeMap, { 0, 0, 0, 0 }, true });
+            mPasses.push_back({ view.mSmoke, mSmokeMap, { 0, 0, 0, 0 }, true });
             mPasses.back().mReversedDepth = view.mReversedDepth;
             mPasses.back().mLabel = "Smoke map";
         }
@@ -8684,9 +8722,14 @@ namespace MWRender
         // and laid over the finished scene.
         void appendBloom(CapturedView& view, std::size_t scenePass)
         {
-            if (mUpscaleActive || view.mBloom.empty() || view.mViewport[2] < 64 || view.mViewport[3] < 64)
+            if (view.mBloom.empty() || view.mViewport[2] < 64 || view.mViewport[3] < 64)
                 return;
-            const std::uint32_t width = view.mViewport[2], height = view.mViewport[3];
+            // Before an upscaler: over the part of the window that it takes, so
+            // that the light is a part of the scene to it.
+            const std::uint32_t width = mUpscaleActive ? mRenderWidth : view.mViewport[2],
+                                height = mUpscaleActive ? mRenderHeight : view.mViewport[3];
+            if (width < 64 || height < 64)
+                return;
             if (mBloomSize != std::array{ width, height })
             {
                 releaseBloom();
@@ -8749,6 +8792,11 @@ namespace MWRender
             // The scene's other features need the scene's own data.
             environment.mFeatures[0] = (environment.mFeatures[0] & Render::SceneFeature::PhysicalSky)
                 | (mPasses[scenePass].mTarget ? 0u : Render::SceneFeature::BloomWindow);
+            // bloomPlace(): how much of the scene's depth the view fills.
+            const auto filled = [](std::uint32_t part, std::uint32_t whole) {
+                return static_cast<std::uint32_t>(std::lround(65535.0 * std::min(part, whole) / whole));
+            };
+            environment.mFeatures[1] = filled(width, view.mViewport[2]) | filled(height, view.mViewport[3]) << 16;
             mPasses.push_back({ view.mBloom, mBloomImages[0], { 0, 0, 0, 0 }, true });
             mPasses.back().mReversedDepth = view.mReversedDepth;
             mPasses.back().mEnvironment = environment;
@@ -8766,6 +8814,8 @@ namespace MWRender
                 pass(mBloomImages[i - 1], false);
             pass({}, false);
             mPasses.back().mLabel = "Bloom";
+            if (mUpscaleActive)
+                mPasses.back().mViewport = { 0, 0, mRenderWidth, mRenderHeight };
         }
 
         void releaseBloom()
@@ -8879,6 +8929,7 @@ namespace MWRender
         // Per-frame settings snapshot (wareya PBR, parallax, terrain blending).
         bool mFrameExterior = false;
         double mFrameWind = 0;
+        RenderAssets::WindPath mWindPath;
         // Where fires burn, in the world, and half their width.
         std::vector<std::pair<osg::Vec3d, double>> mFires, mFiresBefore;
         std::uint64_t mFiresSerial = 0;
