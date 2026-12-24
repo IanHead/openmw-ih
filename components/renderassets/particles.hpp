@@ -44,6 +44,7 @@ namespace RenderAssets
         // and how high; one steady fire is drawn there. In model space.
         bool mFire = false;
         bool mBurning = false;
+        bool mPlaced = false; // Smoke: its emitter has told where it leaves.
         osg::Vec3d mBase, mWay, mDrift;
         double mSettled = 0; // Seconds since it was last carried about.
         double mRadius = 0, mHeight = 0, mPhase = 0;

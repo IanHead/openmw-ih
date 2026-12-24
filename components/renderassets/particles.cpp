@@ -55,6 +55,8 @@ namespace RenderAssets
             color /= static_cast<float>(weights);
             // Carried about, a fire leaves its flames behind: go by where it
             // moves to where it is now.
+            const osg::Vec3d meanBase = base;
+            const bool smoke = plume.mGrow;
             osg::Vec3d drift;
             double spread = 0, ages = 0;
             for (int index : order)
@@ -128,6 +130,30 @@ namespace RenderAssets
                 }
             }
             const bool held = emitter && plume.mHeld;
+            if (smoke && emitter && !held)
+            {
+                // Smoke that speeds up on its way seems to leave one place after
+                // another: its emitter tells that it stays. How wide it is shows
+                // across its way.
+                drift = {};
+                const osg::Vec3d mouth(emitter->getTrans());
+                spread = 0;
+                for (int index : order)
+                {
+                    const auto& particle = *source.getParticle(index);
+                    if (particle.getLifeTime() <= 0)
+                        continue;
+                    const osg::Vec3d from
+                        = osg::Vec3d(particle.getPosition()) - osg::Vec3d(particle.getVelocity()) * particle.getAge() - meanBase;
+                    spread += (from - way * (from * way)).length2();
+                }
+                spread = std::sqrt(spread / weights);
+                base = meanBase + way * ((mouth - meanBase) * way);
+                // What was guessed before counts for nothing.
+                if (!plume.mPlaced)
+                    plume.mBurning = false;
+                plume.mPlaced = true;
+            }
             // Flames all over a body or along a wall are no single fire.
             if (spread > 2.2 * size)
                 return 0;
@@ -154,7 +180,6 @@ namespace RenderAssets
             plume.mBurning = true;
             // It goes out when no new ones come.
             const double alive = std::clamp((0.95 - youngest) / 0.4, 0.0, 1.0);
-            const bool smoke = plume.mGrow;
             // Smoke starts narrower than its chimney and reaches further than
             // the game takes it.
             // Over a fire it leaves from all of it.
@@ -226,7 +251,9 @@ namespace RenderAssets
             // The way from its foot to its top, wind and all, in the world.
             osg::Vec3d chord = along + (smoke ? plume.mWind * 0.75 : osg::Vec3d()) + behind(1) / (tall * scale);
             chord.normalize();
-            osg::Vec3d toEye = -(center + along * (0.4 * tall * scale));
+            // Of smoke, its length without gusts, which bend but do not stretch it.
+            const double length = held || !smoke ? tall * scale : (along + plume.mWind * 0.75).length() * tall * scale;
+            osg::Vec3d toEye = -(center + (smoke ? chord : along) * (0.4 * length));
             toEye.normalize();
             // Seen from above or below, a plume of smoke turns its axis up the
             // screen; a fire is drawn as level cuts, a candle as a short drop.
@@ -322,7 +349,7 @@ namespace RenderAssets
                     return std::clamp((std::abs(along * at) - 0.5) / 0.25, 0.0, 1.0);
                 };
                 // At each height as much of the ribbon as the cuts lack.
-                const auto cutAt = [&](double y) { return level * steep(center + along * (y * tall * scale)); };
+                const auto cutAt = [&](double y) { return level * steep(center + chord * (y * length)); };
                 // Smoke of a torch on the move is no plume but a trail of puffs,
                 // each left where it was let go whatever the bearer does next.
                 double strewn = 0;
@@ -337,8 +364,10 @@ namespace RenderAssets
                 // One flat strip along the plume: its rows lie alike, evenly
                 // spaced, and only shift to the sides. Following each bend in
                 // depth as well, they would fold over one another on screen.
-                const osg::Vec3d run = chord * ((spineAt(1) - center) * chord) + aside * (0.5 * above * tall * scale);
-                osg::Vec3d across = run ^ toEye;
+                const osg::Vec3d run = chord * (held ? (spineAt(1) - center) * chord : length) + aside * (0.5 * above * tall * scale);
+                // Square to the plane of the plume and the eye, or it would turn its
+                // edge to the viewer.
+                osg::Vec3d across = run ^ osg::Vec3d(-center);
                 if (across.normalize() < 1e-3)
                     across = right;
                 std::array<osg::Vec3d, storeys + 1> spine;
