@@ -113,6 +113,8 @@ namespace NifOsg
         : osgParticle::ParticleSystem(copy, copyop)
         , mQuota(copy.mQuota)
         , mSmoke(copy.mSmoke)
+        , mSmokePicture(copy.mSmokePicture)
+        , mFarthest(copy.mFarthest)
         , mWorldSpace(copy.mWorldSpace)
         , mAllOverBody(copy.mAllOverBody)
         , mAtronach(copy.mAtronach)

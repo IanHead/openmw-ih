@@ -3406,20 +3406,31 @@ namespace MWRender
             RenderAssets::ParticleOrder mOrder;
         };
 
-        // What is too small on the screen is culled at once; smoke is gone from
-        // sight before that.
-        float farFade(const RenderAssets::Plume& flow, const osg::Matrixd& viewFromModel, double scale) const
+        // What is too small on the screen is culled at once, and some torches
+        // lose their smoke beyond a distance that their model sets (NiLODNode).
+        // It is gone from sight before that.
+        float farFade(const RenderAssets::Plume& flow, const osg::Matrixd& viewFromModel, double scale,
+            const NifOsg::ParticleSystem* native) const
         {
+            const auto smooth = [](double part) {
+                part = std::clamp(part, 0.0, 1.0);
+                return static_cast<float>(part * part * (3 - 2 * part));
+            };
+            const double away = (flow.mBase * viewFromModel).length();
+            float seen = 1;
+            if (native && native->farthest() < std::numeric_limits<float>::max())
+            {
+                const double gone = 0.93 * native->farthest() * scale;
+                seen = smooth((gone - away) / std::max(0.35 * gone, 1.0));
+            }
             const auto& camera = Settings::camera();
             const auto* viewport = mViewer.getCamera()->getViewport();
             if (!camera.mSmallFeatureCulling || !viewport)
-                return 1;
-            const double away = (flow.mBase * viewFromModel).length();
+                return seen;
             const double pixels = 2 * (flow.mHeight + flow.mHalf) * scale * mFrame.mProjection(1, 1) * 0.5
                 * viewport->height() / std::max(away, 1.0);
             const double least = camera.mSmallFeatureCullingPixelSize;
-            const double part = std::clamp((pixels / std::max(least, 1e-3) - 1.15) / 0.95, 0.0, 1.0);
-            return static_cast<float>(part * part * (3 - 2 * part));
+            return seen * smooth((pixels / std::max(least, 1e-3) - 1.15) / 0.95);
         }
 
         void particles(const osgParticle::ParticleSystem& source, const osgUtil::RenderLeaf& leaf, Render::Draw& draw,
@@ -3468,9 +3479,8 @@ namespace MWRender
             const bool plume = smoke || embers || flow.mBody != Body::None
                 || (kind == EffectKind::Flame && Settings::shaders().mVulkanFlames);
             flow.mGrow = smoke;
-            // The way the grass bends (groundcoverDisplacement).
             flow.mWind = mFrameExterior
-                ? osg::Matrixd::transform3x3(osg::Vec3d(0.7071, 0.7071, 0) * (0.25 + 0.75 * mWindPath.strength()), mFrame.mView)
+                ? osg::Matrixd::transform3x3(mFrameWindWay * (0.25 + 0.75 * mWindPath.strength()), mFrame.mView)
                 : osg::Vec3d();
             flow.mWindPath = mFrameExterior ? &mWindPath : nullptr;
             flow.mUp = osg::Matrixd::transform3x3(osg::Vec3d(0, 0, 1), mFrame.mView);
@@ -3512,7 +3522,7 @@ namespace MWRender
                 mFires.emplace_back(flow.mBase * worldFromModel, flow.mHalf * scale);
             if (smoke && draw.mIndexCount && flow.mBurning)
             {
-                const float seen = farFade(flow, *leaf._modelview, scale);
+                const float seen = farFade(flow, *leaf._modelview, scale, native);
                 if (seen <= 0.004f)
                     draw.mIndexCount = 0;
                 else if (seen < 1)
@@ -6693,6 +6703,14 @@ namespace MWRender
                 if (mFrameExterior)
                     mFrameWind = std::clamp(
                         static_cast<double>(MWBase::Environment::get().getWorld()->getWindSpeed()), 0.0, 1.0);
+                if (mFrameExterior)
+                {
+                    // The way ash and blight storms blow.
+                    osg::Vec3d way(MWBase::Environment::get().getWorld()->getStormDirection());
+                    way.z() = 0;
+                    if (way.normalize() > 1e-3)
+                        mFrameWindWay = way;
+                }
                 mFrameUnderwater = post && post->isUnderwater();
                 if (mFeatureCycle.active())
                 {
@@ -8796,7 +8814,10 @@ namespace MWRender
             const auto filled = [](std::uint32_t part, std::uint32_t whole) {
                 return static_cast<std::uint32_t>(std::lround(65535.0 * std::min(part, whole) / whole));
             };
-            environment.mFeatures[1] = filled(width, view.mViewport[2]) | filled(height, view.mViewport[3]) << 16;
+            // A target of its own (post-processing) is no larger than the view.
+            environment.mFeatures[1] = mPasses[scenePass].mTarget
+                ? 0u
+                : filled(width, view.mViewport[2]) | filled(height, view.mViewport[3]) << 16;
             mPasses.push_back({ view.mBloom, mBloomImages[0], { 0, 0, 0, 0 }, true });
             mPasses.back().mReversedDepth = view.mReversedDepth;
             mPasses.back().mEnvironment = environment;
@@ -8929,6 +8950,7 @@ namespace MWRender
         // Per-frame settings snapshot (wareya PBR, parallax, terrain blending).
         bool mFrameExterior = false;
         double mFrameWind = 0;
+        osg::Vec3d mFrameWindWay{ 0, 1, 0 };
         RenderAssets::WindPath mWindPath;
         // Where fires burn, in the world, and half their width.
         std::vector<std::pair<osg::Vec3d, double>> mFires, mFiresBefore;

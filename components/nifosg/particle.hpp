@@ -1,7 +1,9 @@
 #ifndef OPENMW_COMPONENTS_NIFOSG_PARTICLE_H
 #define OPENMW_COMPONENTS_NIFOSG_PARTICLE_H
 
+#include <algorithm>
 #include <atomic>
+#include <limits>
 
 #include <optional>
 
@@ -47,6 +49,12 @@ namespace NifOsg
         // are out of sight.
         static void drawSmokeFar(bool far) { sSmokeFar.store(far, std::memory_order_relaxed); }
         void setSmoke(bool smoke) { mSmoke = smoke; }
+        // Its picture is one of smoke or steam, however small it is.
+        void setSmokePicture(bool smoke) { mSmokePicture = smoke; }
+        bool isSmokePicture() const { return mSmokePicture; }
+        // Beyond this distance its model stops showing it.
+        void setFarthest(float distance) { mFarthest = std::min(mFarthest, distance); }
+        float farthest() const { return mFarthest; }
 
         // They come from many places on a creature's body.
         void setAllOverBody(bool allOver, bool atronach)
@@ -88,6 +96,8 @@ namespace NifOsg
         inline static std::atomic<bool> sSmokeFar{ false };
         int mQuota;
         bool mSmoke = false;
+        bool mSmokePicture = false;
+        float mFarthest = std::numeric_limits<float>::max();
         bool mWorldSpace = false;
         bool mAllOverBody = false;
         bool mAtronach = false;

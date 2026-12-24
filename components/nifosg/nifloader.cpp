@@ -562,6 +562,42 @@ namespace NifOsg
             toSetup->setFunction(std::make_shared<ControllerFunction>(ctrl));
         }
 
+        struct FindSmoke : osg::NodeVisitor
+        {
+            FindSmoke()
+                : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+            {
+            }
+            void apply(osg::Drawable& drawable) override
+            {
+                if (auto* particles = dynamic_cast<ParticleSystem*>(&drawable); particles && particles->isSmokePicture())
+                    mFound.push_back(particles);
+            }
+            std::vector<ParticleSystem*> mFound;
+        };
+
+        // Lets smoke know where its model stops showing it, unless another level
+        // has smoke of its own there.
+        static void tellFarthest(const osg::LOD& lod)
+        {
+            const unsigned count = std::min(lod.getNumChildren(), lod.getNumRanges());
+            std::vector<FindSmoke> levels(count);
+            for (unsigned i = 0; i < count; ++i)
+                const_cast<osg::Node*>(lod.getChild(i))->accept(levels[i]);
+            for (unsigned i = 0; i < count; ++i)
+            {
+                const float end = lod.getMaxRange(i);
+                bool goesOn = false;
+                for (unsigned other = 0; other < count; ++other)
+                    goesOn = goesOn
+                        || (other != i && !levels[other].mFound.empty() && lod.getMinRange(other) <= end + 1
+                            && lod.getMaxRange(other) > end + 1);
+                if (end > 0 && !goesOn)
+                    for (auto* particles : levels[i].mFound)
+                        particles->setFarthest(end);
+            }
+        }
+
         static osg::ref_ptr<osg::LOD> handleLodNode(const Nif::NiLODNode* niLodNode)
         {
             osg::ref_ptr<osg::LOD> lod(new osg::LOD);
@@ -962,6 +998,9 @@ namespace NifOsg
                                 currentNode->getChild(i)->getOrCreateStateSet()->merge(*effectStateSet);
                     }
             }
+
+            if (const auto* lod = dynamic_cast<const osg::LOD*>(currentNode.get()))
+                tellFarthest(*lod);
 
             if (nifNode->mRecordType == Nif::RC_NiFltAnimationNode)
                 activateSequenceNode(currentNode, nifNode);
@@ -1519,7 +1558,8 @@ namespace NifOsg
             partsys->setParticleScaleReferenceFrame(osgParticle::ParticleSystem::LOCAL_COORDINATES);
 
             handleParticleInitialState(nifNode, partsys, partctrl);
-            partsys->setSmoke(partctrl->mInitialSize > 10 && isSmoke(nifNode, parent));
+            partsys->setSmokePicture(isSmoke(nifNode, parent));
+            partsys->setSmoke(partctrl->mInitialSize > 10 && partsys->isSmokePicture());
 
             partsys->getDefaultParticleTemplate().setSizeRange(
                 osgParticle::rangef(partctrl->mInitialSize, partctrl->mInitialSize));
