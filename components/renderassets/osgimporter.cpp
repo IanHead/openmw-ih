@@ -1381,10 +1381,11 @@ namespace RenderAssets
     {
         const auto* positions = geometry.getVertexArray();
         const auto uvArrays = uvChannelArrays(geometry, stream.mUVUnit);
-        bool validUV = !positions || positions->getDataSize() != 3;
-        for (const auto* uv : uvArrays)
-            validUV |= uv && uv->getDataSize() != 2;
-        if (validUV || !positions || positions->getNumElements() != stream.mSourceVertexCount
+        // As in mesh(): only the main coordinates must have two components. Tangents, four of them, sit in a texture
+        // unit too: models with a normal map that change their shape were refused here every other frame.
+        const auto* mainUV = geometry.getTexCoordArray(stream.mUVUnit);
+        if (!positions || positions->getDataSize() != 3 || (mainUV && mainUV->getDataSize() != 2)
+            || positions->getNumElements() != stream.mSourceVertexCount
             || stream.mVertices.size() != stream.mVertexSources.size())
             throw std::invalid_argument("Animated mesh stream requires its original topology and channel dimensions");
         const osg::Matrixf identity;

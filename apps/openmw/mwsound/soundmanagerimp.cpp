@@ -1102,7 +1102,7 @@ namespace MWSound
         }
 
         mOutput->startUpdate();
-        mOutput->updateListener(mListenerPos, mListenerDir, mListenerUp, mListenerVel, env);
+        mOutput->updateListener(mListenerPos, mListenerDir, mListenerUp, mListenerVel, env, mListenerRoom);
 
         updateMusic(duration);
 

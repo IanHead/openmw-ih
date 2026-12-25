@@ -2143,6 +2143,8 @@ namespace MWRender
             RemoveParticlesVisitor visitor;
             mObjectRoot->accept(visitor);
             visitor.remove();
+            // A lamp that is off: its paper or glass may still be bright, but nothing in it shines (no bloom).
+            mInsert->getOrCreateStateSet()->addUniform(new osg::Uniform("unlit", true));
         }
 
         if (Settings::game().mDayNightSwitches && SceneUtil::hasUserDescription(mObjectRoot, Constants::NightDayLabel))

@@ -2789,6 +2789,7 @@ namespace MWRender
             MagicForm mMagicForm = MagicForm::Texture;
             // What is mirrored in it, or shimmers over it; none if its alpha is 0.
             std::array<float, 4> mShimmer{};
+            bool mUnlit = false; // A lamp that is off.
             Render::TextureHandle mShimmerTexture;
             std::shared_ptr<const Render::LightSet> mLights;
             unsigned mUVUnit = 0;
@@ -3222,6 +3223,7 @@ namespace MWRender
                     = static_cast<std::uint8_t>(std::clamp(Settings::water().mRainRippleDetail.get(), 0, 2));
             }
             cached.mShimmer = {};
+            cached.mUnlit = RenderAssets::nativeUniform(resolved, NativeUniform::Unlit) != nullptr;
             cached.mShimmerTexture = {};
             if (const auto* uniform = RenderAssets::nativeUniform(resolved, NativeUniform::EnvMapColor); uniform && !water)
                 if (const auto unit = RenderAssets::textureUnit(resolved, "envMap"))
@@ -3885,6 +3887,7 @@ namespace MWRender
             State* mState;
             GpuMesh* mMesh;
             bool mSky, mProjection, mDistortion = false;
+            bool mHands = false; // First person.
             // Static surface eligible for terrain blending in the main view.
             bool mTerrainBlend = false;
             // mGeometry is a SceneUtil::RigGeometry::RenderGeometry.
@@ -4339,7 +4342,7 @@ namespace MWRender
                     replay.mFogEnd = 0;
                     mDepthReplay->push_back(std::move(replay));
                 }
-                if (mBloomOutput && !sky && !water && !terrain && !instanced && !request.mDistortion)
+                if (mBloomOutput && !sky && !water && !terrain && !instanced && !request.mDistortion && !cached.mUnlit)
                     bloomSource(draw, cached.mEffectKind, particleSystem != nullptr);
                 emit.mKeep = true;
                 if (cached.mShimmer[3] > 0 && !mShadowCasting && !sky && !water && !terrain && !instanced
@@ -4872,6 +4875,8 @@ namespace MWRender
             if (!mShadowCasting && bin.getBinNum() == RenderBin_FirstPerson && plan.mLeaves.size() != first)
             {
                 plan.mRanges.clearDepth(first, plan.mLeaves.size());
+                for (auto i = first; i < plan.mLeaves.size(); ++i)
+                    plan.mLeaves[i].mHands = true;
             }
             mProjectionOutput = projection;
         }
@@ -5307,6 +5312,9 @@ namespace MWRender
                     blockCasters(request, draws);
                 else
                     leaf(request, draws);
+                if (request.mHands)
+                    for (auto j = begin; j < draws.size(); ++j)
+                        draws[j].mHands = true;
                 if (request.mDistortion)
                     for (auto j = begin; j < draws.size(); ++j)
                     {

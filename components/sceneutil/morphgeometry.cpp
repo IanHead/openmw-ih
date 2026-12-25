@@ -201,6 +201,7 @@ namespace SceneUtil
         }
 
         positionDst->dirty();
+        geom.dirtyBound();
 
         geom.osg::Drawable::dirtyGLObjects();
 

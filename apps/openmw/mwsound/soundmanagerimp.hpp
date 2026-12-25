@@ -95,6 +95,7 @@ namespace MWSound
         MusicType mMusicType;
 
         bool mListenerUnderwater;
+        Room mListenerRoom;
         osg::Vec3f mListenerPos;
         osg::Vec3f mListenerDir;
         osg::Vec3f mListenerUp;
@@ -294,6 +295,8 @@ namespace MWSound
 
         void setListenerPosDir(
             const osg::Vec3f& pos, const osg::Vec3f& dir, const osg::Vec3f& up, bool underwater) override;
+
+        void setListenerRoom(const Room& room) override { mListenerRoom = room; }
 
         void setListenerVel(const osg::Vec3f& vel) override;
 

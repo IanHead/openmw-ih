@@ -8663,7 +8663,7 @@ namespace MWRender::Vulkan
                     = { prepared.mLegacySlots[0], prepared.mLegacySlots[1], prepared.mLegacySlots[2],
                           prepared.mLegacySlots[3] };
                 {
-                    std::uint32_t legacyInfo = 0, pbrChannels = 0, legacyGamma = 0;
+                    std::uint32_t legacyInfo = 0, pbrChannels = 0, legacyGamma = draw.mHands ? 16u : 0u;
                     for (std::size_t map = 0; map < 4; ++map)
                     {
                         if (draw.mLegacyMaps[map])

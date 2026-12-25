@@ -5,6 +5,7 @@
 #include <system_error>
 #include <vector>
 
+#include <osg/Timer>
 #include <osg/Group>
 
 #include <MyGUI_TextIterator.h>
@@ -1690,6 +1691,15 @@ namespace MWWorld
         bool underwater = isUnderwater(player.getCell(), camera->getPosition());
 
         MWBase::Environment::get().getSoundManager()->setListenerPosDir(listenerPos, forward, up, underwater);
+
+        MWSound::Room room;
+        if (const CellStore* cell = player.getCell();
+            Settings::sound().mReverb > 0 && !cell->isExterior() && !cell->isQuasiExterior())
+            room = mRoomProbe.update(
+                *cell, listenerPos, *mPhysics, static_cast<float>(osg::Timer::instance()->time_s()));
+        else
+            mRoomProbe.clear();
+        MWBase::Environment::get().getSoundManager()->setListenerRoom(room);
     }
 
     void World::updateFocusObject()

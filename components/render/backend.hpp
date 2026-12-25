@@ -631,6 +631,8 @@ namespace Render
         // Soft particle intersection fade (SceneUtil::setupSoftEffect): uses the
         // opaque depth snapshot taken before transparent draws in the same view.
         bool mSoftParticles = false;
+        // In first person: stands before the world, and takes no occlusion from it.
+        bool mHands = false;
         float mParticleSize = 45;
         bool mParticleFade = false;
         float mSoftFalloffDepth = 300;
@@ -727,8 +729,8 @@ namespace Render
     // attenuate ambient and indirect light (never direct light) by the
     // occlusion of their own pixel in the same frame. Nothing is carried from
     // one frame to the next, so there is no latency and nothing to reject.
-    // Surfaces that are not in that depth (alpha-tested, groundcover, blended,
-    // first person) cast no occlusion and take the occlusion of the solid
+    // First person takes none. Other surfaces that are not in that depth
+    // (alpha-tested, groundcover, blended) cast no occlusion and take the occlusion of the solid
     // surface behind them while it is within the sampling radius.
     struct AmbientOcclusionFrame
     {

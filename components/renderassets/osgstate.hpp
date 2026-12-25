@@ -82,6 +82,7 @@ namespace RenderAssets
         TexMat5,
         TexMat6,
         TexMat7,
+        Unlit,
         WaterEnabled,
         WaterHeight,
         WaterSurface,

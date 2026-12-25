@@ -340,6 +340,21 @@
                     <UserString key="SettingName" value="music volume"/>
                     <UserString key="SettingValueType" value="Float"/>
                 </Widget>
+                <Widget type="AutoSizedTextBox" skin="NormalText" position="4 254 352 18" align="Left Top">
+                    <Property key="Caption" value="#{OMWEngine:AudioReverb}"/>
+                    <UserString key="ToolTipType" value="Layout"/>
+                    <UserString key="ToolTipLayout" value="TextToolTip"/>
+                    <UserString key="Caption_Text" value="#{OMWEngine:AudioReverbTooltip}"/>
+                </Widget>
+                <Widget type="ScrollBar" skin="MW_HScroll" position="4 278 352 18" align="HStretch Top">
+                    <Property key="Range" value="10000"/>
+                    <Property key="Page" value="300"/>
+                    <Property key="WheelPage" value="300"/>
+                    <UserString key="SettingType" value="Slider"/>
+                    <UserString key="SettingCategory" value="Sound"/>
+                    <UserString key="SettingName" value="reverb"/>
+                    <UserString key="SettingValueType" value="Float"/>
+                </Widget>
             </Widget>
             <Widget type="TabItem">
                 <Property key="Caption" value=" #{OMWEngine:Controls} "/>
@@ -560,7 +575,7 @@
                             <UserString key="SettingLabelCaption" value="ViewDistanceValue"/>
                         </Widget>
                         <Widget type="ScrollBar" skin="MW_HScroll" position="0 126 352 18" align="HStretch Top" name="LargeRenderingDistanceSlider">
-                            <Property key="Range" value="79421"/>
+                            <Property key="Range" value="161341"/>
                             <Property key="Page" value="2048"/>
                             <Property key="WheelPage" value="2048"/>
                             <UserString key="SettingType" value="Slider"/>
@@ -568,7 +583,7 @@
                             <UserString key="SettingName" value="viewing distance"/>
                             <UserString key="SettingValueType" value="Cell"/>
                             <UserString key="SettingMin" value="2500"/>
-                            <UserString key="SettingMax" value="81920"/>
+                            <UserString key="SettingMax" value="163840"/>
                             <UserString key="SettingLabelWidget" value="RenderDistanceLabel"/>
                             <UserString key="SettingLabelCaption" value="ViewDistanceValueCells"/>
                         </Widget>

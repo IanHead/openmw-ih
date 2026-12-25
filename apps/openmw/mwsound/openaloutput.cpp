@@ -2,6 +2,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <memory>
@@ -166,6 +167,24 @@ namespace
             alEffecti(effect, AL_REVERB_DECAY_HFLIMIT, props.iDecayHFLimit ? AL_TRUE : AL_FALSE);
         }
         getALError();
+    }
+
+    EFXEAXREVERBPROPERTIES roomReverb(const MWSound::Room& room, float strength)
+    {
+        constexpr float speedOfSound = 343; // Metres per second.
+        EFXEAXREVERBPROPERTIES props = EFX_REVERB_PRESET_STONEROOM;
+        props.flGain = std::clamp(0.5f * strength * room.mLevel, 0.f, 1.f);
+        props.flGainHF = std::clamp(room.mBrightness, 0.f, 1.f);
+        props.flDecayTime = std::clamp(room.mDecay, 0.1f, 20.f);
+        // High tones die sooner between soft walls.
+        props.flDecayHFRatio = std::clamp(0.4f + 0.5f * room.mBrightness, 0.1f, 2.f);
+        // In a large space the walls answer later, and with less of the sound.
+        props.flReflectionsDelay = std::clamp(room.mDistance / speedOfSound, 0.f, 0.3f);
+        props.flLateReverbDelay = std::clamp(1.5f * room.mDistance / speedOfSound, 0.f, 0.1f);
+        const float nearness = std::sqrt(3.f / std::max(room.mDistance, 1.f));
+        props.flReflectionsGain = std::clamp(0.4f * nearness, 0.f, 3.16f);
+        props.flLateReverbGain = std::clamp(1.2f * nearness, 0.f, 10.f);
+        return props;
     }
 
     std::basic_string_view<ALCchar> getDeviceName(ALCdevice* device)
@@ -978,7 +997,7 @@ namespace MWSound
                 {
                     Log(Debug::Info) << "Low-pass filter supported";
                     alFilterf(mWaterFilter, AL_LOWPASS_GAIN, 0.9f);
-                    alFilterf(mWaterFilter, AL_LOWPASS_GAINHF, 0.125f);
+                    alFilterf(mWaterFilter, AL_LOWPASS_GAINHF, 0.04f);
                 }
                 else
                 {
@@ -1526,7 +1545,8 @@ namespace MWSound
     }
 
     void OpenALOutput::updateListener(
-        const osg::Vec3f& pos, const osg::Vec3f& atdir, const osg::Vec3f& updir, const osg::Vec3f& vel, Environment env)
+        const osg::Vec3f& pos, const osg::Vec3f& atdir, const osg::Vec3f& updir, const osg::Vec3f& vel, Environment env,
+        const Room& room)
     {
         if (mContext)
         {
@@ -1534,6 +1554,18 @@ namespace MWSound
             alListenerfv(AL_POSITION, pos.ptr());
             alListenerfv(AL_VELOCITY, vel.ptr());
             alListenerfv(AL_ORIENTATION, orient);
+
+            const float reverb = Settings::sound().mReverb;
+            const bool roomChanged = mDefaultEffect && (room != mListenerRoom || reverb != mReverb);
+            if (roomChanged)
+            {
+                LoadEffect(mDefaultEffect, roomReverb(room, reverb));
+                mListenerRoom = room;
+                mReverb = reverb;
+                // The slot holds a copy of the effect as it was.
+                if (mEffectSlot && env == mListenerEnv && env != Env_Underwater)
+                    alAuxiliaryEffectSloti(mEffectSlot, AL_EFFECTSLOT_EFFECT, mDefaultEffect);
+            }
 
             if (env != mListenerEnv)
             {

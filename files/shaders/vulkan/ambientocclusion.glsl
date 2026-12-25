@@ -18,6 +18,9 @@ float screenAmbientOcclusion(vec3 position, float slope)
 {
     if ((lightingExtras & 1u) == 0u || (fog.features.x & 32u) == 0u)
         return 1.0;
+    // The hands in first person are drawn before a world whose occlusion would show through them.
+    if ((mapData.z & 16u) != 0u)
+        return 1.0;
     // Only solid surfaces (5) are in the depth it was traced from. Grass,
     // leaves and cloth with holes would wear the occlusion of what lies
     // behind them.
@@ -47,7 +50,7 @@ float screenAmbientOcclusion(vec3 position, float slope)
     else
     {
         // This surface is not in the occlusion's depth (thin
-        // geometry, first person). It stands in the solid scene:
+        // geometry). It stands in the solid scene:
         // take the occlusion of what lies behind it while that is within the
         // sampling radius, fading out over a second radius.
         float reach = max(pointShadows.aoParameters.z, 1.0);

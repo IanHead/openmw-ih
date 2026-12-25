@@ -21,6 +21,7 @@
 #include "groundcoverstore.hpp"
 #include "localscripts.hpp"
 #include "ptr.hpp"
+#include "roomprobe.hpp"
 #include "scene.hpp"
 #include "timestamp.hpp"
 #include "worldmodel.hpp"
@@ -102,6 +103,7 @@ namespace MWWorld
 
         std::unique_ptr<MWWorld::Player> mPlayer;
         std::unique_ptr<MWPhysics::PhysicsSystem> mPhysics;
+        RoomProbe mRoomProbe;
         std::unique_ptr<DetourNavigator::Navigator> mNavigator;
         std::unique_ptr<MWRender::RenderingManager> mRendering;
         std::unique_ptr<MWWorld::Scene> mWorldScene;

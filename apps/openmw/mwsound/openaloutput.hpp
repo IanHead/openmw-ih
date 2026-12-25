@@ -48,6 +48,8 @@ namespace MWSound
         osg::Vec3f mListenerPos;
         osg::Vec3f mListenerVel;
         Environment mListenerEnv;
+        Room mListenerRoom;
+        float mReverb = 0; // As mDefaultEffect was loaded.
 
         ALuint mWaterFilter;
         ALuint mWaterEffect;
@@ -110,7 +112,7 @@ namespace MWSound
         void finishUpdate() override;
 
         void updateListener(const osg::Vec3f& pos, const osg::Vec3f& atdir, const osg::Vec3f& updir,
-            const osg::Vec3f& vel, Environment env) override;
+            const osg::Vec3f& vel, Environment env, const Room& room) override;
 
         void pauseSounds(int types) override;
         void resumeSounds(int types) override;

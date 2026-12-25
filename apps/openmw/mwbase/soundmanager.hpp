@@ -8,6 +8,7 @@
 
 #include <components/vfs/pathutil.hpp>
 
+#include "../mwsound/room.hpp"
 #include "../mwsound/type.hpp"
 #include "../mwworld/ptr.hpp"
 
@@ -233,6 +234,9 @@ namespace MWBase
         virtual void setListenerPosDir(
             const osg::Vec3f& pos, const osg::Vec3f& dir, const osg::Vec3f& up, bool underwater)
             = 0;
+
+        /// How the space around the listener echoes.
+        virtual void setListenerRoom(const MWSound::Room& room) = 0;
 
         virtual void setListenerVel(const osg::Vec3f& vel) = 0;
 

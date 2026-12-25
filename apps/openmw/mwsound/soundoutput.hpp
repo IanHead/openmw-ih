@@ -10,6 +10,8 @@
 
 #include "../mwbase/soundmanager.hpp"
 
+#include "room.hpp"
+
 namespace MWSound
 {
     class SoundManager;
@@ -62,7 +64,7 @@ namespace MWSound
         virtual void finishUpdate() = 0;
 
         virtual void updateListener(const osg::Vec3f& pos, const osg::Vec3f& atdir, const osg::Vec3f& updir,
-            const osg::Vec3f& vel, Environment env)
+            const osg::Vec3f& vel, Environment env, const Room& room)
             = 0;
 
         virtual void pauseSounds(int types) = 0;

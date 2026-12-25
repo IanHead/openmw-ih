@@ -28,7 +28,7 @@ struct InstanceData
     vec4 uv2Row1;
     uvec4 legacySlots;
     // x: legacy map nibbles (channel | 4 = present), y: PBR map UV channels
-    // (two bits per map), z: legacy map gamma flags.
+    // (two bits per map), z: legacy map gamma flags, 16: in first person.
     uvec4 mapData;
     // x: particle size, y: soft falloff depth, z: water height relative to the
     // height fog base, w: bit-cast soft particle flags.
