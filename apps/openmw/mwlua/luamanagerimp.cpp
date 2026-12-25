@@ -267,13 +267,40 @@ namespace MWLua
 
         mObjectLists.update();
 
+        // Starting scripts allocates a lot, and the collector would make up for all of it on the spot: half the time
+        // that they take. Leave that to the collection between frames, up to a limit.
+        struct PausedCollector
+        {
+            lua_State* mState;
+            int mLimit;
+            explicit PausedCollector(lua_State* state)
+                : mState(state)
+                , mLimit(state ? lua_gc(state, LUA_GCCOUNT, 0) + 64 * 1024 : 0)
+            {
+                if (mState)
+                    lua_gc(mState, LUA_GCSTOP, 0);
+            }
+            void check()
+            {
+                if (mState && lua_gc(mState, LUA_GCCOUNT, 0) > mLimit)
+                    resume();
+            }
+            void resume()
+            {
+                if (mState)
+                    lua_gc(mState, LUA_GCRESTART, 0);
+                mState = nullptr;
+            }
+            ~PausedCollector() { resume(); }
+        } collector(mActivatedObjects.empty() ? nullptr : mLua.unsafeState());
+
         for (const LuaUtil::ScriptsContainerWeakPtr& ptr : mQueuedAutoStartedScripts)
         {
             if (LocalScripts* scripts = asLocal(ptr))
                 scripts->addAutoStartedScripts();
         }
         mQueuedAutoStartedScripts.clear();
-        activateObjects();
+        activateObjects([&] { collector.check(); });
 
         MWWorld::DateTimeManager& timeManager = *MWBase::Environment::get().getWorld()->getTimeManager();
         {
@@ -356,7 +383,7 @@ namespace MWLua
         });
     }
 
-    void LuaManager::activateObjects()
+    void LuaManager::activateObjects(const std::function<void()>& started)
     {
         // A new cell brings hundreds of objects, and the scripts of a person take milliseconds to start.
         constexpr std::chrono::microseconds budget(3000);
@@ -379,6 +406,7 @@ namespace MWLua
                 }
             if (!object.mRemoved)
                 mEngineEvents.addToQueue(EngineEvents::OnActive{ object.mId });
+            started();
         }
         mActivatedObjects.erase(mActivatedObjects.begin(), mActivatedObjects.begin() + count);
     }

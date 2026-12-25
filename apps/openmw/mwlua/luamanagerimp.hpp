@@ -243,7 +243,7 @@ namespace MWLua
         };
         // Those near the player first.
         std::vector<ActivatedObject> mActivatedObjects;
-        void activateObjects();
+        void activateObjects(const std::function<void()>& started);
         ObjectLists mObjectLists;
 
         MWWorld::Ptr mPlayer;

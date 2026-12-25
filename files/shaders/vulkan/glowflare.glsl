@@ -126,10 +126,12 @@ float glowLit(uint slot, vec3 place)
 
 vec3 lampGlow(vec3 direction, float reach, float noise)
 {
-    // Wide and faint, without a bright spot at the lamp: around flames that is
-    // the bloom's part, and many lights of the game have nothing to be seen in
-    // their place.
-    const float core = 110.0, falloff = 1.175, amount = 120.0;
+    // Two parts. A wide and faint one around the view ray's closest approach to
+    // the lamp, and the light that the air close to the lamp scatters along the
+    // ray, as it falls with the square of the distance. That one has a soft core
+    // rather than a bright spot: many lights of the game have nothing to be
+    // seen in their place.
+    const float core = 110.0, falloff = 1.175, amount = 120.0, wide = 0.6, tight = 0.9;
     uint base = uint(alphaPolicy.x + 0.5);
     bool shadowed = opacity > 0.5 && (fog.features.x & 16u) != 0u;
     uint shadowCount = min(min(fog.features.y, uint(pointShadows.parameters.x)), 16u);
@@ -140,7 +142,8 @@ vec3 lampGlow(vec3 direction, float reach, float noise)
             uint index = base + 32u * word + uint(findLSB(bits));
             vec4 position = glowLamps[index].position;
             float radius = glowLamps[index].attenuation.w * alphaPolicy.z;
-            float along = max(dot(position.xyz, direction), 0.0);
+            float middle = dot(position.xyz, direction);
+            float along = max(middle, 0.0);
             // The glow follows the view ray's closest approach to the lamp.
             vec3 offset = position.xyz - direction * min(along, reach);
             float square = dot(offset, offset);
@@ -148,19 +151,26 @@ vec3 lampGlow(vec3 direction, float reach, float noise)
             float strength = max(1.0 - along * 0.0002, 0.0);
             if (inside <= 0.0 || strength <= 0.0)
                 continue;
-            strength *= pow(core * core + pow(square, falloff), -0.6);
+            vec3 apart = position.xyz - direction * middle;
+            float nearest = dot(apart, apart);
+            float soft = clamp(0.1 * radius, 20.0, 50.0);
+            float width = sqrt(nearest + soft * soft);
+            // How much of the lit air lies before what the ray meets: 0 to 1.
+            float through = (atan((min(reach, 1e5) - middle) / width) + atan(middle / width)) * 0.3183099;
+            float lit = pow(soft / width, 1.8) * max(through, 0.0) * inside;
+            strength *= wide * pow(core * core + pow(square, falloff), -0.6) + tight / amount * lit;
             // A lamp carried by the viewer glows less.
             strength *= clamp(0.2 + 0.8 * (length(position.xyz) - 50.0) / 50.0, 0.2, 1.0);
             uint slot = uint(position.w + 0.5);
-            // Shadows only where there is enough glow to see them in: most of its
-            // reach is a faint tail.
+            // Shadows wherever the glow can be seen at all, with fewer places
+            // looked at in its faint tail.
             vec3 tint = glowLamps[index].diffuse.rgb;
             float seen = amount * strength * inside * alphaPolicy.y * max(tint.r, max(tint.g, tint.b));
-            float visible = smoothstep(0.024, 0.054, seen);
+            float visible = smoothstep(0.006, 0.018, seen);
             if (shadowed && visible > 0.0 && slot > 0u && slot <= shadowCount)
             {
                 --slot;
-                int steps = seen > 0.1 ? 6 : 3;
+                int steps = seen > 0.05 ? 12 : seen > 0.02 ? 8 : 5;
                 // Places along the ray, spread as the light that they scatter.
                 vec3 away = position.xyz - direction * along;
                 float closest = sqrt(max(dot(away, away), 16.0));
@@ -169,14 +179,14 @@ vec3 lampGlow(vec3 direction, float reach, float noise)
                 float to = atan(min(along + half_, reach) - along, closest);
                 if (to > from)
                 {
-                    float lit = 0.0;
+                    float open = 0.0;
                     for (int i = 0; i < steps; ++i)
                     {
                         float angle = mix(from, to, (float(i) + noise) / float(steps));
-                        lit += glowLit(slot, direction * (along + closest * tan(angle)));
+                        open += glowLit(slot, direction * (along + closest * tan(angle)));
                     }
                     float shade = visible * clamp(pointShadows.strength[slot >> 2u][slot & 3u], 0.0, 1.0);
-                    strength *= 1.0 - shade * (1.0 - lit / float(steps));
+                    strength *= 1.0 - shade * (1.0 - open / float(steps));
                 }
             }
             sum += glowLamps[index].diffuse.rgb * (amount * strength * inside);
