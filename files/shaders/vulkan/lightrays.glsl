@@ -129,10 +129,10 @@ vec4 rayFragment()
     glow *= clamp(1.35 - 1.5 * grey, 0.12, 1.0);
     vec3 light = mix(haze, vec3(grey), 0.5) * warm * (lit * amount * 0.27 * glow / (1.0 + 0.35 * glow));
     float deep = alphaPolicy.y * smoothstep(0.08, 0.30, sun.z);
-    float cover = clamp(shade * amount * (mix(0.36, 0.72, deep) + 0.05 * forward), 0.0, mix(0.52, 0.80, deep));
+    float cover = clamp(shade * amount * (mix(0.36, 0.55, deep) + 0.05 * forward), 0.0, mix(0.52, 0.66, deep));
     float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     light += (fract(noise + vec3(0.0, 0.3333, 0.6667)) - 0.5) / 255.0;
-    return vec4(max(light + haze * mix(0.45, 0.34, deep) * cover, vec3(0.0)), max(cover, 0.002));
+    return vec4(max(light + haze * mix(0.45, 0.40, deep) * cover, vec3(0.0)), max(cover, 0.002));
 }
 #endif
 #endif

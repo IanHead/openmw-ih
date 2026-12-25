@@ -758,6 +758,132 @@ namespace RenderAssets
             }
             return (first + cuts) * 6;
         }
+
+        // A stream of glowing vapour along the way that the living particles
+        // take: puffs that leave the vent one after another, cut through one
+        // pattern that streams with them, so that they show as one jet.
+        std::uint32_t importFume(const osgParticle::ParticleSystem& source, const osg::Matrixd& viewFromModel,
+            const std::vector<int>& order, double size, Plume& plume, double time, std::vector<Render::Vertex>& vertices)
+        {
+            const auto* nif = dynamic_cast<const NifOsg::ParticleSystem*>(&source);
+            const osg::Matrix* emitter = nif ? nif->followEmitter() : nullptr;
+            constexpr int puffs = 18;
+            if (!emitter || vertices.size() < puffs * 4)
+                return 0;
+            const osg::Vec3d vent(emitter->getTrans());
+            // Where each is and how fast it moves tell together how it left and
+            // what has pulled at it since.
+            osg::Vec3d pull, leaves;
+            double weights = 0, life = 0, youngest = 1;
+            int count = 0;
+            for (int index : order)
+            {
+                const auto& particle = *source.getParticle(index);
+                const double age = particle.getAge();
+                if (particle.getLifeTime() <= 0)
+                    continue;
+                const double part = 0.5 * age * age;
+                pull += (osg::Vec3d(particle.getVelocity()) * age - (osg::Vec3d(particle.getPosition()) - vent)) * part;
+                weights += part * part;
+                life += particle.getLifeTime();
+                youngest = std::min(youngest, age / particle.getLifeTime());
+                ++count;
+            }
+            if (count == 0)
+                return 0;
+            life /= count;
+            pull = weights > 1e-6 ? pull / weights : osg::Vec3d();
+            for (int index : order)
+            {
+                const auto& particle = *source.getParticle(index);
+                if (particle.getLifeTime() > 0)
+                    leaves += osg::Vec3d(particle.getVelocity()) - pull * particle.getAge();
+            }
+            leaves /= count;
+            if (!leaves.valid() || !pull.valid() || !vent.valid())
+                return 0;
+            // Settles on their mean, or it would swing with every one of them.
+            const double step = plume.mTime < 0 ? 0 : std::clamp(time - plume.mTime, 0.0, 0.1);
+            plume.mSettled = plume.mBurning ? plume.mSettled + step : 0;
+            const double eased = plume.mBurning ? 1 - std::exp(-step / (0.4 + plume.mSettled)) : 1;
+            plume.mWay += (leaves - plume.mWay) * eased;
+            plume.mDrift += (pull - plume.mDrift) * eased;
+            plume.mBase = vent;
+            plume.mBurning = true;
+            // Of a small lamp all four lie over one another.
+            const double alive
+                = std::clamp((0.95 - youngest) / 0.4, 0.0, 1.0) * (0.2 + 0.8 * std::clamp((size - 15) / 20, 0.0, 1.0));
+
+            life *= 1.15;
+            const double interval = life / puffs;
+            const osg::Vec3d whole = plume.mWay * life + plume.mDrift * (0.5 * life * life);
+            const double narrow = 0.3 * std::min(size, 60.0), pace = whole.length() / life;
+            plume.mHeight = whole.length();
+            plume.mHalf = 2 * narrow;
+            const osg::Matrixd viewFromWorld = osg::Matrixd::inverse(plume.mWorldFromModel) * viewFromModel;
+            const double scale = osg::Matrixd::transform3x3(osg::Vec3d(0, 0, 1), viewFromModel).length();
+            if (!viewFromWorld.valid() || scale <= 0)
+                return 0;
+            const std::uint32_t kind = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&source) >> 5) % 509;
+            const double own = kind * 0.73, clock = time + own * interval;
+            const auto newest = static_cast<std::int64_t>(std::floor(clock / interval));
+            osg::Vec3d way = whole;
+            if (way.normalize() < 1e-6)
+                way = osg::Vec3d(0, 0, 1);
+            osg::Vec3d side = way ^ (std::abs(way.z()) < 0.9 ? osg::Vec3d(0, 0, 1) : osg::Vec3d(1, 0, 0));
+            side.normalize();
+            const osg::Vec3d across = side ^ way;
+            const osg::Vec3d streams = osg::Matrixd::transform3x3(way, plume.mWorldFromModel) / scale;
+            std::uint32_t drawn = 0;
+            // The oldest first, always: they never change places.
+            for (int i = puffs - 1; i >= 0; --i)
+            {
+                const std::int64_t number = newest - i;
+                const double age = clock - number * interval, part = age / life, born = time - age;
+                if (part >= 1)
+                    continue;
+                // It wavers, those before and after it nearly alike.
+                const double off = 0.55 * narrow * part;
+                const osg::Vec3d at = vent + plume.mWay * age + plume.mDrift * (0.5 * age * age)
+                    + side * (off * (std::sin(2.3 * born + own) + 0.6 * std::sin(5.1 * born + 2 * own)))
+                    + across * (off * (std::cos(1.9 * born + 2 * own) + 0.6 * std::sin(4.3 * born + own)));
+                const osg::Vec3d center = at * viewFromModel;
+                const double reach = narrow * (1.15 + 2.1 * std::pow(part, 0.8)) * scale, away = center.length();
+                if (!center.valid() || away < 1e-3)
+                    continue;
+                const double clear = std::clamp((away / reach - 0.5) / 1.3, 0.0, 1.0), begun = std::min(part / 0.06, 1.0);
+                const double shown = alive * clear * clear * (3 - 2 * clear) * begun;
+                if (shown <= 0.004)
+                    continue;
+                const osg::Vec3d facing = center / -away;
+                osg::Vec3d right = osg::Vec3d(0, 1, 0) ^ facing;
+                if (right.normalize() < 1e-3)
+                    right = osg::Vec3d(1, 0, 0);
+                const osg::Vec3d up = facing ^ right;
+                const osg::Vec3d place = streams * (-0.55 * std::fmod(born, 900.0) * pace / narrow)
+                    + osg::Vec3d(kind % 61, kind % 53, kind % 47);
+                constexpr std::array<std::array<float, 2>, 4> uv{ { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } } };
+                for (unsigned j = 0; j < 4; ++j)
+                {
+                    const osg::Vec3d corner = right * (uv[j][0] * 2 - 1) + up * (uv[j][1] * 2 - 1);
+                    const osg::Vec3d here = center + corner * reach;
+                    const osg::Vec3d pattern = osg::Matrixd::transform3x3(viewFromWorld, corner) + place;
+                    auto& vertex = vertices[drawn * 4 + j];
+                    vertex.mPosition
+                        = { static_cast<float>(here.x()), static_cast<float>(here.y()), static_cast<float>(here.z()) };
+                    vertex.mUV = uv[j];
+                    vertex.mColor = { 255, 255, 255, 255 };
+                    vertex.mAlpha = static_cast<float>(shown);
+                    vertex.mMaskUV = { static_cast<float>(own - std::floor(own)), static_cast<float>(part) };
+                    // -2000: glowing vapour (magicFume).
+                    vertex.mUV2 = { static_cast<float>(reach), -2000 };
+                    vertex.mNormal = { static_cast<float>(pattern.x()), static_cast<float>(pattern.y()),
+                        static_cast<float>(pattern.z()) };
+                }
+                ++drawn;
+            }
+            return drawn * 6;
+        }
     }
 
     namespace
@@ -1046,6 +1172,12 @@ namespace RenderAssets
             return importBody(source, viewFromModel, order, *plume, time, vertices);
         if (plume && plume->mEmbers)
             return importEmbers(source, viewFromModel, order, time, vertices);
+        if (plume && plume->mFume)
+        {
+            const auto whole = importFume(source, viewFromModel, order, freshSize, *plume, time, vertices);
+            plume->mTime = time;
+            return whole;
+        }
         if (plume && (plume->mFire || (plume->mGrow && freshSize > 6)))
             if (const auto whole = importFire(source, viewFromModel, order, freshSize, *plume, time, vertices))
             {

@@ -7,6 +7,7 @@
 #include "../ripplewaves.hpp"
 #include "../vismask.hpp"
 #include "../../mwbase/environment.hpp"
+#include "../../mwbase/statemanager.hpp"
 #include "../../mwbase/world.hpp"
 #include "../../mwphysics/collisiontype.hpp"
 #include "../../mwphysics/raycasting.hpp"
@@ -1501,7 +1502,7 @@ namespace MWRender
                 || name == "tx_flare")
                 return MagicForm::Mote;
             if (any({ "tx_dremora_bluecloud", "tx_dagoth_cloud", "tx_death_blight", "tx_bonewalker_greenglow",
-                    "tx_greenglow", "tx_frostalpha" }))
+                    "tx_greenglow", "tx_fireglow", "tx_frostalpha" }))
                 return MagicForm::Vapour;
             if (any({ "tx_stormalpha" }))
                 return MagicForm::Arc;
@@ -1561,9 +1562,11 @@ namespace MWRender
         }
 
         // Draws a spell's picture as light in motion instead.
-        void magicDraw(Render::Draw& draw, MagicForm form, const osg::Geometry* geometry, unsigned unit)
+        // fume: a stream of vapour (RenderAssets::importFume), whose picture is blended by its alpha.
+        void magicDraw(
+            Render::Draw& draw, MagicForm form, const osg::Geometry* geometry, unsigned unit, bool fume = false)
         {
-            if (form == MagicForm::Texture || draw.mBlend != Render::BlendMode::Additive)
+            if (form == MagicForm::Texture || (draw.mBlend != Render::BlendMode::Additive && !fume))
                 return;
             const bool flows = form == MagicForm::Flow || form == MagicForm::WildFlow;
             float own = 0;
@@ -2562,7 +2565,15 @@ namespace MWRender
             result.mPenumbra = 1 + 4 * mWeatherShadowDiffusion;
             result.mStrength = 1 - 0.65f * mWeatherShadowDiffusion;
             if (mFrameExterior)
-                result.mStrength *= SceneUtil::ShadowManager::instance().getSunShadowFade();
+            {
+                // By day the sun's, at night those of the moons: broad light, soft edges.
+                const auto& manager = SceneUtil::ShadowManager::instance();
+                const float moonlit = manager.getNightShadows();
+                result.mStrength *= std::max(manager.getSunShadowFade(), 0.75f * moonlit);
+                result.mPenumbra += 10 * moonlit;
+                if (moonlit > 0)
+                    result.mFilter = std::max(result.mFilter, 1u);
+            }
             static constexpr std::array<std::array<std::string_view, 3>, 8> bindings{ {
                 { "shadowSpaceMatrix0", "shadowTexture0", "validRegionMatrix0" },
                 { "shadowSpaceMatrix1", "shadowTexture1", "validRegionMatrix1" },
@@ -3576,14 +3587,15 @@ namespace MWRender
             return seen * smooth((pixels / std::max(least, 1e-3) - 1.15) / 0.95);
         }
 
-        void particles(const osgParticle::ParticleSystem& source, const osgUtil::RenderLeaf& leaf, Render::Draw& draw,
+        // True for a stream of glowing vapour.
+        bool particles(const osgParticle::ParticleSystem& source, const osgUtil::RenderLeaf& leaf, Render::Draw& draw,
             EffectKind kind, MagicForm form)
         {
             PrepareTimer timer{ mPrepare.mParticles };
             if (kind == EffectKind::FireAsh && Settings::shaders().mVulkanFlames)
             {
                 draw.mIndexCount = 0;
-                return;
+                return false;
             }
             const unsigned occurrence = mParticleOccurrences[&source]++;
             auto& record = mParticleMeshes[{ &source, mCurrentStage, occurrence }];
@@ -3619,7 +3631,10 @@ namespace MWRender
                 : form == MagicForm::Vapour && magic                             ? Body::Frost
                 : form == MagicForm::Arc && magic                                ? Body::Storm
                                                                                  : Body::None;
-            const bool plume = smoke || embers || flow.mBody != Body::None
+            // Censers and the like, whose pictures are blended by their alpha.
+            flow.mFume = form == MagicForm::Vapour && Settings::shaders().mVulkanMagic && native
+                && !native->isAllOverBody() && draw.mBlend == Render::BlendMode::Alpha;
+            const bool plume = smoke || embers || flow.mBody != Body::None || flow.mFume
                 || (kind == EffectKind::Flame && Settings::shaders().mVulkanFlames);
             flow.mGrow = smoke;
             flow.mWind = mFrameExterior
@@ -3679,11 +3694,12 @@ namespace MWRender
                     }
             }
             if (!draw.mIndexCount)
-                return;
+                return false;
             record.mMesh->upload(record.mVertices, record.mIndices, true, std::size_t(draw.mIndexCount / 6) * 4);
             ++mMeshChanges;
             draw.mMesh = record.mMesh->mHandle;
             draw.mDoubleSided = true;
+            return flow.mFume;
         }
 
         struct CompositeRecord
@@ -4033,6 +4049,7 @@ namespace MWRender
                     draw.mClipPlane = *mClipPlane;
                     draw.mClip = true;
                 }
+                bool fume = false;
                 const bool instanced = !particleSystem && RenderAssets::OsgImporter::instanceCount(*geometry) != 0;
                 if (instanced)
                 {
@@ -4053,7 +4070,7 @@ namespace MWRender
                         return LeafResult::Pending;
                 }
                 else if (particleSystem)
-                    particles(*particleSystem, leaf, draw,
+                    fume = particles(*particleSystem, leaf, draw,
                         mShadowCasting || sky ? EffectKind::Unknown : cached.mEffectKind,
                         mShadowCasting || sky ? MagicForm::Texture : cached.mMagicForm);
                 else if (const auto skinned = request.mRig
@@ -4170,7 +4187,10 @@ namespace MWRender
                     draw.mUseVertexColor = true;
                     const bool flame = Settings::shaders().mVulkanFlames
                         && (cached.mEffectKind == EffectKind::Spark
-                            || (cached.mEffectKind == EffectKind::Flame && draw.mBlend == Render::BlendMode::Additive));
+                            || (cached.mEffectKind == EffectKind::Flame
+                                // The red candles of the Sixth House are blended by their alpha.
+                                && (draw.mBlend == Render::BlendMode::Additive
+                                    || draw.mBlend == Render::BlendMode::Alpha)));
                     const bool smoke = cached.mEffectKind == EffectKind::Smoke && Settings::shaders().mVulkanSmoke;
                     if ((flame || smoke) && !mShadowCasting && !sky)
                     {
@@ -4196,7 +4216,7 @@ namespace MWRender
                 if (cached.mMagicForm != MagicForm::Texture && !mShadowCasting && !sky && !water
                     && !request.mDistortion && draw.mParticleStyle == Render::Draw::ParticleStyle::Texture
                     && Settings::shaders().mVulkanMagic)
-                    magicDraw(draw, cached.mMagicForm, particleSystem ? nullptr : geometry, uvUnit);
+                    magicDraw(draw, cached.mMagicForm, particleSystem ? nullptr : geometry, uvUnit, fume);
                 draw.mSky = sky;
                 draw.mShadows.reset();
                 if (!mShadowCasting && !sky && !water && !particleSystem && draw.mLighting)
@@ -8282,7 +8302,8 @@ namespace MWRender
             frame->mSpan = static_cast<float>(DistantLandMap::Top - DistantLandMap::Bottom);
             frame->mSerial = mDistantLandSerial;
             const osg::Vec4f sun = post->getStateUpdater()->getSunPos();
-            frame->mSun = { sun.x(), sun.y(), sun.z() };
+            // By night it lies mirrored below the ground; the light comes from above all the same.
+            frame->mSun = { sun.x(), sun.y(), std::abs(sun.z()) };
             osg::Matrixd inverse;
             inverse.invert(camera.getViewMatrix());
             const osg::Vec3d eye = inverse.getTrans();
@@ -8692,6 +8713,16 @@ namespace MWRender
             mAshPlumeAmount = 0;
             if (!Settings::shaders().mVulkanAshPlume)
                 return;
+            // The loading screen draws frames while the world is empty and the player is nowhere.
+            const auto player = MWBase::Environment::get().getWorld()->getPlayerPtr();
+            if (MWBase::Environment::get().getStateManager()->getState() != MWBase::StateManager::State_Running
+                || player.isEmpty() || !player.isInCell())
+            {
+                mAshPlumeShown = false;
+                mAshPlumeRef = {};
+                mAshPlumeLook = {};
+                return;
+            }
             const auto now = std::chrono::steady_clock::now();
             if (now >= mAshPlumeLook)
             {
@@ -8719,7 +8750,8 @@ namespace MWRender
                         mAshPlumePlace = place;
                         std::vector<Render::Vertex> vertices;
                         // What the wind has carried off lies behind the column: 96 puffs (AshPuffs).
-                        for (unsigned puff = 96; puff > 0; --puff)
+                        // Then 30 that rise out of the crater (AshRisers), for looking along the wind.
+                        for (unsigned puff = 1; puff <= 126; ++puff)
                             for (unsigned corner = 0; corner < 4; ++corner)
                             {
                                 auto& vertex = vertices.emplace_back();
@@ -8744,12 +8776,12 @@ namespace MWRender
                 }
             }
             if (!mAshPlumeShown || !mAshPlumeMesh
-                || MWBase::Environment::get().getWorld()->getPlayerPtr().getCell()->getCell()->getWorldSpace()
+                || player.getCell()->getCell()->getWorldSpace()
                     != ESM::Cell::sDefaultWorldspaceId)
                 return;
             // Clear, cloudy, foggy, overcast, rain, thunder, ash, blight, snow, blizzard: how far one sees.
-            static constexpr std::array<float, 10> seen{ 1, 0.95f, 0.06f, 0.75f, 0.35f, 0.3f, 0.05f, 0.05f, 0.3f, 0 };
-            static constexpr std::array<float, 10> near{ 1, 1, 0.5f, 1, 0.8f, 0.7f, 0.45f, 0.4f, 0.6f, 0.2f };
+            static constexpr std::array<float, 10> seen{ 1, 1, 0.75f, 1, 0.75f, 0.75f, 0.05f, 0.05f, 0.65f, 0.15f };
+            static constexpr std::array<float, 10> near{ 1, 1, 0.9f, 1, 0.9f, 0.9f, 0.45f, 0.4f, 0.85f, 0.4f };
             const float range = static_cast<float>(
                 std::hypot(mAshPlumePlace.x() - frame.mEye[0], mAshPlumePlace.y() - frame.mEye[1]));
             const auto blend = [&](const std::array<float, 10>& table) {

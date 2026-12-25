@@ -706,10 +706,16 @@ namespace MWRender
         return mSunLight->getPosition();
     }
 
-    void RenderingManager::setSunShadowFade(float fade)
+    void RenderingManager::setSunShadowFade(float fade, float moonlit)
     {
         if (mShadowManager)
-            mShadowManager->setSunShadowFade(Settings::shadows().mFadeSunShadowsAtNight ? fade : 1.f);
+        {
+            const bool soft = Settings::shadows().mNightShadows && Settings::video().mRenderer.get() == "vulkan";
+            if (Settings::shadows().mFadeSunShadowsAtNight)
+                mShadowManager->setSunShadowFade(fade, soft ? moonlit : 0.f);
+            else
+                mShadowManager->setSunShadowFade(1.f, 0.f);
+        }
     }
 
     void RenderingManager::setSunDirection(const osg::Vec3f& direction)

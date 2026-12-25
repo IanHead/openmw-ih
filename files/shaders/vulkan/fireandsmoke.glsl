@@ -314,6 +314,9 @@ vec4 particleFlame()
     // Fires of wood, whose pictures run from red to white, all burn orange;
     // green, blue or purple ones keep their colour.
     hue = mix(hue, vec3(1.0, 0.63, 0.37), step(0.98, hue.r) * smoothstep(-0.05, 0.05, hue.g - hue.b));
+    // Cyan ones, as at Castle Karstaag, would be one flat patch: green and blue
+    // both at their full.
+    hue = mix(hue, vec3(0.2, 0.5, 1.0), 0.9 * smoothstep(0.6, 0.8, min(hue.g, hue.b)) * smoothstep(0.75, 0.55, hue.r));
     if (uv2.y < 0.0)
         return hearthFire(hue);
     // By the size they start with: large flames shrink as they go out.
@@ -691,6 +694,38 @@ vec4 magicVapour(vec2 p, float time, float seed, float age, vec3 hue)
     return vec4(magicHot(hue, light * 0.95), clamp(mass * 1.3, 0.0, 0.9));
 }
 
+// One puff of a stream of vapour that glows from inside (RenderAssets::importFume):
+// a bright thread at the vent that opens into thin curling veils. sunDiffuseColor:
+// its place in the pattern that streams with it. Light and how much it covers.
+vec4 magicFume(vec2 p, float age, vec3 hue)
+{
+    vec3 dx = dFdx(sunDiffuseColor), dy = dFdy(sunDiffuseColor);
+    vec2 ux = dFdx(uv), uy = dFdy(uv);
+    float r2 = dot(p, p);
+    if (r2 >= 1.0)
+        return vec4(0.0);
+    float turned = ux.x * uy.y - uy.x * ux.y < 0.0 ? -1.0 : 1.0;
+    vec3 nearer = cross(normalize((dx * uy.y - dy * ux.y) * turned + 1e-12), normalize((dy * ux.x - dx * uy.x) * turned + 1e-12));
+    vec3 q = (sunDiffuseColor + nearer * sqrt(1.0 - r2) * 0.5) * 1.25;
+    vec3 roll = vec3(rollNoise(q), rollNoise(q + 7.3), rollNoise(q + 15.1));
+    vec3 at = q * 1.5 + roll * 2.1;
+    float n = rollNoise(at) + 0.5 * rollNoise(at * 2.1 + roll.yzx * 1.5 + 3.0) + 0.27 * rollNoise(at * 4.5 + 9.0);
+    vec2 u = p + roll.xy * 0.5;
+    float body = exp(-dot(u, u) * mix(3.2, 2.0, age)) * smoothstep(1.0, 0.4, r2);
+    float mass = body * (1.0 + 3.0 * n) - 0.08 - 0.32 * age * (0.8 - n);
+    if (mass <= 0.0)
+        return vec4(0.0);
+    mass = mass * mass / (mass + 0.25);
+    float vein = exp(-abs(rollNoise(at * 1.3 + 31.0)) / 0.06);
+    float ends = (1.0 - smoothstep(0.35, 1.0, age));
+    float cover = (1.0 - exp(-mass * mix(1.5, 0.75, age))) * ends;
+    // It cools on its way: pale and bright at first, deep in colour later.
+    float hot = exp(-age * 5.0);
+    vec3 deep = hue * hue * mix(0.8, 0.45, age);
+    vec3 light = mix(deep, mix(hue, vec3(1.0), 0.35), clamp(0.55 * hot + 0.45 * vein * mass, 0.0, 1.0));
+    return vec4(light * (0.5 + 0.5 * vein * (1.0 - 0.6 * age)) * (1.0 - 0.3 * hot), cover);
+}
+
 // One thin spark that crawls over a storm atronach's stones.
 vec4 magicCrawl(vec2 p, float time, float seed, float age, vec3 hue)
 {
@@ -817,6 +852,11 @@ vec4 particleMagic()
     // Faint ones stay faint.
     tint.a *= clamp(bright * 8.0, 0.25, 1.0);
     vec2 p = uv * 2.0 - 1.0;
+    if (mapData.w == 5u && uv2.y < -1999.0)
+    {
+        vec4 fume = magicFume(p, age, hue) * vec4(vec3(1.0), clamp(color.a, 0.0, 1.0));
+        return vec4(fume.rgb * fume.a, 0.7 * fume.a);
+    }
     vec4 light = vec4(0.0);
     switch (int(mapData.w))
     {

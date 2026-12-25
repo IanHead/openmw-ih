@@ -244,8 +244,18 @@ Shadows Settings
    Sun shadows fade out over the last game hour before the sun reaches the
    horizon, stay off through the night (Masser and Secunda are broad, dim
    light and cast no sharp shadows) and fade back in over the hour after
-   sunrise. At night no sun shadow maps are rendered at all. The gradual fade
+   sunrise. Without `night shadows` no sun shadow maps are rendered at night. The gradual fade
    is Vulkan only; OpenGL switches shadows off when the fade reaches zero.
+
+.. omw-setting::
+   :title: night shadows
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan renderer only. Very soft shadows in the light of the moons, so that ground
+   behind hills and under trees does not seem to glow at night. Costs as much as
+   the shadows of the day.
 
 .. omw-setting::
    :title: far shadow cascade interval

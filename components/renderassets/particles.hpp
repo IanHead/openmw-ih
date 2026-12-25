@@ -67,6 +67,9 @@ namespace RenderAssets
         // and how high; one steady fire is drawn there. In model space.
         bool mFire = false;
         bool mThread = false; // Smoke rises from candles.
+        // Glowing vapour that streams out of a vent, as from the censers of
+        // Daedric shrines: mWay is its speed there, mDrift what bends its way.
+        bool mFume = false;
         bool mBurning = false;
         bool mPlaced = false; // Smoke: its emitter has told where it leaves.
         osg::Vec3d mBase, mWay, mDrift;

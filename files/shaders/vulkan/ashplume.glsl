@@ -5,7 +5,9 @@
 // appendMist). One quad that turns about the vertical to face the viewer, and
 // level discs for looking up into it from below or inside the crater. Where the
 // column has bent over with the wind it breaks up into puffs, each a quad of its
-// own that drifts, grows and frays.
+// own that drifts, grows and frays. Looking along the wind the bend does not
+// show and the quad would stand there like a board: from there puffs rise out of
+// the crater in its stead (ashEndOn).
 // inPosition x: the unit of its shape (it rises to two thirds of that and drifts
 // off 5 of them), z: seconds of its pattern to begin with; inMaskUV.x: height
 // of a disc, 0 for the quad, y: number of a puff from 1, over 100; inNormal: the crater in the world.
@@ -32,12 +34,23 @@ float ashWide(float way)
 
 #ifdef RAIN_VERTEX
 const float AshPuffs = 96.0;
+// Those above this number rise out of the crater.
+const float AshRisers = 30.0;
+
+// How far one looks along the wind, up it or down.
+float ashEndOn(vec2 wind, vec2 towards)
+{
+    return 1.0 - smoothstep(0.20, 0.55, abs(wind.x * towards.y - wind.y * towards.x));
+}
 
 void ashPuffVertex(InstanceData data, vec2 wind, vec3 foot, float unit)
 {
     float number = floor(inMaskUV.y * 100.0 + 0.5);
+    bool riser = number > AshPuffs + 0.5;
+    float along = riser ? ashEndOn(wind, normalize(foot.xy + vec2(1e-3, 0.0))) : 1.0;
     // Half an hour from the column to where the last of it is gone.
-    float cycle = (pointShadows.mistState.z + inPosition.z) / 1800.0 + number / AshPuffs;
+    float cycle = (pointShadows.mistState.z + inPosition.z) / (riser ? 420.0 : 1800.0)
+        + (riser ? (number - AshPuffs) / AshRisers : number / AshPuffs);
     float age = fract(cycle);
     uint turn = uint(max(floor(cycle), 0.0));
     vec3 random = rainRandom(uvec3(uint(number), turn, 401u));
@@ -49,8 +62,21 @@ void ashPuffVertex(InstanceData data, vec2 wind, vec3 foot, float unit)
     wander *= 0.6 + 0.4 * abs(wander);
     float aside = wander * (0.03 + 1.9 * pow(age, 0.8));
     float high = (random.y - 0.42) * (0.05 + 0.95 * pow(age, 0.8));
-    vec3 centre = foot + vec3(wind * way.x + vec2(-wind.y, wind.x) * aside, way.y + high) * unit;
     float size = (0.13 + 0.68 * pow(age, 0.75)) * mix(0.7, 1.35, random.z);
+    float shows = smoothstep(0.0, 0.17, age) * pow(max(1.0 - age / mix(0.68, 1.0, more.z), 0.0), 0.65);
+    if (riser)
+    {
+        // Up the column to where the others have taken over.
+        way = ashWay(0.56 * age);
+        // Uneven at its sides, and the wider the higher.
+        float wide = ashWide(length(way)) * (0.72 + 1.0 * age);
+        aside = wander * 1.3 * wide;
+        high = (random.y - 0.5) * 1.1 * wide;
+        size = (1.05 * wide + 0.05 * age) * mix(0.55, 1.6, random.z);
+        shows = along * smoothstep(0.0, 0.06, age) * smoothstep(1.0, 0.55, age) * smoothstep(4500.0, 9000.0, length(foot.xy));
+        age *= 0.12;
+    }
+    vec3 centre = foot + vec3(wind * way.x + vec2(-wind.y, wind.x) * aside, way.y + high) * unit;
     vec3 towards = normalize(centre);
     vec3 right = normalize(vec3(towards.y, -towards.x, 1e-5));
     vec3 up = cross(right, towards);
@@ -59,7 +85,7 @@ void ashPuffVertex(InstanceData data, vec2 wind, vec3 foot, float unit)
     float shape = mix(0.62, 1.0, smoothstep(0.3, 0.9, abs(towards.z)));
     vec3 relative = centre + (right * corner.x + up * corner.y * shape) * (size * unit);
 
-    float amount = data.parameters.z * smoothstep(0.0, 0.17, age) * pow(max(1.0 - age / mix(0.68, 1.0, more.z), 0.0), 0.65) * mix(0.75, 1.0, more.x);
+    float amount = data.parameters.z * shows * mix(0.75, 1.0, more.x);
     // Not one that fills the view.
     amount *= smoothstep(0.35, 0.9, length(centre) / (size * unit));
     gl_Position = amount > 0.004 ? data.clipFromModel * vec4(relative, 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
@@ -68,7 +94,7 @@ void ashPuffVertex(InstanceData data, vec2 wind, vec3 foot, float unit)
     uv = corner;
     maskUV = vec2(9.0, shape);
     uv2 = vec2(7.0 * more.y + 0.31 * number, -max(age, 0.001));
-    color = vec4(amount, 0.0, 0.85 * mistHaze(centre), inPosition.z);
+    color = vec4(amount, length(way), mix(0.85, 0.55, min(pointShadows.skyClouds2.w, 1.0)) * mistHaze(centre), inPosition.z);
     viewPosition = (data.viewFromModel * vec4(relative, 1.0)).xyz;
     viewNormal = vec3(0.0, 0.0, 1.0);
     clipDistance = 1.0;
@@ -129,7 +155,7 @@ void ashVertex(InstanceData data)
         relative = foot + (right * across + vec3(0.0, 0.0, above)) * unit;
         uv = vec2(across, above);
         // Flat as it is, not for those who stand in it.
-        amount *= smoothstep(4500.0, 9000.0, range);
+        amount *= smoothstep(4500.0, 9000.0, range) * (1.0 - ashEndOn(wind, towards.xy));
     }
 
     vec3 viewPos = (data.viewFromModel * vec4(relative, 1.0)).xyz;
@@ -140,7 +166,7 @@ void ashVertex(InstanceData data)
     maskUV = vec2(9.0, unit);
     uv2 = vec2(drift, disc);
     // It stands out from the haze a little more than the mountain does.
-    color = vec4(amount, nearer, 0.8 * mistHaze(foot + vec3(0.0, 0.0, 0.3 * unit)), inPosition.z);
+    color = vec4(amount, nearer, mix(0.8, 0.5, min(pointShadows.skyClouds2.w, 1.0)) * mistHaze(foot + vec3(0.0, 0.0, 0.3 * unit)), inPosition.z);
     viewPosition = viewPos;
     viewNormal = vec3(0.0, 0.0, 1.0);
     clipDistance = 1.0;
@@ -245,6 +271,11 @@ vec4 ashPuff()
         lit = ash * (light.ambient * (0.28 + 0.60 * hollow) + 1.25 * direct);
         lit = mix(lit, ash * light.grey * (0.45 + 0.75 * hollow), min(1.3 * pointShadows.skyClouds2.w, 1.0));
     }
+    // The fire in the crater, on those just above it.
+    float glowing = physicalSkyView() ? mix(2.6, 1.0, smoothstep(-0.12, 0.10, pointShadows.skySun.z)) : 1.0;
+    float pulse = 0.82 + 0.18 * sin(0.7 * time + 5.0 * broad.r) * sin(0.23 * time);
+    float under = clamp(0.45 - 0.5 * uv.y + 0.5 * (middle.b - 0.5), 0.0, 1.0);
+    lit += ashFire(color.y, under, smoothstep(0.66, 0.30, thick), pulse) * glowing;
     return vec4(mix(cloudToDisplay(lit), haze, clamp(color.z, 0.0, 1.0)), alpha);
 }
 

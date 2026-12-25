@@ -411,6 +411,8 @@ void main()
         if (inNormal.z > 0.7 && inNormal.z < 0.9) // A candle's smoke.
             specularColor = min(data.sunAmbient.rgb + 0.4 * data.sunDiffuse.rgb, vec3(1.0));
     }
+    if ((surfaceShader == 0u || surfaceShader == 5u || surfaceShader == 22u) && data.mapData.w == 5u)
+        sunDiffuseColor = inNormal; // Its place in a stream of vapour.
     if ((surfaceShader == 0u || surfaceShader == 5u || surfaceShader == 22u) && data.mapData.w >= 11u)
         sunDiffuseColor = modelPosition; // spell.glsl, enchant.glsl
 #endif

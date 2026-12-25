@@ -54,8 +54,10 @@ namespace SceneUtil
 
         /// Exterior sun-shadow fade (1 day, 0 night). At 0 sun shadows are not
         /// rendered at all; the Vulkan renderer also scales their strength.
-        void setSunShadowFade(float fade);
+        /// moonlit: how much of the soft shadows of the night there is (Vulkan).
+        void setSunShadowFade(float fade, float moonlit);
         float getSunShadowFade() const { return mSunShadowFade; }
+        float getNightShadows() const { return mNightShadows; }
 
         /// GPU scene depth for culling sun-shadow casters whose shadow is hidden.
         void setCasterOcclusion(const OcclusionCuller* culler);
@@ -73,6 +75,7 @@ namespace SceneUtil
         unsigned int mOutdoorShadowCastingMask;
         bool mOutdoor = true;
         float mSunShadowFade = 1.f;
+        float mNightShadows = 0.f;
         unsigned int mIndoorShadowCastingMask;
     };
 }

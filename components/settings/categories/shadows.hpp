@@ -51,6 +51,8 @@ namespace Settings
             makeClampSanitizerFloat(0, 8) };
         // Fade sun shadows out around sunset and keep them off at night (the moons cast none).
         SettingValue<bool> mFadeSunShadowsAtNight{ mIndex, "Shadows", "fade sun shadows at night" };
+        // Vulkan: very soft shadows at night, where the sun's are faded out.
+        SettingValue<bool> mNightShadows{ mIndex, "Shadows", "night shadows" };
         // Render the farthest sun cascade only every Nth frame while its map still covers the view.
         SettingValue<int> mFarShadowCascadeInterval{ mIndex, "Shadows", "far shadow cascade interval",
             makeClampSanitizerInt(1, 4) };

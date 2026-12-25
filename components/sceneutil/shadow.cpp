@@ -251,16 +251,19 @@ namespace SceneUtil
         mShadowTechnique->setCasterOcclusion(culler);
     }
 
-    void ShadowManager::setSunShadowFade(float fade)
+    void ShadowManager::setSunShadowFade(float fade, float moonlit)
     {
         fade = std::clamp(fade, 0.f, 1.f);
-        if (fade == mSunShadowFade)
+        moonlit = std::clamp(moonlit, 0.f, 1.f);
+        if (fade == mSunShadowFade && moonlit == mNightShadows)
             return;
-        const bool wasOff = mSunShadowFade <= 0.f;
+        const bool wasOff = mSunShadowFade <= 0.f && mNightShadows <= 0.f;
+        const bool off = fade <= 0.f && moonlit <= 0.f;
         mSunShadowFade = fade;
-        if (mOutdoor && mEnableShadows && wasOff != (fade <= 0.f))
+        mNightShadows = moonlit;
+        if (mOutdoor && mEnableShadows && wasOff != off)
         {
-            if (fade <= 0.f)
+            if (off)
                 mShadowTechnique->disableShadows(true);
             else
                 mShadowTechnique->enableShadows();
@@ -270,7 +273,7 @@ namespace SceneUtil
     void ShadowManager::enableOutdoorMode()
     {
         mOutdoor = true;
-        if (mEnableShadows && mSunShadowFade > 0.f)
+        if (mEnableShadows && (mSunShadowFade > 0.f || mNightShadows > 0.f))
             mShadowTechnique->enableShadows();
         else if (mEnableShadows)
             mShadowTechnique->disableShadows(true);

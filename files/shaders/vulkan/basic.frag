@@ -164,7 +164,7 @@ float filteredShadow(sampler2D map, vec3 position, uint index, vec2 plane)
     // Sun angular diameter (about 0.53 degrees); cloud enlarges the source.
     float spread = 0.0093 * weather;
     // Blocker search over the largest penumbra a 1024-unit gap could cast.
-    float search = clamp(spread * 1024.0 * uvPerWorld, 2.0 * texel, 24.0 * texel);
+    float search = clamp(spread * 1024.0 * uvPerWorld, 2.0 * texel, 24.0 * clamp(weather / 5.0, 1.0, 2.2) * texel);
     // Only geometry on the light's side of the receiver's tangent plane can
     // shadow it. Comparing every tap with the receiver's own depth instead
     // counts the uphill half of any sloped, fully lit surface as blockers,
@@ -190,13 +190,16 @@ float filteredShadow(sampler2D map, vec3 position, uint index, vec2 plane)
     }
     float gap = max(position.z - blockerSum / blockers, 0.0) / depthPerWorld;
     // Penumbra: at least one texel (no stair steps at contact), at most 24.
-    float radius = clamp(gap * spread * uvPerWorld, texel, 24.0 * texel);
+    // At night (weather above 5) more of both.
+    float broad = clamp(weather / 5.0, 1.0, 2.2);
+    float radius = clamp(gap * spread * uvPerWorld, texel, 24.0 * broad * texel);
+    int taps = broad > 1.0 ? 28 : 16;
     if (blockers > 31.5 && radius <= search)
         return 0.0; // Every search tap occluded within the filter: full umbra.
     float result = 0.0;
-    for (int i = 0; i < 16; ++i)
-        result += shadowCompare(map, position + vec3(vogelDisc(i, 16, rotation) * radius, 0.0));
-    return result / 16.0;
+    for (int i = 0; i < taps; ++i)
+        result += shadowCompare(map, position + vec3(vogelDisc(i, taps, rotation) * radius, 0.0));
+    return result / float(taps);
 }
 
 // Slope of the receiver's tangent plane in a cascade: the change of shadow
@@ -577,8 +580,9 @@ void main()
     // Light already fogged by its own draws (refracted scene behind water),
     // added after this draw's fog.
     vec3 prefogged = vec3(0.0);
-    // The share of the pixel that is not such light, and still needs fog.
-    float unfogged = 1.0;
+    // The share of the pixel that is not such light, and still needs fog. By colour: clear
+    // water lets green through best, and would show green through any fog.
+    vec3 unfogged = vec3(1.0);
     vec3 surfaceNormal = vec3(0.0, 0.0, 1.0);
     if (surfaceShader == 1u || (writeNormals && surfaceShader != 2u && surfaceShader != 4u))
         surfaceNormal = viewNormal * inversesqrt(max(dot(viewNormal, viewNormal), 1e-12));
@@ -760,7 +764,7 @@ void main()
             prefogged = refracted * ((1.0 - fresnel) * transmission);
             clearBed = refracted;
             if (!underwater)
-                unfogged = 1.0 - (1.0 - fresnel) * transmission.g;
+                unfogged = 1.0 - (1.0 - fresnel) * transmission;
         }
         else
         {
@@ -800,7 +804,7 @@ void main()
             vec3 lit = min(skyDiffuse.rgb + sunDiffuseColor * 0.5, vec3(1.15)) * 0.68;
             result = vec4(mix(result.rgb, lit, wavy.foam), mix(result.a, 1.0, wavy.foam));
             prefogged *= 1.0 - wavy.foam;
-            unfogged = mix(unfogged, 1.0, wavy.foam);
+            unfogged = mix(unfogged, vec3(1.0), wavy.foam);
         }
         if (wavyWater && deep < 100.0)
         {
@@ -1032,7 +1036,7 @@ void main()
         }
         // Additive emitters attenuate without injecting fog light. Terrain
         // retains weighted fog; premultiplied surfaces use alpha coverage.
-        float coverage = fog.range.w > 0.0 ? result.a : 1.0;
+        vec3 coverage = vec3(fog.range.w > 0.0 ? result.a : 1.0);
 #ifndef NATIVE_PBR
         coverage *= unfogged;
 #endif

@@ -1503,6 +1503,23 @@
                                     </Widget>
                                 </Widget>
 
+                                <!-- Night Shadows (Vulkan) -->
+                                <Widget type="HBox" align="Stretch">
+                                    <UserString key="HStretch" value="true"/>
+                                    <UserString key="VStretch" value="false"/>
+                                    <Widget type="AutoSizedButton" skin="MW_Button">
+                                        <UserString key="SettingCategory" value="Shadows"/>
+                                        <UserString key="SettingName" value="night shadows"/>
+                                        <UserString key="SettingType" value="CheckButton"/>
+                                    </Widget>
+                                    <Widget type="AutoSizedTextBox" skin="SandText">
+                                        <Property key="Caption" value="#{OMWEngine:NightShadows}"/>
+                                        <UserString key="ToolTipType" value="Layout"/>
+                                        <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                        <UserString key="Caption_Text" value="#{OMWEngine:NightShadowsTooltip}"/>
+                                    </Widget>
+                                </Widget>
+
                                 <!-- Point Light Shadows (Vulkan) -->
                                 <Widget type="HBox" align="Stretch">
                                     <UserString key="HStretch" value="true"/>

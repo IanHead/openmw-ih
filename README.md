@@ -62,7 +62,8 @@ stock. From above it is still faster than Vulkan with every effect on.
 Measured on 23 December 2026 with a Ryzen 5 1600 and a Radeon RX 6700 XT at 3440x1440, without upscaling: a new game in
 clear weather, the same mods and viewpoints, sun shadows and distant land on, averaged over two runs. Most figures
 repeated within a few per cent, the worst within 19%. "Extra effects off" comes close to stock's picture but doesn't match it exactly. Stock also draws shadows from
-the moons, which this fork leaves out, so the night figures flatter it.
+the moons, which this fork left out at the time, so the night figures flatter it. Soft night shadows have been added
+since; switch off *Soft Night Shadows* to compare.
 
 Where the speed comes from:
 
@@ -99,7 +100,8 @@ shaders and can't load them.
 - **Physically based shading** for every lit surface, ported from [wareya](https://github.com/wareya)'s
   [OpenMW-PBR](https://github.com/wareya/OpenMW-PBR), with parallax mapping. It estimates how rough a surface is, so it
   works with ordinary textures too.
-- **Sun shadows** that are crisp near what casts them, soften with distance and fade under cloud.
+- **Sun shadows** that are crisp near what casts them, soften with distance and fade under cloud. At night they are
+  fainter and very soft.
 - **Shadows from lamps and fires**, up to 16 at once and 8 by default. They are redrawn only when something moves.
 - **Glow and lens flare** in the scene itself, so leaves and cloth cover them properly.
 - **Terrain blending** fades rocks and buildings into the ground.
@@ -123,7 +125,9 @@ Shaders draw these in place of the original pictures and models. Mods that repla
 not show; switch the matching option off to see them.
 
 - **Flames** burn upright, even on a torch you run with, and throw embers.
-- **Smoke** has depth from every side, takes the colour of the fire below it, and leans with the wind outdoors.
+- **Smoke** has depth from every side, takes the colour of the fire below it, and leans with the wind outdoors. Candles
+  give off thin wisps.
+- **Daedric censers** pour out glowing vapour.
 - **Spells** are new designs with volume: volcanic fire, branching lightning, murky poison. They light their
   surroundings and cast shadows.
 - **Enchantments** are worked into the item's own surface, such as glowing cracks for fire, instead of a sheen over it.
@@ -147,7 +151,8 @@ from Skyrim's Community Shaders, by riverwood, doodlez and profjack.
 
 - **One sky** colours the fog, the water and the light on the ground.
 - **Clouds** come from photographs, lit by the game's own sun and moons. They form and waste away as the weather changes.
-- **Sun rays** break through the gaps between clouds.
+- **Sun rays** break through the gaps between clouds. In fog, rain and snow, trees and walls cast shafts of light and shade.
+- **An ash cloud** rises from Red Mountain and drifts away on the wind, visible across the island and glowing at night.
 - **Rain** stops at roofs. Surfaces outdoors darken, gather puddles and dry out again.
 - **Mist** drifts through valleys and over water, and clouds gather around mountains.
 
@@ -178,10 +183,15 @@ for the caustics came from there too. The ripples follow OpenMW's own simulation
 
 ### Feel
 
-These work with either renderer, and each can be switched off in the settings.
+These work with either renderer, apart from motion blur. All but the travelling can be switched off in the settings.
 
 - Steps and ledges are eased instead of snapping the camera. Collision and positions are unchanged.
+- The view bobs with your steps in first person, and the player takes a moment to get up to speed, stop and turn.
+- A light motion blur as the view turns (Vulkan only).
+- Rooms echo by their size and by what their walls are made of.
 - Animations blend into each other, and weapon wind-ups glide to their stop. Attack timing and strength are unchanged.
+- Outdoors, the next cells are prepared before you reach them, and people arrive over several frames, so walking and
+  riding stutter much less.
 - Cell changes fade to black and wait for loading and scripts to settle, to hide the hitch of arriving.
 
 ## Trade-offs
