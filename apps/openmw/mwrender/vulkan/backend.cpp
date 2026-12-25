@@ -627,11 +627,14 @@ namespace MWRender::Vulkan
             // fragment stage that discards. basic.vert and basic.frag test
             // this value.
             DepthCutout,
+            // The same for hardware-instanced (groundcover) surfaces.
+            InstancedDepthCutout,
             Count
         };
         constexpr bool isInstanced(MaterialShader shader)
         {
-            return shader >= MaterialShader::InstancedSurface && shader <= MaterialShader::PbrInstancedSurfaceShadowed;
+            return (shader >= MaterialShader::InstancedSurface && shader <= MaterialShader::PbrInstancedSurfaceShadowed)
+                || shader == MaterialShader::InstancedDepthCutout;
         }
         constexpr bool isPbr(MaterialShader shader)
         {
@@ -654,6 +657,8 @@ namespace MWRender::Vulkan
                     return MaterialShader::PbrSurfaceShadowed;
                 case MaterialShader::ShadowSolid:
                     return MaterialShader::Shadow;
+                case MaterialShader::InstancedDepthCutout:
+                    return MaterialShader::DepthCutout;
                 default:
                     return shader;
             }
@@ -868,6 +873,7 @@ namespace MWRender::Vulkan
             // Solid opaque draws of this pass get a depth pre-pass.
             bool mDepthPrepass = false;
             bool mCutoutPrepass = false;
+            float mGrassPrepass = 0;
             // Time this pass's draws by content kind (diagnostics).
             bool mCategoryTimings = false;
             struct Sample
@@ -6819,7 +6825,7 @@ namespace MWRender::Vulkan
             // Depth pre-pass: the vertex stage alone, no colour writes, and a
             // bias (set while recording) away from the viewer.
             const bool depthOnly = variant == MaterialShader::DepthOnly || variant == MaterialShader::DepthShell
-                || variant == MaterialShader::DepthCutout;
+                || material == static_cast<unsigned>(MaterialShader::DepthCutout);
             raster.depthBiasEnable = material == static_cast<unsigned>(MaterialShader::Shadow) || depthOnly;
             auto samples = vkInfo<VkPipelineMultisampleStateCreateInfo>(
                 VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
@@ -6850,7 +6856,7 @@ namespace MWRender::Vulkan
             dynamic.pDynamicStates = dynamicStates.data();
             auto pipeline = vkInfo<VkGraphicsPipelineCreateInfo>(VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO);
             pipeline.stageCount
-                = (depthOnly && variant != MaterialShader::DepthCutout) || variant == MaterialShader::ShadowSolid
+                = (depthOnly && material != static_cast<unsigned>(MaterialShader::DepthCutout)) || variant == MaterialShader::ShadowSolid
                 ? 1
                 : static_cast<std::uint32_t>(shaders.size());
             pipeline.pStages = shaders.data();
@@ -7021,6 +7027,8 @@ namespace MWRender::Vulkan
                 {
                     add(target, MaterialShader::InstancedSurface, BlendMode::Opaque);
                     add(target, MaterialShader::InstancedSurfaceShadowed, BlendMode::Opaque);
+                    if (mBindless && mDynamicRaster && mDepthPrepassEnabled)
+                        add(target, MaterialShader::InstancedDepthCutout, BlendMode::Opaque);
                     if (mOptions.mPbr)
                     {
                         add(target, MaterialShader::PbrInstancedSurface, BlendMode::Opaque);
@@ -7923,6 +7931,7 @@ namespace MWRender::Vulkan
                     && mDynamicRaster && mGroupDraws && mOptions.mSortOpaqueDraws && (!target || target->mDepth);
                 mPreparedPasses.back().mCutoutPrepass
                     = mPreparedPasses.back().mDepthPrepass && pass.mCutoutPrepass && mBindless;
+                mPreparedPasses.back().mGrassPrepass = pass.mGrassPrepass;
                 mPreparedPasses.back().mOcclusionTag = pass.mEffect ? 0 : pass.mOcclusionTag;
                 mPreparedPasses.back().mCategoryTimings = pass.mCategoryTimings && !pass.mEffect && mDiagnostics;
                 mPreparedPasses.back().mBloomSources = pass.mBloomSources;
@@ -8344,11 +8353,14 @@ namespace MWRender::Vulkan
                 // than the texture's alpha to tell.
                 else if (mPreparedPasses[drawPass].mCutoutPrepass
                     && (material == MaterialShader::Surface || material == MaterialShader::SurfaceShadowed
-                        || material == MaterialShader::PbrSurface || material == MaterialShader::PbrSurfaceShadowed)
+                        || material == MaterialShader::PbrSurface || material == MaterialShader::PbrSurfaceShadowed
+                        || (isInstanced(material)
+                            && std::hypot(draw.mViewFromModel[12], draw.mViewFromModel[13], draw.mViewFromModel[14])
+                                < mPreparedPasses[drawPass].mGrassPrepass))
                     && (draw.mAlphaCompare == Render::AlphaCompare::Greater
                         || draw.mAlphaCompare == Render::AlphaCompare::GreaterEqual)
                     && draw.mBlend == Render::BlendMode::Opaque && draw.mDepthTest && draw.mDepthWrite && !draw.mClip
-                    && !draw.mClearDepthBefore && !draw.mInstances && !draw.mCasters && !draw.mEffectDepthReplay
+                    && !draw.mClearDepthBefore && !draw.mCasters && !draw.mEffectDepthReplay
                     && !draw.mMaskTexture && !draw.mParallax && !draw.mTerrainLayer && !draw.mSoftParticles
                     && draw.mParticleStyle == Render::Draw::ParticleStyle::Texture
                     && std::none_of(draw.mLegacyMaps.begin(), draw.mLegacyMaps.end(),
@@ -8361,7 +8373,8 @@ namespace MWRender::Vulkan
                     prepared.mPrepassPipeline
                         = (offscreen ? PipelinesPerTarget * (static_cast<std::size_t>(destination->mTargetFormat) + 1)
                                      : 0)
-                        + RasterKeys * static_cast<std::size_t>(MaterialShader::DepthCutout)
+                        + RasterKeys * static_cast<std::size_t>(draw.mInstances ? MaterialShader::InstancedDepthCutout
+                                                                                : MaterialShader::DepthCutout)
                         + Render::bakedRasterKey(rasterKey, mDynamicRaster);
                     if (!mPipelines[prepared.mPrepassPipeline])
                         createPipeline(prepared.mPrepassPipeline);
@@ -9137,6 +9150,27 @@ namespace MWRender::Vulkan
                     if (shellFrom != shellAt && !mOpaqueRuns.empty() && mOpaqueRuns.front().mBegin < shellFrom)
                         shellAt = mOpaqueRuns.front().mBegin;
                 }
+                const auto drawInstances = [&](const PreparedDraw& draw) {
+                    // One draw for every placement. gl_InstanceIndex counts
+                    // placements, so the draw's record names its InstanceData.
+                    const std::array buffers{ draw.mInstanceCommand ? frame.mVisibleInstances->mBuffer
+                                                                    : draw.mInstanceBuffer,
+                        frame.mInstancedDraws->mBuffer };
+                    const std::array<VkDeviceSize, 2> offsets{ draw.mInstanceCommand
+                            ? VkDeviceSize{ draw.mVisibleFirst } * sizeof(Render::MeshInstance)
+                            : draw.mInstanceBinding,
+                        VkDeviceSize{ draw.mInstancedRecord } * sizeof(InstancedDrawRecord) };
+                    vkCmdBindVertexBuffers(frame.mCommands, 1, 2, buffers.data(), offsets.data());
+                    if (draw.mInstanceCommand)
+                        vkCmdDrawIndexedIndirect(frame.mCommands, frame.mInstanceCommands->mBuffer,
+                            VkDeviceSize{ *draw.mInstanceCommand } * sizeof(VkDrawIndexedIndirectCommand), 1,
+                            sizeof(VkDrawIndexedIndirectCommand));
+                    else
+                        vkCmdDrawIndexed(frame.mCommands, draw.mIndexCount, draw.mInstanceCount, draw.mFirstIndex,
+                            draw.mBaseVertex, 0);
+                    ++mDrawStats.mStateBinds;
+                    ++mDrawStats.mDrawCalls;
+                };
                 // Draws mPrepassOrder depth-only: a group's depth pre-pass, or
                 // (shell) the terrain occluder shell, pushed away from the
                 // viewer by shellDistance.
@@ -9177,7 +9211,8 @@ namespace MWRender::Vulkan
                         const auto& member = mPrepared[mPrepassOrder[i]];
                         const auto state = prepassState(mPrepassOrder[i]);
                         std::size_t stateEnd = i + 1;
-                        while (stateEnd < mPrepassOrder.size() && prepassState(mPrepassOrder[stateEnd]) == state)
+                        while (!member.mInstanceCount && stateEnd < mPrepassOrder.size()
+                            && prepassState(mPrepassOrder[stateEnd]) == state)
                             ++stateEnd;
                         if (prepassPipeline != mPipelines[(shell ? member.mShellPipeline : member.mPrepassPipeline)])
                         {
@@ -9205,6 +9240,12 @@ namespace MWRender::Vulkan
                         vkCmdBindIndexBuffer(
                             frame.mCommands, member.mIndexBuffer, member.mIndexBinding, member.mIndexType);
                         mDrawStats.mStateBinds += 2;
+                        if (member.mInstanceCount)
+                        {
+                            drawInstances(member);
+                            i = stateEnd;
+                            continue;
+                        }
                         mGroupCommands.clear();
                         for (std::size_t j = i; j < stateEnd;)
                         {
@@ -9643,25 +9684,7 @@ namespace MWRender::Vulkan
                     }
                     if (draw.mInstanceCount)
                     {
-                        // One draw for every placement. gl_InstanceIndex counts
-                        // placements, so the draw's record names its InstanceData.
-                        const std::array buffers{ draw.mInstanceCommand ? frame.mVisibleInstances->mBuffer
-                                                                        : draw.mInstanceBuffer,
-                            frame.mInstancedDraws->mBuffer };
-                        const std::array<VkDeviceSize, 2> offsets{ draw.mInstanceCommand
-                                ? VkDeviceSize{ draw.mVisibleFirst } * sizeof(Render::MeshInstance)
-                                : draw.mInstanceBinding,
-                            VkDeviceSize{ draw.mInstancedRecord } * sizeof(InstancedDrawRecord) };
-                        vkCmdBindVertexBuffers(frame.mCommands, 1, 2, buffers.data(), offsets.data());
-                        if (draw.mInstanceCommand)
-                            vkCmdDrawIndexedIndirect(frame.mCommands, frame.mInstanceCommands->mBuffer,
-                                VkDeviceSize{ *draw.mInstanceCommand } * sizeof(VkDrawIndexedIndirectCommand), 1,
-                                sizeof(VkDrawIndexedIndirectCommand));
-                        else
-                            vkCmdDrawIndexed(frame.mCommands, draw.mIndexCount, draw.mInstanceCount, draw.mFirstIndex,
-                                draw.mBaseVertex, 0);
-                        ++mDrawStats.mStateBinds;
-                        ++mDrawStats.mDrawCalls;
+                        drawInstances(draw);
                         position = end;
                         continue;
                     }

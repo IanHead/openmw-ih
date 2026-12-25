@@ -245,6 +245,17 @@ void main()
 #ifdef INSTANCED
     if (groundcoverCulled)
         gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+#if defined(BINDLESS) && !defined(NATIVE_PBR)
+    if (materialShader == 23u)
+    {
+        uv = vec2(dot(data.uvRow0.xyz, vec3(inUV, 1.0)), dot(data.uvRow1.xyz, vec3(inUV, 1.0)));
+        float vertexAlpha = inAlpha < 0.0 ? inColor.a : inAlpha;
+        color = vec4(groundcover ? groundcoverFade
+                                 : (data.lighting.w == 2u || data.lighting.w == 4u ? vertexAlpha : data.diffuse.a) * data.tint.a);
+        alphaPolicy = vec3(data.parameters.x, 0.0, 0.0);
+        return;
+    }
+#endif
 #else
     // Depth pre-pass: no fragment stage reads the outputs.
     if (materialShader == 14u)

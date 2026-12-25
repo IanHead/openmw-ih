@@ -1046,6 +1046,8 @@ namespace Render
         // The depth pre-pass also takes alpha-tested surfaces (needs bindless
         // textures; ignored otherwise).
         bool mCutoutPrepass = false;
+        // With it, also instanced draws whose origin is this near the viewer.
+        float mGrassPrepass = 0;
         // With GPU timings on, also time this pass's draws by content kind
         // (Draw::mCategory and material), reported as "<label>: <kind>".
         bool mCategoryTimings = false;
@@ -1313,7 +1315,7 @@ namespace Render
     // Private, same-build module ABI. Creation and destruction stay paired in
     // the module; errors are copied into caller-owned memory, never thrown
     // through the exported entry point. No graphics API types cross it.
-    inline constexpr std::uint32_t BackendAbi = 55;
+    inline constexpr std::uint32_t BackendAbi = 56;
     using CreateBackend = Backend* (*)(std::uint32_t abi, const BackendOptions*, char* error, std::size_t errorSize);
     using DestroyBackend = void (*)(Backend*);
 }

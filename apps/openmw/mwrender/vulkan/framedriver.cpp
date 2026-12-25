@@ -271,6 +271,9 @@ namespace MWRender
             int mParallelStates = -1;
             // 0: leaves are shaded without a depth pre-pass.
             int mCutoutPrepass = -1;
+            // Grass nearer than this has a depth pre-pass. Farther off it
+            // covers few pixels: no gain was measured beyond 1500 units.
+            float mGrassPrepass = 2000;
             // Kinds of things (vismask.hpp) left out of the scene and its sun shadows.
             unsigned mLeftOut = 0;
             // Render::SceneFeature debug bits.
@@ -289,7 +292,7 @@ namespace MWRender
             {
                 constexpr std::uint32_t NoSun = Render::SceneFeature::DebugNoSunShadows;
                 constexpr std::uint32_t Unlit = Render::SceneFeature::DebugUnlit;
-                static const std::array<FeatureSet, 25> all{ {
+                static const std::array<FeatureSet, 26> all{ {
                     { "baseline" },
                     { .mName = "shadows-pcf", .mShadowFilter = 1 },
                     { .mName = "shadows-hard", .mShadowFilter = 0 },
@@ -306,6 +309,7 @@ namespace MWRender
                     { .mName = "resting-casters-off", .mRestingCasters = 0 },
                     { .mName = "serial-states", .mParallelStates = 0 },
                     { .mName = "cutout-prepass-off", .mCutoutPrepass = 0 },
+                    { .mName = "grass-prepass-off", .mGrassPrepass = 0 },
                     { .mName = "no-chunks", .mLeftOut = Mask_Static },
                     { .mName = "no-objects", .mLeftOut = Mask_Object },
                     { .mName = "no-actors", .mLeftOut = Mask_Actor },
@@ -7233,6 +7237,7 @@ namespace MWRender
                         // The main view has by far the most opaque overdraw.
                         mPasses.back().mDepthPrepass = true;
                         mPasses.back().mCutoutPrepass = mFeatures.mCutoutPrepass != 0;
+                        mPasses.back().mGrassPrepass = mFeatures.mGrassPrepass;
                         mPasses.back().mCategoryTimings = mCategoryTimings;
                         mPasses.back().mClusteredLights = clusteredLights;
                         if (auto occlusion = ambientOcclusionFrame(view))
