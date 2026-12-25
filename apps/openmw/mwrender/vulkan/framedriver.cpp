@@ -8674,11 +8674,17 @@ namespace MWRender
                         auto& vertex = vertices.emplace_back();
                         vertex.mPosition = { static_cast<float>(column), 10, static_cast<float>(row) };
                         vertex.mUV = { static_cast<float>(column) / columns, static_cast<float>(row) / rows };
-                        if (row == rows || column == columns)
-                            continue;
-                        const std::uint32_t first = row * (columns + 1) + column, above = first + columns + 1;
-                        indices.insert(indices.end(), { first, first + 1, above + 1, first, above + 1, above });
                     }
+                // In small tiles: whole rows would have the card work out most points twice, and each is costly.
+                constexpr unsigned tile = 8;
+                for (unsigned block = 0; block < rows; block += tile)
+                    for (unsigned left = 0; left < columns; left += tile)
+                        for (unsigned row = block; row < std::min(block + tile, rows); ++row)
+                            for (unsigned column = left; column < std::min(left + tile, columns); ++column)
+                            {
+                                const std::uint32_t first = row * (columns + 1) + column, above = first + columns + 1;
+                                indices.insert(indices.end(), { first, first + 1, above + 1, first, above + 1, above });
+                            }
                 mRayMesh = std::make_unique<GpuRainMesh>(backend());
                 mRayMesh->mHandle = backend().createMesh(vertices, indices);
                 mRayMesh->mIndices = static_cast<std::uint32_t>(indices.size());
