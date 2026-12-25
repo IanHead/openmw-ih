@@ -414,26 +414,55 @@ namespace LuaUtil
     sol::function LuaState::loadScriptAndCache(const VFS::Path::Normalized& path)
     {
         auto iter = mCompiledScripts.find(path);
-        if (iter != mCompiledScripts.end())
+        if (iter == mCompiledScripts.end())
         {
-            sol::load_result res = mSol.load(iter->second.as_string_view(), path.value(), sol::load_mode::binary);
-            // Unless we have memory corruption issues, the bytecode is valid at this point, but loading might still
-            // fail because we've hit our Lua memory cap
-            if (!res.valid())
-                throw std::runtime_error("Lua error: " + res.get<std::string>());
+            CompiledScript compiled;
+            sol::function res = loadFromVFS(path, compiled.mFactory);
+            if (!compiled.mFactory.valid())
+                compiled.mBytecode = res.dump();
+            mCompiledScripts.insert_or_assign(path, std::move(compiled));
             return res;
         }
-        sol::function res = loadFromVFS(path);
-        mCompiledScripts[path] = res.dump();
+        if (iter->second.mFactory.valid())
+        {
+            sol::protected_function_result res = iter->second.mFactory();
+            if (!res.valid())
+                throw std::runtime_error(std::string("Lua error: ") += res.get<sol::error>().what());
+            return res;
+        }
+        sol::load_result res = mSol.load(iter->second.mBytecode.as_string_view(), path.value(), sol::load_mode::binary);
+        // Unless we have memory corruption issues, the bytecode is valid at this point, but loading might still
+        // fail because we've hit our Lua memory cap
+        if (!res.valid())
+            throw std::runtime_error("Lua error: " + res.get<std::string>());
         return res;
     }
 
-    sol::function LuaState::loadFromVFS(const VFS::Path::Normalized& path)
+    sol::function LuaState::loadFromVFS(const VFS::Path::Normalized& path, sol::protected_function& factory)
     {
         std::string fileContent(std::istreambuf_iterator<char>(*mVFS->get(path)), {});
         sol::load_result res = mSol.load(fileContent, path.value(), sol::load_mode::text);
         if (!res.valid())
             throw std::runtime_error(std::string("Lua error: ") += res.get<sol::error>().what());
+#if LUA_VERSION_NUM <= 501
+        // Every instance of a script needs a function of its own, with its own environment, but not its own copy of
+        // the code: reading that again for each of the hundreds in a new cell took milliseconds. The script was
+        // complete by itself, so it can not end the function around it.
+        if (!fileContent.starts_with('#') && !fileContent.starts_with('\xEF'))
+        {
+            sol::load_result wrapped = mSol.load(
+                "return function(...) " + fileContent + "\nend", path.value(), sol::load_mode::text);
+            if (wrapped.valid())
+            {
+                sol::protected_function outer = wrapped;
+                if (sol::protected_function_result inner = outer(); inner.valid())
+                {
+                    factory = outer;
+                    return inner;
+                }
+            }
+        }
+#endif
         return res;
     }
 

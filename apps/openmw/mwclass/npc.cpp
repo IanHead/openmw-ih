@@ -457,11 +457,15 @@ namespace MWClass
         // The skeletons whose animations they use (MWRender::NpcAnimation::updateNpcBase).
         const ESM::Race* race = esmStore->get<ESM::Race>().search(npc->mBase->mRace);
         const bool beast = race && (race->mData.mFlags & ESM::Race::Beast);
-        models.push_back(Settings::models().mXbaseanim.get());
-        models.push_back(
-            VFS::Path::NormalizedView(MWRender::getActorSkeleton(false, female, beast, false).c_str()));
+        const auto addSkeleton = [&](const std::string& path) {
+            // The settings name the folder, the records do not.
+            constexpr std::string_view meshes("meshes/");
+            models.push_back(VFS::Path::NormalizedView(path.c_str() + (path.starts_with(meshes) ? meshes.size() : 0)));
+        };
+        addSkeleton(Settings::models().mXbaseanim.get().value());
+        addSkeleton(MWRender::getActorSkeleton(false, female, beast, false));
         if (beast && npc->mBase->mRace.contains("argonian"))
-            models.push_back(Settings::models().mXargonianswimkna.get());
+            addSkeleton(Settings::models().mXargonianswimkna.get().value());
 
         const MWWorld::CustomData* customData = ptr.getRefData().getCustomData();
         if (customData)

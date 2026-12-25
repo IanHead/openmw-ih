@@ -1,10 +1,14 @@
 #include "debugging.hpp"
 
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 #ifdef _MSC_VER
 // TODO: why is this necessary? this has /external:I
@@ -335,6 +339,79 @@ namespace Debug
         };
 #endif
 
+        static std::ofstream logfile;
+
+#if !(defined(_WIN32) && defined(_DEBUG))
+        // Writes the log on a thread of its own: the drive can take most of a second to accept a line.
+        class LogWriter
+        {
+        public:
+            ~LogWriter()
+            {
+                if (!mThread.joinable())
+                    return;
+                {
+                    const std::lock_guard lock(mMutex);
+                    mQuit = true;
+                }
+                mCV.notify_one();
+                mThread.join();
+            }
+
+            void add(std::ostream& console, const char* str, std::streamsize size, Level level)
+            {
+                {
+                    const std::lock_guard lock(mMutex);
+                    if (!mQuit)
+                    {
+                        mLines.push_back({ &console, { std::string(str, size), level } });
+                        if (!mThread.joinable())
+                            mThread = std::thread([this] { run(); });
+                        mCV.notify_one();
+                        return;
+                    }
+                }
+                Identity(logfile).write(str, size, level);
+                Coloured(console).write(str, size, level);
+            }
+
+        private:
+            struct Line
+            {
+                std::ostream* mConsole;
+                Record mRecord;
+            };
+
+            void run()
+            {
+                std::vector<Line> lines;
+                std::unique_lock lock(mMutex);
+                while (true)
+                {
+                    mCV.wait(lock, [&] { return mQuit || !mLines.empty(); });
+                    if (mLines.empty())
+                        return;
+                    lines.swap(mLines);
+                    lock.unlock();
+                    for (const Line& line : lines)
+                        logfile.write(line.mRecord.mValue.data(), line.mRecord.mValue.size());
+                    logfile.flush();
+                    for (const Line& line : lines)
+                        Coloured(*line.mConsole)
+                            .write(line.mRecord.mValue.data(), line.mRecord.mValue.size(), line.mRecord.mLevel);
+                    lines.clear();
+                    lock.lock();
+                }
+            }
+
+            std::mutex mMutex;
+            std::condition_variable mCV;
+            std::vector<Line> mLines;
+            bool mQuit = false;
+            std::thread mThread;
+        };
+#endif
+
         Level toLevel(std::string_view value)
         {
             if (value == "ERROR")
@@ -354,13 +431,33 @@ namespace Debug
         static std::unique_ptr<std::ostream> rawStdout = nullptr;
         static std::unique_ptr<std::ostream> rawStderr = nullptr;
         static std::unique_ptr<std::mutex> rawStderrMutex = nullptr;
-        static std::ofstream logfile;
 
 #if defined(_WIN32) && defined(_DEBUG)
         static boost::iostreams::stream_buffer<DebugOutput> sb;
 #else
-        static boost::iostreams::stream_buffer<Tee<Identity, Coloured>> standardOut;
-        static boost::iostreams::stream_buffer<Tee<Identity, Coloured>> standardErr;
+        // After what it writes to and before what writes to it: these end in reverse.
+        static LogWriter logWriter;
+
+        class LogOutput : public DebugOutputBase
+        {
+        public:
+            explicit LogOutput(std::ostream& console)
+                : mConsole(console)
+            {
+            }
+
+            std::streamsize writeImpl(const char* str, std::streamsize size, Level level) override
+            {
+                logWriter.add(mConsole, str, size, level);
+                return size;
+            }
+
+        private:
+            std::ostream& mConsole;
+        };
+
+        static boost::iostreams::stream_buffer<LogOutput> standardOut;
+        static boost::iostreams::stream_buffer<LogOutput> standardErr;
         static boost::iostreams::stream_buffer<Tee<Buffer, Coloured>> bufferedOut;
         static boost::iostreams::stream_buffer<Tee<Buffer, Coloured>> bufferedErr;
 #endif
@@ -413,8 +510,8 @@ namespace Debug
 
         globalBuffer.clear();
 
-        standardOut.open(Tee(log, Coloured(*rawStdout)));
-        standardErr.open(Tee(log, Coloured(*rawStderr)));
+        standardOut.open(LogOutput(*rawStdout));
+        standardErr.open(LogOutput(*rawStderr));
 
         std::cout.rdbuf(&standardOut);
         std::cerr.rdbuf(&standardErr);

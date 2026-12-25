@@ -1712,7 +1712,8 @@ namespace MWWorld
         try
         {
             // inform the GUI about focused object
-            MWWorld::Ptr object = getFocusObject();
+            // Not in the frame of a border: it takes long enough as it is, and the scenery for the ray is there after.
+            MWWorld::Ptr object = mWorldScene->hasCellChanged() ? MWWorld::Ptr() : getFocusObject();
 
             // retrieve the object's top point's screen position so we know where to place the floating label
             if (!object.isEmpty())

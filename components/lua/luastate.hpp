@@ -167,7 +167,8 @@ namespace LuaUtil
         // directly.
         void addInternalLibSearchPath(const std::filesystem::path& path) { mLibSearchPaths.push_back(path); }
         sol::function loadInternalLib(std::string_view libName);
-        sol::function loadFromVFS(const VFS::Path::Normalized& path);
+        /// @param factory Set if it can make further instances of the script.
+        sol::function loadFromVFS(const VFS::Path::Normalized& path, sol::protected_function& factory);
         sol::environment newInternalLibEnvironment();
 
         uint64_t getTotalMemoryUsage() const { return mSol.memory_used(); }
@@ -220,7 +221,12 @@ namespace LuaUtil
         sol::state_view mSol;
         const ScriptsConfiguration* mConf;
         sol::table mSandboxEnv;
-        std::map<VFS::Path::Normalized, sol::bytecode> mCompiledScripts;
+        struct CompiledScript
+        {
+            sol::protected_function mFactory;
+            sol::bytecode mBytecode; // If there is no factory
+        };
+        std::map<VFS::Path::Normalized, CompiledScript> mCompiledScripts;
         std::map<std::string, sol::object> mCommonPackages;
         const VFS::Manager* mVFS;
         std::vector<std::filesystem::path> mLibSearchPaths;
