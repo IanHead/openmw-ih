@@ -121,6 +121,8 @@ shaders and can't load them.
 
 ![Enchanted items, off and on](enhanced/docs/images/enchantments.gif)
 
+![Daedric censers, off and on](enhanced/docs/images/censer.gif)
+
 Shaders draw these in place of the original pictures and models. Mods that replace fire, smoke or spell effects may
 not show; switch the matching option off to see them.
 
@@ -134,11 +136,15 @@ not show; switch the matching option off to see them.
 - **Bloom** comes only from things that give off light, so bright skies and white walls stay sharp.
 
 Each has its own setting: *Bloom*, *Improved Flames*, *Improved Smoke and Steam* and *Improved Spell Effects*, which
-also covers enchantments.
+also covers enchantments and censers.
 
 ### Sky and weather
 
 ![Sky, off and on](enhanced/docs/images/sky.gif)
+
+![Ash cloud over Red Mountain, off and on](enhanced/docs/images/ash-cloud.gif)
+
+![Shafts of light and shade in fog, off and on](enhanced/docs/images/fog-shafts.gif)
 
 ![Rain and wet ground, off and on](enhanced/docs/images/rain.gif)
 
@@ -229,6 +235,7 @@ renderer = opengl
 ```
 
 The sun's shadows are still off by default, as in OpenMW; turn them on under Video > Shadows in the settings window.
+The shafts of light in fog and the soft night shadows need them too.
 
 The first start compiles shaders and prepares meshes, so it takes longer. Most options are in
 the in-game settings window under Video, with sky, weather and light on the Effects tab.
