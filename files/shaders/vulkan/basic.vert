@@ -331,6 +331,17 @@ void main()
     vec3 ambient = (mode == 2u || mode == 3u) ? lightingColor.rgb : data.ambient.rgb;
     vec3 emission = (mode == 1u ? lightingColor.rgb : data.emission.rgb) * data.emission.a;
     vec3 specular = (mode == 5u ? vertexColor.rgb : data.specular.rgb) * data.ambient.a;
+#ifdef INSTANCED
+    // OpenMW's groundcover takes no material or vertex colours: some grass mods have stones whose
+    // vertex colours are all black.
+    if (groundcover)
+    {
+        diffuse = vec4(1.0);
+        ambient = vec3(1.0);
+        emission = vec3(0.0);
+        specular = vec3(0.0);
+    }
+#endif
     skyDiffuse = data.diffuse;
     skyMoon = data.emission;
     skyAtmosphere = data.ambient;
