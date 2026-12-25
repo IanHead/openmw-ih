@@ -1365,9 +1365,18 @@ namespace MWMechanics
         struct CacheEntry
         {
             MWWorld::Ptr mPtr;
-            float mMaxSpeed;
+            osg::Vec3f mPosition;
             osg::Vec3f mHalfExtents;
             Movement& mMovement;
+            // Worked out for the few that need it.
+            std::optional<float> mMaxSpeed;
+
+            float getMaxSpeed()
+            {
+                if (!mMaxSpeed)
+                    mMaxSpeed = mPtr.getClass().getMaxSpeed(mPtr);
+                return *mMaxSpeed;
+            }
         };
 
         std::vector<CacheEntry> cache;
@@ -1378,18 +1387,15 @@ namespace MWMechanics
                 continue;
             const MWWorld::Ptr& ptr = actor.getPtr();
             const MWWorld::Class& cls = ptr.getClass();
-            cache.push_back({ ptr, cls.getMaxSpeed(ptr), world->getHalfExtents(ptr), cls.getMovementSettings(ptr) });
+            cache.push_back({ ptr, ptr.getRefData().getPosition().asVec3(), world->getHalfExtents(ptr),
+                cls.getMovementSettings(ptr), std::nullopt });
         }
 
-        for (const CacheEntry& cached : cache)
+        for (CacheEntry& cached : cache)
         {
             const MWWorld::Ptr& ptr = cached.mPtr;
             if (ptr == player)
                 continue; // Don't interfere with player controls.
-
-            const float maxSpeed = cached.mMaxSpeed;
-            if (maxSpeed == 0.0)
-                continue; // Can't move, so there is no sense to predict collisions.
 
             Movement& movement = cached.mMovement;
             const osg::Vec2f origMovement(movement.mPosition[0], movement.mPosition[1]);
@@ -1429,8 +1435,12 @@ namespace MWMechanics
             if (!shouldAvoidCollision && !shouldGiveWay)
                 continue;
 
+            const float maxSpeed = cached.getMaxSpeed();
+            if (maxSpeed == 0.0)
+                continue; // Can't move, so there is no sense to predict collisions.
+
             const osg::Vec2f baseSpeed = origMovement * maxSpeed;
-            const osg::Vec3f basePos = ptr.getRefData().getPosition().asVec3();
+            const osg::Vec3f basePos = cached.mPosition;
             const float baseRotZ = ptr.getRefData().getPosition().rot[2];
             const osg::Vec3f& halfExtents = cached.mHalfExtents;
             const float maxDistToCheck = isMoving ? maxDistForPartialAvoiding : maxDistForStrictAvoiding;
@@ -1445,26 +1455,29 @@ namespace MWMechanics
             float angleToApproachingActor = 0;
 
             // Iterate through all other actors and predict collisions.
-            for (const CacheEntry& otherCached : cache)
+            for (CacheEntry& otherCached : cache)
             {
+                const osg::Vec3f deltaPos = otherCached.mPosition - basePos;
+                const float dist = deltaPos.length();
+                if (dist > maxDistToCheck)
+                    continue;
+
                 const MWWorld::Ptr& otherPtr = otherCached.mPtr;
                 if (otherPtr == ptr || otherPtr == currentTarget)
                     continue;
 
                 const osg::Vec3f& otherHalfExtents = otherCached.mHalfExtents;
-                const osg::Vec3f deltaPos = otherPtr.getRefData().getPosition().asVec3() - basePos;
                 const osg::Vec2f relPos = Misc::rotateVec2f(osg::Vec2f(deltaPos.x(), deltaPos.y()), baseRotZ);
-                const float dist = deltaPos.length();
 
-                // Ignore actors which are not close enough or come from behind.
-                if (dist > maxDistToCheck || relPos.y() < 0)
+                // Ignore actors which come from behind.
+                if (relPos.y() < 0)
                     continue;
 
                 // Don't check for a collision if vertical distance is greater then the actor's height.
                 if (deltaPos.z() > halfExtents.z() * 2 || deltaPos.z() < -otherHalfExtents.z() * 2)
                     continue;
 
-                const osg::Vec3f speed = otherCached.mMovement.asVec3() * otherCached.mMaxSpeed;
+                const osg::Vec3f speed = otherCached.mMovement.asVec3() * otherCached.getMaxSpeed();
                 const float rotZ = otherPtr.getRefData().getPosition().rot[2];
                 const osg::Vec2f relSpeed
                     = Misc::rotateVec2f(osg::Vec2f(speed.x(), speed.y()), baseRotZ - rotZ) - baseSpeed;

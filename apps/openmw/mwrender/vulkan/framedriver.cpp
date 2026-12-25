@@ -126,6 +126,25 @@ namespace MWRender
     {
         // Keep the viewer's rendering entry point: loading screens, videos and
         // modal dialogs also call renderingTraversals() outside the game loop.
+        // osgUtil's looks for a free render leaf among those of all earlier
+        // frames, and words a message about each it finds in use: thousands,
+        // as stages hold theirs until they are drawn again. By turns, those
+        // of the frame before the last are nearly all free.
+        class LeafPoolCullVisitor final : public osgUtil::CullVisitor
+        {
+        public:
+            osgUtil::CullVisitor* clone() const override { return new LeafPoolCullVisitor(*this); }
+
+            void reset() override
+            {
+                osgUtil::CullVisitor::reset();
+                _reuseRenderLeafList.swap(mLastFrame);
+            }
+
+        private:
+            RenderLeafList mLastFrame;
+        };
+
         class NativeRenderer final : public osgViewer::Renderer, public Render::Presentation
         {
         public:
@@ -984,6 +1003,14 @@ namespace MWRender
             {
                 view = new osgUtil::SceneView;
                 view->setDefaults(osgUtil::SceneView::NO_SCENEVIEW_LIGHT);
+                {
+                    osg::ref_ptr<LeafPoolCullVisitor> cull = new LeafPoolCullVisitor;
+                    const auto* defaults = view->getCullVisitor();
+                    cull->setStateGraph(view->getStateGraph());
+                    cull->setRenderStage(view->getRenderStage());
+                    cull->setIdentifier(const_cast<osgUtil::CullVisitor*>(defaults)->getIdentifier());
+                    view->setCullVisitor(cull);
+                }
                 view->setDisplaySettings(display);
                 view->setCamera(viewer.getCamera(), false);
                 view->setState(viewer.getCamera()->getGraphicsContext()->getState());

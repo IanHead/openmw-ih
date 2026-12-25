@@ -122,6 +122,8 @@ namespace MWMechanics
         std::vector<ActiveSpellParams> mQueue;
         std::queue<Predicate> mPurges;
         bool mIterating;
+        // By inventory slot: an item seen there that has no constant enchantment.
+        std::vector<ESM::RefId> mPlainItems;
 
         void addToSpells(const MWWorld::Ptr& ptr, const ActiveSpellParams& spell, UpdateContext& context);
 

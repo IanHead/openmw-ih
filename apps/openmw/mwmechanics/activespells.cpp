@@ -315,18 +315,25 @@ namespace MWMechanics
             {
                 context.mPlayNonLooping = !store.isFirstEquip();
                 const auto world = MWBase::Environment::get().getWorld();
+                mPlainItems.resize(MWWorld::InventoryStore::Slots);
                 for (int slotIndex = 0; slotIndex < MWWorld::InventoryStore::Slots; slotIndex++)
                 {
                     auto slot = store.getSlot(slotIndex);
                     if (slot == store.end())
                         continue;
+                    ESM::RefId& plain = mPlainItems[slotIndex];
+                    const ESM::RefId& itemId = slot->getCellRef().getRefId();
+                    if (plain == itemId)
+                        continue;
                     const ESM::RefId& enchantmentId = slot->getClass().getEnchantment(*slot);
-                    if (enchantmentId.empty())
-                        continue;
-                    const ESM::Enchantment* enchantment
-                        = world->getStore().get<ESM::Enchantment>().search(enchantmentId);
+                    const ESM::Enchantment* enchantment = enchantmentId.empty()
+                        ? nullptr
+                        : world->getStore().get<ESM::Enchantment>().search(enchantmentId);
                     if (enchantment == nullptr || enchantment->mData.mType != ESM::Enchantment::ConstantEffect)
+                    {
+                        plain = itemId;
                         continue;
+                    }
                     if (std::find_if(mSpells.begin(), mSpells.end(),
                             [&](const ActiveSpellParams& params) {
                                 return params.mItem == slot->getCellRef().getRefNum()
