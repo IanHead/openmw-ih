@@ -15,6 +15,7 @@
 #include <components/misc/resourcehelpers.hpp>
 #include <components/misc/strings/algorithm.hpp>
 #include <components/misc/strings/lower.hpp>
+#include <components/resource/animblendrulesmanager.hpp>
 #include <components/resource/bulletshapemanager.hpp>
 #include <components/resource/keyframemanager.hpp>
 #include <components/resource/resourcesystem.hpp>
@@ -74,7 +75,7 @@ namespace MWWorld
 
         void load(VFS::Path::NormalizedView path, Resource::SceneManager& sceneManager,
             Resource::BulletShapeManager& bulletShapeManager, Resource::KeyframeManager& keyframeManager,
-            bool instances)
+            Resource::AnimBlendRulesManager& blendRulesManager, bool instances)
         {
             const VFS::Manager& vfs = *sceneManager.getVFS();
             VFS::Path::Normalized mesh = Misc::ResourceHelpers::correctMeshPath(path);
@@ -89,8 +90,19 @@ namespace MWWorld
                 VFS::Path::Normalized kfname = mesh;
                 constexpr VFS::Path::ExtensionView kf("kf");
                 kfname.changeExtension(kf);
+                const auto loadAnimation = [&](VFS::Path::NormalizedView name) {
+                    mOwned.insert(keyframeManager.get(name));
+                    if (!Settings::game().mSmoothAnimTransitions)
+                        return;
+                    // As in MWRender::Animation::addSingleAnimSource.
+                    constexpr VFS::Path::ExtensionView yaml("yaml");
+                    constexpr VFS::Path::NormalizedView common("animations/animation-config.yaml");
+                    VFS::Path::Normalized rules(name);
+                    rules.changeExtension(yaml);
+                    mOwned.insert(blendRulesManager.getRules(common, rules));
+                };
                 if (vfs.exists(kfname))
-                    mOwned.insert(keyframeManager.get(kfname));
+                    loadAnimation(kfname);
 
                 // As in MWRender::Animation::loadAdditionalAnimations.
                 constexpr std::string_view meshes("meshes/");
@@ -100,7 +112,7 @@ namespace MWWorld
                     directory.replace(directory.find_last_of('.'), std::string::npos, "/");
                     for (const VFS::Path::Normalized& name : vfs.getRecursiveDirectoryIterator(directory))
                         if (name.extension() == kf)
-                            mOwned.insert(keyframeManager.get(name));
+                            loadAnimation(name);
                 }
             }
 
@@ -119,6 +131,7 @@ namespace MWWorld
         /// Constructor to be called from the main thread.
         explicit PreloadItem(MWWorld::CellStore* cell, Resource::SceneManager* sceneManager,
             Resource::BulletShapeManager* bulletShapeManager, Resource::KeyframeManager* keyframeManager,
+            Resource::AnimBlendRulesManager* blendRulesManager,
             Terrain::World* terrain, MWRender::LandManager* landManager, bool preloadInstances)
             : mIsExterior(cell->getCell()->isExterior())
             , mCellLocation(cell->getCell()->getExteriorCellLocation())
@@ -126,6 +139,7 @@ namespace MWWorld
             , mSceneManager(sceneManager)
             , mBulletShapeManager(bulletShapeManager)
             , mKeyframeManager(keyframeManager)
+            , mBlendRulesManager(blendRulesManager)
             , mTerrain(terrain)
             , mLandManager(landManager)
             , mPreloadInstances(preloadInstances)
@@ -163,7 +177,8 @@ namespace MWWorld
 
                 try
                 {
-                    mLoaded.load(path, *mSceneManager, *mBulletShapeManager, *mKeyframeManager, mPreloadInstances);
+                    mLoaded.load(path, *mSceneManager, *mBulletShapeManager, *mKeyframeManager, *mBlendRulesManager,
+                        mPreloadInstances);
                 }
                 catch (const std::exception& e)
                 {
@@ -181,6 +196,7 @@ namespace MWWorld
         Resource::SceneManager* mSceneManager;
         Resource::BulletShapeManager* mBulletShapeManager;
         Resource::KeyframeManager* mKeyframeManager;
+        Resource::AnimBlendRulesManager* mBlendRulesManager;
         Terrain::World* mTerrain;
         MWRender::LandManager* mLandManager;
         bool mPreloadInstances;
@@ -218,7 +234,7 @@ namespace MWWorld
                 try
                 {
                     mLoaded.load(path, *mResourceSystem.getSceneManager(), mBulletShapeManager,
-                        *mResourceSystem.getKeyframeManager(), false);
+                        *mResourceSystem.getKeyframeManager(), *mResourceSystem.getAnimBlendRulesManager(), false);
                 }
                 catch (const std::exception& e)
                 {
@@ -352,7 +368,7 @@ namespace MWWorld
         }
 
         auto item = std::make_shared<PreloadItem>(&cell, mResourceSystem->getSceneManager(), mBulletShapeManager,
-            mResourceSystem->getKeyframeManager(), mTerrain, mLandManager, mPreloadInstances);
+            mResourceSystem->getKeyframeManager(), mResourceSystem->getAnimBlendRulesManager(), mTerrain, mLandManager, mPreloadInstances);
         mWorkQueue->addWorkItem(item);
 
         mPreloadCells.emplace(&cell, PreloadEntry(timestamp, item));

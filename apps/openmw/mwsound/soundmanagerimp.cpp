@@ -1086,6 +1086,8 @@ namespace MWSound
             mSaySoundsQueue.erase(queuesayiter++);
         }
 
+        mSoundBuffers.grow(mOutput->updateLoading());
+
         mTimePassed += duration;
         if (mTimePassed < sMinUpdateInterval)
             return;

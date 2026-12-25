@@ -166,7 +166,7 @@ namespace MWLua
                 newPtr.getCellRef().setPosition(newPtr.getRefData().getPosition());
             }
             if (!newPtr.getRefData().isEnabled())
-                world->enable(newPtr);
+                world->enable(newPtr, /*whenLoaded=*/true);
             MWBase::Environment::get().getLuaManager()->objectTeleported(newPtr);
         }
 

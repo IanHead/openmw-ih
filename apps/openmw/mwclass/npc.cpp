@@ -57,6 +57,7 @@
 #include "../mwworld/ptr.hpp"
 #include "../mwworld/worldmodel.hpp"
 
+#include "../mwrender/actorutil.hpp"
 #include "../mwrender/npcanimation.hpp"
 #include "../mwrender/objects.hpp"
 #include "../mwrender/renderinginterface.hpp"
@@ -452,6 +453,15 @@ namespace MWClass
         }
 
         bool female = (npc->mBase->mFlags & ESM::NPC::Female);
+
+        // The skeletons whose animations they use (MWRender::NpcAnimation::updateNpcBase).
+        const ESM::Race* race = esmStore->get<ESM::Race>().search(npc->mBase->mRace);
+        const bool beast = race && (race->mData.mFlags & ESM::Race::Beast);
+        models.push_back(Settings::models().mXbaseanim.get());
+        models.push_back(
+            VFS::Path::NormalizedView(MWRender::getActorSkeleton(false, female, beast, false).c_str()));
+        if (beast && npc->mBase->mRace.contains("argonian"))
+            models.push_back(Settings::models().mXargonianswimkna.get());
 
         const MWWorld::CustomData* customData = ptr.getRefData().getCustomData();
         if (customData)

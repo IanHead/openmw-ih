@@ -411,7 +411,6 @@ namespace MWWorld
 
         // Adding people takes long, and a border brings a whole village of them.
         constexpr std::chrono::microseconds budget(2000);
-        constexpr float nearDistance = 3000;
         const auto start = std::chrono::steady_clock::now();
         const auto spent = [&] { return std::chrono::steady_clock::now() - start > budget; };
 
@@ -433,12 +432,11 @@ namespace MWWorld
             actor.mPreload = mPreloader->preloadObject(actor.mPtr);
         }
 
-        const osg::Vec3f playerPos = mWorld.getPlayerPtr().getRefData().getPosition().asVec3();
+        // Not even those close by before their files are in memory: the drive may take a second to answer.
         for (std::size_t i = 0; i < mArrivingActors.size() && !spent();)
         {
             const ArrivingActor actor = mArrivingActors[i];
-            const osg::Vec3f position = actor.mPtr.getRefData().getPosition().asVec3();
-            if ((actor.mPreload && actor.mPreload->isDone()) || (position - playerPos).length() < nearDistance)
+            if (actor.mPreload && actor.mPreload->isDone())
                 finishArrival(actor.mPtr);
             else
                 ++i;
@@ -1175,6 +1173,19 @@ namespace MWWorld
         {
             Log(Debug::Error) << "failed to render '" << ptr.getCellRef().getRefId() << "': " << e.what();
         }
+    }
+
+    void Scene::addObjectWhenLoaded(const Ptr& ptr)
+    {
+        const VFS::Path::Normalized model(ptr.getClass().getCorrectedModel(ptr));
+        if (ptr.getClass().isActor() || model.empty()
+            || mRendering.getResourceSystem()->getSceneManager()->checkLoaded(model, mRendering.getReferenceTime()))
+        {
+            addObjectToScene(ptr);
+            return;
+        }
+        removeArrivingActor(ptr);
+        mArrivingActors.push_back({ ptr, mPreloader->preloadObject(ptr) });
     }
 
     void Scene::removeObjectFromScene(const Ptr& ptr, bool keepActive)

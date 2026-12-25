@@ -89,6 +89,16 @@ namespace MWSound
 
         sfx->mHandle = handle;
 
+        grow(size);
+        mUnusedBuffers.push_front(sfx);
+
+        return sfx;
+    }
+
+    void SoundBufferPool::grow(std::size_t size)
+    {
+        if (size == 0)
+            return;
         mBufferCacheSize += size;
         if (mBufferCacheSize > mBufferCacheMax)
         {
@@ -96,9 +106,6 @@ namespace MWSound
             if (!mUnusedBuffers.empty() && mBufferCacheSize > mBufferCacheMax)
                 Log(Debug::Warning) << "No unused sound buffers to free, using " << mBufferCacheSize << " bytes!";
         }
-        mUnusedBuffers.push_front(sfx);
-
-        return sfx;
     }
 
     SoundBuffer* SoundBufferPool::load(const ESM::RefId& soundId)

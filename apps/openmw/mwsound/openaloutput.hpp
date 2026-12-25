@@ -1,6 +1,7 @@
 #ifndef GAME_SOUND_OPENALOUTPUT_H
 #define GAME_SOUND_OPENALOUTPUT_H
 
+#include <chrono>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -56,6 +57,23 @@ namespace MWSound
         ALuint mDefaultEffect;
         ALuint mEffectSlot;
 
+        // Reads and decodes files in the background.
+        struct SoundLoader;
+        std::unique_ptr<SoundLoader> mSoundLoader;
+        // Started before its buffer was there.
+        struct WaitingSound
+        {
+            Sound* mSound;
+            ALuint mBuffer;
+            float mOffset;
+            std::chrono::steady_clock::time_point mSince;
+            bool mPaused = false;
+        };
+        std::vector<WaitingSound> mWaitingSounds;
+
+        bool startSource(ALuint source, ALuint buffer, float offset);
+        bool playOrWait(Sound* sound, ALuint source, Sound_Handle data, float offset);
+
         struct StreamThread;
         std::unique_ptr<StreamThread> mStreamThread;
 
@@ -92,6 +110,7 @@ namespace MWSound
 
         std::pair<Sound_Handle, size_t> loadSound(VFS::Path::NormalizedView fname) override;
         size_t unloadSound(Sound_Handle data) override;
+        size_t updateLoading() override;
 
         bool playSound(Sound* sound, Sound_Handle data, float offset) override;
         bool playSound3D(Sound* sound, Sound_Handle data, float offset) override;

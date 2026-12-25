@@ -117,7 +117,7 @@ namespace MWWorld
 
         std::optional<ChangeCellGridRequest> mChangeCellGridRequest;
 
-        // An actor in an active cell that is not in the scene yet: the files it needs are loaded in the background.
+        // Something in an active cell, mostly people, that is not in the scene yet: the files it needs are loaded in the background.
         struct ArrivingActor
         {
             Ptr mPtr;
@@ -200,11 +200,14 @@ namespace MWWorld
         void addObjectToScene(const Ptr& ptr);
         ///< Add an object that already exists in the world model to the scene.
 
+        void addObjectWhenLoaded(const Ptr& ptr);
+        ///< Now if its model is in memory, else when it has been loaded in the background.
+
         void removeObjectFromScene(const Ptr& ptr, bool keepActive = false);
         ///< Remove an object from the scene, but not from the world model.
 
         bool isArriving(const ConstPtr& ptr) const;
-        ///< Is it an actor that will be added to the scene in one of the next frames?
+        ///< Will it be added to the scene in one of the next frames?
 
         void finishArrival(const Ptr& ptr);
         ///< Add it to the scene now if it is.

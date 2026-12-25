@@ -3,6 +3,7 @@
 #include <osg/PolygonMode>
 #include <osg/ShapeDrawable>
 #include <osgUtil/CullVisitor>
+#include <osgUtil/IntersectionVisitor>
 
 #include <limits>
 
@@ -612,14 +613,38 @@ namespace Terrain
 
         const float cellWorldSize = static_cast<float>(ESM::getCellSize(mWorldspace));
 
-        for (unsigned int i = 0; i < vd->getNumEntries(); ++i)
+        if (auto* ray = isCullVisitor ? nullptr : dynamic_cast<osgUtil::IntersectionVisitor*>(&nv);
+            ray && ray->getIntersector())
         {
-            ViewDataEntry& entry = vd->getEntry(i);
-            loadRenderingNode(entry, vd, cellWorldSize, mActiveGrid, false);
+            // Only what the ray may reach: building all of the scenery for it took a frame long after each border.
+            constexpr float tallest = 20000;
+            osg::ref_ptr<osg::Node> reach = new osg::Node;
+            for (unsigned int i = 0; i < vd->getNumEntries(); ++i)
+            {
+                ViewDataEntry& entry = vd->getEntry(i);
+                osg::BoundingBox box = entry.mNode->getBoundingBox();
+                const float aside = 0.25f * (box.xMax() - box.xMin()); // Objects stand out over the edge.
+                box._min -= osg::Vec3f(aside, aside, 0);
+                box._max += osg::Vec3f(aside, aside, tallest);
+                reach->setInitialBound(osg::BoundingSphere(box));
+                if (!box.valid() || ray->getIntersector()->enter(*reach))
+                {
+                    loadRenderingNode(entry, vd, cellWorldSize, mActiveGrid, false);
+                    entry.mRenderingNode->accept(nv);
+                }
+            }
         }
+        else
+        {
+            for (unsigned int i = 0; i < vd->getNumEntries(); ++i)
+            {
+                ViewDataEntry& entry = vd->getEntry(i);
+                loadRenderingNode(entry, vd, cellWorldSize, mActiveGrid, false);
+            }
 
-        for (unsigned int i = 0; i < vd->getNumEntries(); ++i)
-            vd->getEntry(i).mRenderingNode->accept(nv);
+            for (unsigned int i = 0; i < vd->getNumEntries(); ++i)
+                vd->getEntry(i).mRenderingNode->accept(nv);
+        }
 
         if (mHeightCullCallback && isCullVisitor)
             updateWaterCullingView(mHeightCullCallback, vd, static_cast<osgUtil::CullVisitor*>(&nv),

@@ -307,7 +307,7 @@ namespace MWWorld
         void fixPosition() override;
         ///< Attempt to fix position so that the player is not stuck inside the geometry.
 
-        void enable(const Ptr& ptr) override;
+        void enable(const Ptr& ptr, bool whenLoaded = false) override;
 
         void disable(const Ptr& ptr) override;
 

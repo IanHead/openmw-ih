@@ -212,7 +212,8 @@ namespace MWBase
         ///< Return a pointer to a liveCellRef which contains \a ptr.
         /// \note Search is limited to the active cells.
 
-        virtual void enable(const MWWorld::Ptr& ptr) = 0;
+        virtual void enable(const MWWorld::Ptr& ptr, bool whenLoaded = false) = 0;
+        ///< @param whenLoaded If its model is not in memory, load it in the background and add the object after.
 
         virtual void disable(const MWWorld::Ptr& ptr) = 0;
 

@@ -44,6 +44,8 @@ namespace MWSound
 
         virtual std::pair<Sound_Handle, size_t> loadSound(VFS::Path::NormalizedView fname) = 0;
         virtual size_t unloadSound(Sound_Handle data) = 0;
+        // Takes over what was loaded in the background and starts what waited for it. Returns the bytes added.
+        virtual size_t updateLoading() = 0;
 
         virtual bool playSound(Sound* sound, Sound_Handle data, float offset) = 0;
         virtual bool playSound3D(Sound* sound, Sound_Handle data, float offset) = 0;

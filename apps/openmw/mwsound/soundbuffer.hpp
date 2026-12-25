@@ -105,6 +105,9 @@ namespace MWSound
 
         void clear();
 
+        /// So much was loaded in the background.
+        void grow(std::size_t size);
+
     private:
         SoundBuffer* loadSfx(SoundBuffer* sfx);
 

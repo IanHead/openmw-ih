@@ -5,6 +5,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string_view>
 #include <thread>
@@ -173,17 +174,19 @@ namespace
     {
         constexpr float speedOfSound = 343; // Metres per second.
         EFXEAXREVERBPROPERTIES props = EFX_REVERB_PRESET_STONEROOM;
-        props.flGain = std::clamp(0.5f * strength * room.mLevel, 0.f, 1.f);
-        props.flGainHF = std::clamp(room.mBrightness, 0.f, 1.f);
-        props.flDecayTime = std::clamp(room.mDecay, 0.1f, 20.f);
+        props.flGain = std::clamp(strength * room.mLevel, 0.f, 1.f);
+        props.flGainHF = std::clamp(0.2f + room.mBrightness, 0.f, 1.f);
+        props.flDecayTime = std::clamp(1.3f * room.mDecay, 0.1f, 20.f);
         // High tones die sooner between soft walls.
-        props.flDecayHFRatio = std::clamp(0.4f + 0.5f * room.mBrightness, 0.1f, 2.f);
+        props.flDecayHFRatio = std::clamp(0.5f + 0.5f * room.mBrightness, 0.1f, 2.f);
         // In a large space the walls answer later, and with less of the sound.
         props.flReflectionsDelay = std::clamp(room.mDistance / speedOfSound, 0.f, 0.3f);
         props.flLateReverbDelay = std::clamp(1.5f * room.mDistance / speedOfSound, 0.f, 0.1f);
         const float nearness = std::sqrt(3.f / std::max(room.mDistance, 1.f));
-        props.flReflectionsGain = std::clamp(0.4f * nearness, 0.f, 3.16f);
-        props.flLateReverbGain = std::clamp(1.2f * nearness, 0.f, 10.f);
+        props.flReflectionsGain = std::clamp(0.75f * nearness, 0.f, 3.16f);
+        props.flLateReverbGain = std::clamp(2.2f * nearness, 0.f, 10.f);
+        // Else the echo of every distant fire is as loud as that of a near one.
+        props.flRoomRolloffFactor = 0.7f;
         return props;
     }
 
@@ -1055,6 +1058,8 @@ namespace MWSound
 
     void OpenALOutput::deinit()
     {
+        mSoundLoader.reset();
+        mWaitingSounds.clear();
         mStreamThread->removeAll();
         mStreamThread->takeFreedSources(mFreeSources);
         mDefaultDeviceThread.reset();
@@ -1112,52 +1117,208 @@ namespace MWSound
         return ret;
     }
 
+    struct OpenALOutput::SoundLoader
+    {
+        struct Item
+        {
+            ALuint mBuffer = 0;
+            VFS::Path::Normalized mPath;
+            std::vector<char> mData;
+            ALenum mFormat = AL_NONE;
+            int mSampleRate = 0;
+            bool mTaken = false; // By a thread
+            bool mDone = false;
+        };
+
+        explicit SoundLoader(std::function<void(Item&)> decode)
+            : mDecode(std::move(decode))
+        {
+            // Two, so that one file the drive is slow to deliver does not keep all others waiting.
+            for (std::thread& thread : mThreads)
+                thread = std::thread([this] { run(); });
+        }
+
+        ~SoundLoader()
+        {
+            {
+                const std::lock_guard lock(mMutex);
+                mQuit = true;
+            }
+            mCV.notify_all();
+            for (std::thread& thread : mThreads)
+                thread.join();
+        }
+
+        void add(ALuint buffer, VFS::Path::NormalizedView path)
+        {
+            auto item = std::make_shared<Item>();
+            item->mBuffer = buffer;
+            item->mPath = VFS::Path::Normalized(path);
+            {
+                const std::lock_guard lock(mMutex);
+                mItems.push_back(std::move(item));
+            }
+            mCV.notify_one();
+        }
+
+        bool contains(ALuint buffer) const
+        {
+            const std::lock_guard lock(mMutex);
+            return std::any_of(mItems.begin(), mItems.end(), [&](const auto& item) { return item->mBuffer == buffer; });
+        }
+
+        /// @return Whether it was still to be loaded.
+        bool remove(ALuint buffer)
+        {
+            const std::lock_guard lock(mMutex);
+            return std::erase_if(mItems, [&](const auto& item) { return item->mBuffer == buffer; }) != 0;
+        }
+
+        std::vector<std::shared_ptr<Item>> take()
+        {
+            std::vector<std::shared_ptr<Item>> result;
+            const std::lock_guard lock(mMutex);
+            std::erase_if(mItems, [&](const auto& item) {
+                if (!item->mDone)
+                    return false;
+                result.push_back(item);
+                return true;
+            });
+            return result;
+        }
+
+    private:
+        void run()
+        {
+            std::unique_lock lock(mMutex);
+            while (true)
+            {
+                std::shared_ptr<Item> item;
+                mCV.wait(lock, [&] {
+                    const auto it = std::find_if(mItems.begin(), mItems.end(), [](const auto& v) { return !v->mTaken; });
+                    if (it != mItems.end())
+                        item = *it;
+                    return mQuit || item != nullptr;
+                });
+                if (mQuit)
+                    return;
+                item->mTaken = true;
+                lock.unlock();
+                mDecode(*item);
+                lock.lock();
+                item->mDone = true;
+            }
+        }
+
+        std::function<void(Item&)> mDecode;
+        mutable std::mutex mMutex;
+        std::condition_variable mCV;
+        std::vector<std::shared_ptr<Item>> mItems;
+        bool mQuit = false;
+        std::array<std::thread, 2> mThreads;
+    };
+
     std::pair<Sound_Handle, size_t> OpenALOutput::loadSound(VFS::Path::NormalizedView fname)
     {
+        if (!mSoundLoader)
+            mSoundLoader = std::make_unique<SoundLoader>([this](SoundLoader::Item& item) {
+                const VFS::Path::Normalized& fname = item.mPath;
+                std::vector<char>& data = item.mData;
+                ALenum& format = item.mFormat;
+                int& srate = item.mSampleRate;
+                try
+                {
+                    DecoderPtr decoder = mManager.getDecoder();
+                    decoder->open(Misc::ResourceHelpers::correctSoundPath(fname, *decoder->mResourceMgr));
+
+                    ChannelConfig chans;
+                    SampleType type;
+                    decoder->getInfo(&srate, &chans, &type);
+                    format = getALFormat(chans, type);
+                    if (format)
+                        decoder->readAll(data);
+                }
+                catch (std::exception& e)
+                {
+                    Log(Debug::Error) << "Failed to load audio from " << fname << ": " << e.what();
+                }
+
+                if (data.empty())
+                {
+                    // If we failed to get any usable audio, substitute with silence.
+                    format = AL_FORMAT_MONO8;
+                    srate = 8000;
+                    data.assign(8000, -128);
+                }
+            });
+
         getALError();
-
-        std::vector<char> data;
-        ALenum format = AL_NONE;
-        int srate = 0;
-
-        try
-        {
-            DecoderPtr decoder = mManager.getDecoder();
-            decoder->open(Misc::ResourceHelpers::correctSoundPath(fname, *decoder->mResourceMgr));
-
-            ChannelConfig chans;
-            SampleType type;
-            decoder->getInfo(&srate, &chans, &type);
-            format = getALFormat(chans, type);
-            if (format)
-                decoder->readAll(data);
-        }
-        catch (std::exception& e)
-        {
-            Log(Debug::Error) << "Failed to load audio from " << fname << ": " << e.what();
-        }
-
-        if (data.empty())
-        {
-            // If we failed to get any usable audio, substitute with silence.
-            format = AL_FORMAT_MONO8;
-            srate = 8000;
-            data.assign(8000, -128);
-        }
-
-        ALint size;
         ALuint buf = 0;
         alGenBuffers(1, &buf);
-        alBufferData(buf, format, data.data(), static_cast<ALsizei>(data.size()), srate);
-        alGetBufferi(buf, AL_SIZE, &size);
-        if (getALError() != AL_NO_ERROR)
+        if (getALError() != AL_NO_ERROR || buf == 0)
+            return { nullptr, 0 };
+        mSoundLoader->add(buf, fname);
+        return { MAKE_PTRID(buf), 0 };
+    }
+
+    size_t OpenALOutput::updateLoading()
+    {
+        if (!mSoundLoader)
+            return 0;
+        size_t total = 0;
+        for (const auto& item : mSoundLoader->take())
         {
-            if (buf && alIsBuffer(buf))
-                alDeleteBuffers(1, &buf);
             getALError();
-            return std::make_pair(nullptr, 0);
+            alBufferData(item->mBuffer, item->mFormat, item->mData.data(), static_cast<ALsizei>(item->mData.size()),
+                item->mSampleRate);
+            ALint size = 0;
+            alGetBufferi(item->mBuffer, AL_SIZE, &size);
+            if (getALError() == AL_NO_ERROR)
+                total += static_cast<size_t>(size);
         }
-        return std::make_pair(MAKE_PTRID(buf), size);
+        if (mWaitingSounds.empty())
+            return total;
+        const auto now = std::chrono::steady_clock::now();
+        std::erase_if(mWaitingSounds, [&](const WaitingSound& waiting) {
+            if (waiting.mPaused || mSoundLoader->contains(waiting.mBuffer))
+                return false;
+            // A blow is not worth hearing long after it fell. isSoundPlaying says no from here on.
+            if (waiting.mSound->getIsLooping() || now - waiting.mSince < std::chrono::milliseconds(700))
+                startSource(GET_PTRID(waiting.mSound->mHandle), waiting.mBuffer, waiting.mOffset);
+            return true;
+        });
+        return total;
+    }
+
+    bool OpenALOutput::startSource(ALuint source, ALuint buffer, float offset)
+    {
+        alSourcei(source, AL_BUFFER, buffer);
+        alSourcef(source, AL_SEC_OFFSET, offset);
+        if (getALError() == AL_NO_ERROR)
+        {
+            alSourcePlay(source);
+            if (getALError() == AL_NO_ERROR)
+                return true;
+        }
+        alSourceRewind(source);
+        alSourcei(source, AL_BUFFER, 0);
+        alGetError();
+        return false;
+    }
+
+    bool OpenALOutput::playOrWait(Sound* sound, ALuint source, Sound_Handle data, float offset)
+    {
+        const ALuint buffer = GET_PTRID(data);
+        const bool wait = mSoundLoader && mSoundLoader->contains(buffer);
+        if (!wait && !startSource(source, buffer, offset))
+            return false;
+
+        mFreeSources.pop_front();
+        sound->mHandle = MAKE_PTRID(source);
+        mActiveSounds.push_back(sound);
+        if (wait)
+            mWaitingSounds.push_back({ sound, buffer, offset, std::chrono::steady_clock::now() });
+        return true;
     }
 
     size_t OpenALOutput::unloadSound(Sound_Handle data)
@@ -1165,6 +1326,15 @@ namespace MWSound
         ALuint buffer = GET_PTRID(data);
         if (!buffer)
             return 0;
+
+        // Its size was not counted yet.
+        if (mSoundLoader && mSoundLoader->remove(buffer))
+        {
+            std::erase_if(mWaitingSounds, [&](const WaitingSound& waiting) { return waiting.mBuffer == buffer; });
+            alDeleteBuffers(1, &buffer);
+            getALError();
+            return 0;
+        }
 
         // Make sure no sources are playing this buffer before unloading it.
         SoundVec::const_iterator iter = mActiveSounds.begin();
@@ -1298,30 +1468,7 @@ namespace MWSound
 
         initCommon2D(source, sound->getPosition(), sound->getRealVolume(), getTimeScaledPitch(sound),
             sound->getIsLooping(), sound->getUseEnv());
-        alSourcei(source, AL_BUFFER, GET_PTRID(data));
-        alSourcef(source, AL_SEC_OFFSET, offset);
-        if (getALError() != AL_NO_ERROR)
-        {
-            alSourceRewind(source);
-            alSourcei(source, AL_BUFFER, 0);
-            alGetError();
-            return false;
-        }
-
-        alSourcePlay(source);
-        if (getALError() != AL_NO_ERROR)
-        {
-            alSourceRewind(source);
-            alSourcei(source, AL_BUFFER, 0);
-            alGetError();
-            return false;
-        }
-
-        mFreeSources.pop_front();
-        sound->mHandle = MAKE_PTRID(source);
-        mActiveSounds.push_back(sound);
-
-        return true;
+        return playOrWait(sound, source, data, offset);
     }
 
     bool OpenALOutput::playSound3D(Sound* sound, Sound_Handle data, float offset)
@@ -1340,30 +1487,7 @@ namespace MWSound
         initCommon3D(source, sound->getPosition(), sound->getVelocity(), sound->getMinDistance(),
             sound->getMaxDistance(), sound->getRealVolume(), getTimeScaledPitch(sound), sound->getIsLooping(),
             sound->getUseEnv());
-        alSourcei(source, AL_BUFFER, GET_PTRID(data));
-        alSourcef(source, AL_SEC_OFFSET, offset);
-        if (getALError() != AL_NO_ERROR)
-        {
-            alSourceRewind(source);
-            alSourcei(source, AL_BUFFER, 0);
-            alGetError();
-            return false;
-        }
-
-        alSourcePlay(source);
-        if (getALError() != AL_NO_ERROR)
-        {
-            alSourceRewind(source);
-            alSourcei(source, AL_BUFFER, 0);
-            alGetError();
-            return false;
-        }
-
-        mFreeSources.pop_front();
-        sound->mHandle = MAKE_PTRID(source);
-        mActiveSounds.push_back(sound);
-
-        return true;
+        return playOrWait(sound, source, data, offset);
     }
 
     void OpenALOutput::finishSound(Sound* sound)
@@ -1372,6 +1496,7 @@ namespace MWSound
             return;
         ALuint source = GET_PTRID(sound->mHandle);
         sound->mHandle = nullptr;
+        std::erase_if(mWaitingSounds, [&](const WaitingSound& waiting) { return waiting.mSound == sound; });
 
         // Rewind the stream to put the source back into an AL_INITIAL state, for
         // the next time it's used.
@@ -1387,6 +1512,9 @@ namespace MWSound
     {
         if (!sound->mHandle)
             return false;
+        if (std::any_of(mWaitingSounds.begin(), mWaitingSounds.end(),
+                [&](const WaitingSound& waiting) { return waiting.mSound == sound; }))
+            return true;
         ALuint source = GET_PTRID(sound->mHandle);
         ALint state = AL_STOPPED;
 
@@ -1603,6 +1731,9 @@ namespace MWSound
 
     void OpenALOutput::pauseSounds(int types)
     {
+        for (WaitingSound& waiting : mWaitingSounds)
+            if (types & static_cast<int>(waiting.mSound->getPlayType()))
+                waiting.mPaused = true;
         std::vector<ALuint> sources;
         for (Sound* sound : mActiveSounds)
         {
@@ -1658,6 +1789,9 @@ namespace MWSound
 
     void OpenALOutput::resumeSounds(int types)
     {
+        for (WaitingSound& waiting : mWaitingSounds)
+            if (types & static_cast<int>(waiting.mSound->getPlayType()))
+                waiting.mPaused = false;
         std::vector<ALuint> sources;
         for (Sound* sound : mActiveSounds)
         {

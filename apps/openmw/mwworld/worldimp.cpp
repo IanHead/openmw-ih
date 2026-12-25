@@ -736,7 +736,7 @@ namespace MWWorld
         }
     }
 
-    void World::enable(const Ptr& reference)
+    void World::enable(const Ptr& reference, bool whenLoaded)
     {
         if (!reference.isInCell())
             return;
@@ -747,7 +747,12 @@ namespace MWWorld
 
             if (mWorldScene->getActiveCells().find(reference.getCell()) != mWorldScene->getActiveCells().end()
                 && reference.getCellRef().getCount())
-                mWorldScene->addObjectToScene(reference);
+            {
+                if (whenLoaded)
+                    mWorldScene->addObjectWhenLoaded(reference);
+                else
+                    mWorldScene->addObjectToScene(reference);
+            }
 
             if (reference.getCellRef().getRefNum().hasContentFile())
             {
@@ -2330,6 +2335,12 @@ namespace MWWorld
     MWRender::Animation* World::getAnimation(const MWWorld::Ptr& ptr)
     {
         auto* animation = mRendering->getAnimation(ptr);
+        if (!animation && !ptr.isEmpty() && !ptr.getClass().isActor())
+        {
+            // Somebody wants to animate what they placed just now.
+            mWorldScene->finishArrival(ptr);
+            animation = mRendering->getAnimation(ptr);
+        }
         if (!animation)
         {
             mWorldScene->removeFromPagedRefs(ptr);
