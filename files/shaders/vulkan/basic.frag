@@ -666,10 +666,10 @@ void main()
         // Zero optical thickness remains clear, without a hard shoreline edge.
         vec3 transmission = hasBottom ? vec3(exp2(-thickness * opacity)) : vec3(0.0);
         // Clear water takes the red out of light first ([Shaders] vulkan water
-        // clarity): shallows show their bed, and turn blue-green with depth.
+        // clarity): shallows show their bed, and turn green with depth.
         if (hasBottom && (fog.features.x & 512u) != 0u)
             transmission = mix(transmission, exp2(-thickness * opacity * (wavyWater ? region.color.a / 0.0036 : 1.0)
-                    * mix(vec3(0.78, 0.40, 0.42), vec3(0.45, 0.55, 0.95), region.murk)),
+                    * mix(vec3(0.78, 0.42, 0.56), vec3(0.45, 0.55, 0.95), region.murk)),
                 pointShadows.waterLight.w);
         if (underwater)
             transmission = vec3(1.0); // Underwater fog is applied by the scene path.
@@ -720,7 +720,7 @@ void main()
                 + pointShadows.waterFromView[2].xyz * sun.z;
             float through = exp(2.3441 * (clamp(-dot(sunView, eyeDirection), 0.0, 1.0) - 1.0)) * (1.0 - facing)
                 * pow(abs(dot(surfaceNormal, sunView)) * 0.9 + 0.1, 0.125);
-            bodyColor += vec3(0.02, 0.23, 0.25)
+            bodyColor += vec3(0.034, 0.080, 0.076)
                 * (through * lit * region.scatter * pointShadows.waterSun.z * smoothstep(0.0, 500.0, deep));
         }
         vec3 clearBed = vec3(0.0);
@@ -1040,7 +1040,8 @@ void main()
         // surface, so the horizon has no seam.
         // Below the horizon, the sky just above it (as the sky pass draws it).
         vec3 fogColor = physicalSky && factor > 0.0
-            ? physicalSkyHaze(physicalSkyAboveHorizon(normalize(physicalSkyWorldDirection(viewPosition))))
+            ? physicalSkyFogBefore(physicalSkyAboveHorizon(normalize(physicalSkyWorldDirection(viewPosition))),
+                length(viewPosition), fog.range.y, factor)
             : fog.color.rgb;
         result.rgb = result.rgb * (1.0 - factor) + fogColor * (factor * fog.range.z * coverage);
         // Seen from below, the water surface turns into fog with distance

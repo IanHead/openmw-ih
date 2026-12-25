@@ -517,6 +517,26 @@ Shaders Settings
    lightning, a glow or a flare, spells and enchantments. Never the sky, water, smoke or lit surfaces.
 
 .. omw-setting::
+   :title: vulkan light rays
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan renderer only. In fog, rain and snow, under an overcast sky and on cloudy mornings, shafts
+   of sunlight and of shade reach through the air between trees, walls and arches. Needs sun
+   shadows and the physical sky.
+
+.. omw-setting::
+   :title: vulkan ash plume
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan renderer only. A tall column of ash rises from the crater of Red Mountain, at the
+   place of the game's own ``blight cloud``, and can be seen from as far as the mountain. It is
+   gone once that object is disabled, as at the end of the main quest.
+
+.. omw-setting::
    :title: vulkan flames
    :type: boolean
    :range: true, false

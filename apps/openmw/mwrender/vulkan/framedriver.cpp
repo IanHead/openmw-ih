@@ -13,12 +13,15 @@
 #include "../../mwworld/cellstore.hpp"
 #include "../../mwworld/esmstore.hpp"
 #include "../../mwworld/timestamp.hpp"
+#include "../../mwworld/worldmodel.hpp"
 #include "clusteredlights.hpp"
 #include "effects.hpp"
 #include "gpuskinning.hpp"
 #include "statsoverlay.hpp"
 
 #include <components/debug/debuglog.hpp>
+#include <components/esm3/loadacti.hpp>
+#include <components/esm3/loadcell.hpp>
 #include <components/esm3/loadland.hpp>
 #include <components/esm3/loadpgrd.hpp>
 #include <components/esm3/loadstat.hpp>
@@ -3626,6 +3629,7 @@ namespace MWRender
             flow.mUp = osg::Matrixd::transform3x3(osg::Vec3d(0, 0, 1), mFrame.mView);
             flow.mEmbers = embers;
             flow.mFire = kind == EffectKind::Flame;
+            flow.mThread = Settings::shaders().mVulkanSmoke;
             // The fires drawn in the last frame tell its smoke how wide it is.
             if (mFiresSerial != mSerial)
             {
@@ -7225,6 +7229,7 @@ namespace MWRender
                     {
                         appendMist(mViews[i]);
                         appendRain(mViews[i]);
+                        appendRays(mViews[i]);
                         appendGlow(mViews[i]);
                     }
                     const auto& view = mViews[i];
@@ -8257,6 +8262,10 @@ namespace MWRender
         void prepareDistantLand(PostProcessor* post, const osg::Camera& camera)
         {
             mDistantLand.reset();
+            mRayAmount = 0;
+            if (post && mFrameExterior && !mFrameUnderwater && Settings::shaders().mVulkanLightRays
+                && Settings::shaders().mVulkanPhysicalSky)
+                prepareRays(*post->getStateUpdater());
             if (post && !mFrameExterior)
             {
                 prepareIndoorMist(camera);
@@ -8602,12 +8611,165 @@ namespace MWRender
             return slot->mHandle;
         }
 
+        // Shafts of light in thick air (lightrays.glsl), by the weather.
+        template <class Updater>
+        void prepareRays(const Updater& updater)
+        {
+            // Clear, cloudy, foggy, overcast, rain, thunder, ash, blight, snow, blizzard.
+            // No sun comes through thunderclouds and the storms of ash and blight. The mist of a cloudy morning is gone before noon.
+            const float hour = MWBase::Environment::get().getWorld()->getTimeStamp().getHour();
+            const float early = std::clamp((hour - 5) / 1.f, 0.f, 1.f) * std::clamp((11 - hour) / 2.5f, 0.f, 1.f);
+            const std::array<float, 10> amounts{ 0, 0.65f * early, 1, 0.6f, 0.6f, 0, 0, 0, 0.6f, 0.6f };
+            // How far one sees in it.
+            static constexpr std::array<float, 10> depths{ 6000, 5000, 3500, 5000, 5000, 6000, 3000, 3000, 5000, 5000 };
+            const auto blend = [&](const std::array<float, 10>& table) {
+                return skyWeatherBlend(table, updater.getWeatherId(), updater.getNextWeatherId(),
+                    std::clamp(updater.getWeatherTransition(), 0.f, 1.f));
+            };
+            mRayAmount = blend(amounts);
+            mRayDepth = blend(depths);
+            // By day the shade in fog is the most of it.
+            static constexpr std::array<float, 10> shades{ 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 };
+            mRayShade = blend(shades);
+        }
+
+        void appendRays(CapturedView& view)
+        {
+            if (mRayAmount <= 0.01f || !view.mProjection)
+                return;
+            const auto shadowed = std::find_if(
+                view.mDraws.begin(), view.mDraws.end(), [](const Render::Draw& draw) { return draw.mShadows != nullptr; });
+            if (shadowed == view.mDraws.end())
+                return;
+            const auto shadows = shadowed->mShadows;
+            if (!mRayMesh)
+            {
+                constexpr unsigned columns = 430, rows = 180;
+                std::vector<Render::Vertex> vertices;
+                std::vector<std::uint32_t> indices;
+                for (unsigned row = 0; row <= rows; ++row)
+                    for (unsigned column = 0; column <= columns; ++column)
+                    {
+                        auto& vertex = vertices.emplace_back();
+                        vertex.mPosition = { static_cast<float>(column), 10, static_cast<float>(row) };
+                        vertex.mUV = { static_cast<float>(column) / columns, static_cast<float>(row) / rows };
+                        if (row == rows || column == columns)
+                            continue;
+                        const std::uint32_t first = row * (columns + 1) + column, above = first + columns + 1;
+                        indices.insert(indices.end(), { first, first + 1, above + 1, first, above + 1, above });
+                    }
+                mRayMesh = std::make_unique<GpuRainMesh>(backend());
+                mRayMesh->mHandle = backend().createMesh(vertices, indices);
+                mRayMesh->mIndices = static_cast<std::uint32_t>(indices.size());
+            }
+            osg::Matrixd rotation = mFrame.mView;
+            rotation.setTrans(0, 0, 0);
+            Render::Draw draw;
+            draw.mMesh = mRayMesh->mHandle;
+            draw.mClipFromModel = matrix(rotation * *view.mProjection);
+            draw.mViewFromModel = matrix(rotation);
+            draw.mRain = true;
+            draw.mShadows = shadows;
+            draw.mBlend = Render::BlendMode::PremultipliedAlpha;
+            draw.mDoubleSided = true;
+            draw.mDepthTest = draw.mDepthWrite = false;
+            draw.mSoftParticles = true;
+            draw.mCategory = Render::DrawCategory::Particles;
+            const float reach = std::min(
+                shadows->mMaximumDistance > 0 ? shadows->mMaximumDistance : 8192.f, 2.2f * mRayDepth);
+            draw.mTint = { mRayAmount, 1 / mRayDepth, reach, mRayShade };
+            draw.mEmission = mSunColor;
+            const auto hands = std::find_if(view.mDraws.begin(), view.mDraws.end(),
+                [](const Render::Draw& other) { return other.mClearDepthBefore; });
+            view.mDraws.insert(hands, std::move(draw));
+        }
+
+        // The column of ash over Red Mountain (ashplume.glsl), where the game has a cloud that shows only in its own
+        // cell. Mods move that one, and the end of the main quest disables it.
+        template <class Updater>
+        void prepareAshPlume(const Render::DistantLandFrame& frame, const Updater& updater)
+        {
+            mAshPlumeAmount = 0;
+            if (!Settings::shaders().mVulkanAshPlume)
+                return;
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= mAshPlumeLook)
+            {
+                mAshPlumeLook = now + std::chrono::seconds(2);
+                mAshPlumeShown = false;
+                static const ESM::RefId cloud = ESM::RefId::stringRefId("blight cloud");
+                const auto& environment = MWBase::Environment::get();
+                MWWorld::Ptr found;
+                if (mAshPlumeRef.isSet())
+                    found = environment.getWorldModel()->getPtr(mAshPlumeRef);
+                if (found.isEmpty() && environment.getESMStore()->get<ESM::Activator>().search(cloud) != nullptr)
+                {
+                    found = environment.getWorldModel()->getPtrByRefId(cloud);
+                    mAshPlumeRef = found.isEmpty() ? ESM::RefNum() : found.getCellRef().getRefNum();
+                    if (found.isEmpty()) // It will not turn up soon, and looking for it takes a while.
+                        mAshPlumeLook = now + std::chrono::minutes(10);
+                }
+                if (!found.isEmpty() && found.isInCell() && found.getCell()->isExterior()
+                    && found.getRefData().isEnabled() && found.getCellRef().getCount() > 0)
+                {
+                    const osg::Vec3f place = found.getRefData().getPosition().asVec3();
+                    mAshPlumeShown = true;
+                    if (!mAshPlumeMesh || place != mAshPlumePlace)
+                    {
+                        mAshPlumePlace = place;
+                        std::vector<Render::Vertex> vertices;
+                        // What the wind has carried off lies behind the column: 96 puffs (AshPuffs).
+                        for (unsigned puff = 96; puff > 0; --puff)
+                            for (unsigned corner = 0; corner < 4; ++corner)
+                            {
+                                auto& vertex = vertices.emplace_back();
+                                vertex.mPosition = { 50000, 9, 500 };
+                                vertex.mUV = { corner == 1 || corner == 2 ? 1.f : 0.f, corner >= 2 ? 1.f : 0.f };
+                                vertex.mMaskUV = { 0, puff / 100.f };
+                                vertex.mNormal = { place.x(), place.y(), place.z() };
+                            }
+                        // The quad, then the discs above whoever stands below it, the highest first.
+                        for (const float height : { 0.f, 0.42f, 0.33f, 0.25f, 0.18f, 0.12f, 0.07f, 0.035f })
+                            for (unsigned corner = 0; corner < 4; ++corner)
+                            {
+                                auto& vertex = vertices.emplace_back();
+                                vertex.mPosition = { 50000, 9, 500 };
+                                vertex.mUV = { corner == 1 || corner == 2 ? 1.f : 0.f, corner >= 2 ? 1.f : 0.f };
+                                vertex.mMaskUV = { height, 0 };
+                                vertex.mNormal = { place.x(), place.y(), place.z() };
+                            }
+                        mAshPlumeMesh = quadMesh(vertices);
+                        Log(Debug::Info) << "Ash plume at " << place.x() << ", " << place.y() << ", " << place.z();
+                    }
+                }
+            }
+            if (!mAshPlumeShown || !mAshPlumeMesh
+                || MWBase::Environment::get().getWorld()->getPlayerPtr().getCell()->getCell()->getWorldSpace()
+                    != ESM::Cell::sDefaultWorldspaceId)
+                return;
+            // Clear, cloudy, foggy, overcast, rain, thunder, ash, blight, snow, blizzard: how far one sees.
+            static constexpr std::array<float, 10> seen{ 1, 0.95f, 0.06f, 0.75f, 0.35f, 0.3f, 0.05f, 0.05f, 0.3f, 0 };
+            static constexpr std::array<float, 10> near{ 1, 1, 0.5f, 1, 0.8f, 0.7f, 0.45f, 0.4f, 0.6f, 0.2f };
+            const float range = static_cast<float>(
+                std::hypot(mAshPlumePlace.x() - frame.mEye[0], mAshPlumePlace.y() - frame.mEye[1]));
+            const auto blend = [&](const std::array<float, 10>& table) {
+                return skyWeatherBlend(table, updater.getWeatherId(), updater.getNextWeatherId(),
+                    std::clamp(updater.getWeatherTransition(), 0.f, 1.f));
+            };
+            const float away = std::clamp((range - 15000) / 35000, 0.f, 1.f);
+            // Not without the mountain below it.
+            const float reach = Settings::camera().mViewingDistance;
+            const float land = std::clamp((reach * 1.02f - range) / (0.12f * reach), 0.f, 1.f);
+            mAshPlumeAmount = land * (blend(near) * (1 - away) + blend(seen) * away);
+        }
+
         // How much mist there is, by the weather and the hour (mist.glsl).
         template <class Updater>
         void prepareMist(Render::DistantLandFrame& frame, const Updater& updater)
         {
             const float strength = Settings::shaders().mVulkanMist;
-            if (strength <= 0)
+            prepareAshPlume(frame, updater);
+            if (strength <= 0 && mAshPlumeAmount <= 0)
                 return;
             using Table = std::array<float, 10>;
             // Clear, cloudy, foggy, overcast, rain, thunder, ash, blight, snow, blizzard.
@@ -9091,6 +9253,12 @@ namespace MWRender
                     }
                 mist.emplace_back(base).mMesh = mIndoorMistMesh->mHandle;
             }
+            if (!mDistantLand->mIndoors && mAshPlumeAmount > 0)
+            {
+                auto& draw = mist.emplace_back(base);
+                draw.mMesh = mAshPlumeMesh->mHandle;
+                draw.mOpacity = mAshPlumeAmount;
+            }
             if (amount[1] > 0 && mMistMeshes[2] && MWBase::Environment::get().getWorld()->isCellExterior())
                 mist.emplace_back(base).mMesh = mMistMeshes[2]->mHandle;
             if (amount[0] > 0)
@@ -9348,6 +9516,14 @@ namespace MWRender
         std::array<std::unique_ptr<GpuRainMesh>, 4> mRainMeshes;
         // Banks near and far, clouds around mountains.
         std::array<std::unique_ptr<GpuRainMesh>, 3> mMistMeshes;
+        std::unique_ptr<GpuRainMesh> mAshPlumeMesh;
+        std::unique_ptr<GpuRainMesh> mRayMesh;
+        float mRayAmount = 0, mRayDepth = 1, mRayShade = 0;
+        osg::Vec3f mAshPlumePlace;
+        ESM::RefNum mAshPlumeRef;
+        std::chrono::steady_clock::time_point mAshPlumeLook{};
+        bool mAshPlumeShown = false;
+        float mAshPlumeAmount = 0;
         bool mPeaksFound = false;
         // Banks on the floors of the interior mIndoorMistCell, if it has any.
         std::unique_ptr<GpuRainMesh> mIndoorMistMesh;

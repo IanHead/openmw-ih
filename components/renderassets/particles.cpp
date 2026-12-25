@@ -682,6 +682,45 @@ namespace RenderAssets
                         candle ? 1.f : static_cast<float>(0.4 * hearth) };
                 }
             }
+            if (candle && plume.mThread)
+            {
+                // Wisps of smoke above it (candleSmoke), which go straight up in still air and are lost once
+                // the candle is carried off, seen from straight above, or from afar.
+                double carried = 0;
+                if (held)
+                    for (const auto& place : plume.mTrail)
+                        carried = std::max(carried, (place - now).length());
+                const double away = center.length() / scale;
+                const double shows = (1 - above) * std::clamp((900 - away) / 400, 0.0, 1.0)
+                    * std::clamp((away - 6) / 14, 0.0, 1.0) * std::clamp((8 - carried) / 6, 0.0, 1.0);
+                if (shows > 0.01)
+                {
+                    const double high = 11 * size, w = high / 3.4 * scale;
+                    osg::Vec3d top = along + plume.mWind * 0.5;
+                    top.normalize();
+                    // Behind the flame, from its tip.
+                    const osg::Vec3d tip = center + along * (0.45 * tall * scale) - toEye * (0.3 * half * scale);
+                    osg::Vec3d across = top ^ toEye;
+                    if (across.normalize() < 1e-3)
+                        across = right;
+                    const std::size_t flame = parts * 4;
+                    // First of the two: the flame lies over it.
+                    std::copy_backward(vertices.begin(), vertices.begin() + flame, vertices.begin() + flame + 4);
+                    for (unsigned j = 0; j < 4; ++j)
+                    {
+                        const double x = j == 1 || j == 2 ? 1 : 0, y = j >= 2 ? 1 : 0;
+                        auto& vertex = vertices[j];
+                        packVertex(vertex, tip + top * (y * high * scale) + across * ((2 * x - 1) * w));
+                        vertex.mUV = { static_cast<float>(x), static_cast<float>(y) };
+                        vertex.mColor = packed;
+                        vertex.mAlpha = static_cast<float>(alive * shows);
+                        vertex.mMaskUV = { 0.5f, 0.5f };
+                        vertex.mUV2 = { static_cast<float>(w), static_cast<float>(-high * scale / w) };
+                        vertex.mNormal = { static_cast<float>(plume.mPhase), own, 0.8f };
+                    }
+                    return (parts + 1) * 6;
+                }
+            }
             if (candle || above <= 0)
                 return (candle ? 1 : layers) * parts * 6;
             // Looking down into it: level cuts at several heights that stay

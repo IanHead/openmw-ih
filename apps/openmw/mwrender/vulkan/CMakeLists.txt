@@ -67,6 +67,8 @@ foreach(shader basic.vert basic.frag pbr.vert pbr.frag
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/caustics.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/waterwaves.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/glowflare.glsl"
+            "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/ashplume.glsl"
+            "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/lightrays.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/bloom.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/fireandsmoke.glsl"
             "${CMAKE_SOURCE_DIR}/files/shaders/vulkan/spell.glsl"

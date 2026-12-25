@@ -92,8 +92,9 @@ float waterBox(vec2 place, vec4 box, float blend)
 WaterRegion waterRegion(vec2 place, bool interior)
 {
     if (interior)
-        return WaterRegion(vec4(0.063, 0.131, 0.171, 0.0022), 0.5, 0.5, 0.0, 0.0, 0.0);
-    WaterRegion sea = WaterRegion(vec4(0.031, 0.092, 0.147, 0.0036), 1.0, 1.0, 1.0, 1.0, 0.0);
+        return WaterRegion(vec4(0.060, 0.104, 0.112, 0.0022), 0.5, 0.5, 0.0, 0.0, 0.0);
+    // A cold northern sea, green and grey rather than blue.
+    WaterRegion sea = WaterRegion(vec4(0.037, 0.066, 0.079, 0.0036), 1.0, 1.0, 1.0, 1.0, 0.0);
     const int count = 14;
     // Rivers and sheltered coasts: minimum, maximum; the width of their edge.
     const vec4 calmBoxes[count] = vec4[count](vec4(-50000, -58000, -3500, 0), vec4(-41000, -76000, 136000, 5200),
@@ -118,7 +119,7 @@ WaterRegion waterRegion(vec2 place, bool interior)
     {
         vec3 share = vec3(calm, swamp, tropical) / total;
         float amount = min(total, 1.0);
-        sea.color = mix(sea.color, vec4(0.069, 0.113, 0.107, 0.0023) * share.x + vec4(0.233, 0.211, 0.131, 0.0053) * share.y
+        sea.color = mix(sea.color, vec4(0.061, 0.081, 0.073, 0.0023) * share.x + vec4(0.233, 0.211, 0.131, 0.0053) * share.y
                 + vec4(0.200, 0.379, 0.424, 0.0027) * share.z, amount);
         sea.waves = mix(1.0, dot(share, vec3(0.65, 0.65, 0.80)), amount);
         sea.tints = mix(1.0, dot(share, vec3(0.5, 0.0, 1.0)), amount);

@@ -62,6 +62,32 @@ vec3 physicalSkyHaze(vec3 direction)
         direction);
 }
 
+// The same haze without the glow around the sun: the sky at the same height, no
+// nearer to the sun than some 75 degrees.
+vec3 physicalSkyCalmHaze(vec3 direction)
+{
+    const float nearest = 0.26;
+    vec2 sun = pointShadows.skySun.xy, heading = direction.xy;
+    float level = length(heading);
+    sun /= max(length(sun), 1e-4);
+    heading /= max(level, 1e-4);
+    vec2 aside = vec2(-sun.y, sun.x);
+    if (dot(heading, sun) > nearest)
+        heading = nearest * sun + sqrt(1.0 - nearest * nearest) * (dot(heading, aside) < 0.0 ? -aside : aside);
+    return physicalSkyHaze(vec3(heading * level, direction.z));
+}
+
+// The colour of the fog before a surface. The air glows around the sun only
+// where much of it lies before the surface, or else the glow would show through
+// near houses and hills that hide the sun. fogged: how much fog there is.
+vec3 physicalSkyFogBefore(vec3 direction, float surfaceDistance, float fogEnd, float fogged)
+{
+    float open = max(1.0 - exp(-surfaceDistance / 25000.0), smoothstep(0.8, 1.0, fogged));
+    if (fogEnd > 0.0)
+        open = max(open, smoothstep(0.8 * fogEnd, fogEnd, surfaceDistance));
+    return mix(physicalSkyCalmHaze(direction), physicalSkyHaze(direction), open);
+}
+
 const float VAIO_FOG_INTENSITY = 0.5; // VAIO FogIntensity
 const float VAIO_FOG_EXPONENT = 0.6;
 const float VAIO_FOG_FALLOFF = 0.00025; // per world unit of height

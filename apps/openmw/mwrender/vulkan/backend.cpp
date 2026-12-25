@@ -882,6 +882,8 @@ namespace MWRender::Vulkan
                 VkPipelineStageFlags mStages;
             };
             std::span<const Sample> mSamples{};
+            // Sun shadows that a draw's vertex stage reads (lightrays.glsl).
+            const Render::ShadowSet* mRays = nullptr;
             std::string_view mLabel{};
             Render::SceneEnvironment mEnvironment{};
             // Set for the one pass of the frame that computes ambient
@@ -2293,7 +2295,7 @@ namespace MWRender::Vulkan
                     : i == 2 || i == 12                                  ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
                                                                          : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 dataBindings[i].descriptorCount = 1;
-                dataBindings[i].stageFlags = i <= 2 || i == 12 || i == 25 || i == 29 || i == 30 || isDataStorageBinding(i) ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+                dataBindings[i].stageFlags = i <= 6 || i == 12 || i == 25 || i == 29 || i == 30 || isDataStorageBinding(i) ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
                                                         : VK_SHADER_STAGE_FRAGMENT_BIT;
             }
             descriptor.bindingCount = dataBindings.size();
@@ -8227,6 +8229,8 @@ namespace MWRender::Vulkan
                     ? MaterialShader::Overlay
                     : draw.mAlphaCompare == Render::AlphaCompare::Always && !draw.mClip ? MaterialShader::SolidSurface
                                                                                         : MaterialShader::Surface;
+                if (draw.mRain && draw.mShadows)
+                    mPreparedPasses[drawPass].mRays = draw.mShadows.get();
                 if (mOptions.mPbr && draw.mPbrBake != Render::Draw::PbrBake::None)
                     material = MaterialShader::PbrBake;
                 else if (mOptions.mPbr && draw.mPbr
@@ -8859,6 +8863,10 @@ namespace MWRender::Vulkan
                     recordCapture(frame.mCommands, imageIndex);
                 for (const auto& sample : view.mSamples)
                     sampleImage(frame, *sample.mImage, sample.mStages);
+                if (view.mRays)
+                    for (unsigned map = 0; map < view.mRays->mCount; ++map)
+                        sampleImage(frame, *mTextures.get(view.mRays->mTextures[map]),
+                            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
                 // The rain cover map: surfaces and the rain's vertex stage.
                 if (view.mRain && mRainFrame && mRainFrame->mCover)
                     sampleImage(frame, *mTextures.get(mRainFrame->mCover),

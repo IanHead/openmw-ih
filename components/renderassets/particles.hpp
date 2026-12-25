@@ -66,6 +66,7 @@ namespace RenderAssets
         // Fires: the few flames of the game tell where one burns, how wide
         // and how high; one steady fire is drawn there. In model space.
         bool mFire = false;
+        bool mThread = false; // Smoke rises from candles.
         bool mBurning = false;
         bool mPlaced = false; // Smoke: its emitter has told where it leaves.
         osg::Vec3d mBase, mWay, mDrift;

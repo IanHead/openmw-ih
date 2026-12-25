@@ -193,6 +193,45 @@ vec4 candleFlame(vec2 p, float time, float own, vec3 hue)
     return vec4(light, body * (0.1 + 0.8 * bright));
 }
 
+// One fold of a sheet of smoke at g = 0: a bright edge with a veil to one side.
+float smokeFold(float g, float w, float veil)
+{
+    return exp(-abs(g) / w) + 0.5 * exp(-max(g, 0.0) / veil) * smoothstep(-w, w, g);
+}
+
+// The smoke of a candle: a soft thread that rises slowly, opens into thin veils
+// and curls over in wisps, brightest along the folds. p: across from -1 to 1, up
+// from 0 to 1; the quad is 3.4 half widths high. around: the light on it.
+vec4 candleSmoke(vec2 p, float time, float own, vec3 hue, vec3 around)
+{
+    float y = p.y, fine = fwidth(p.x);
+    float loose = smoothstep(0.03, 0.62, y), turn = time * 0.06;
+    vec2 q = vec2(p.x, y * 3.4 - time * 0.30);
+    q.x -= 0.16 * smoothstep(0.02, 0.3, y) * curlNoise(vec2(own + 5.0, q.y * 0.9))
+        + 0.75 * loose * curlNoise(vec2(own, q.y * 0.45));
+    // Carried along by eddies within eddies.
+    float f = 0.9, a = 0.95;
+    for (int i = 0; i < 3; ++i)
+    {
+        q += a * loose * vec2(curlNoise(q * f + vec2(own, turn)), curlNoise(q * f + vec2(19.3 - own, 7.7 - turn)));
+        f *= 2.05;
+        a *= i == 0 ? 0.5 : 0.36;
+    }
+    float m = q.x / (max(0.045, 0.8 * fine) + 0.55 * loose);
+    float body = exp(-1.6 * m * m);
+    float w = 0.035 + 1.5 * fine;
+    float folds = smokeFold(curlNoise(vec2(q.x * 1.7 + own + 3.1, q.y * 0.75 + own)), w, 0.20)
+        + 0.6 * smokeFold(-curlNoise(vec2(q.x * 3.3 - own, q.y * 1.3 + 31.0)), 1.3 * w, 0.16) + 0.10;
+    folds *= 0.035 / w * 0.5 + 0.5;
+    float patches = clamp(0.75 + 1.3 * curlNoise(vec2(q.x * 1.1 + 50.0, q.y * 0.8 + own)), 0.1, 1.4);
+    float thick = body * mix(0.75, 0.85 * folds * patches, smoothstep(0.03, 0.22, loose));
+    float cover = 0.42 * min(thick, 1.3) * smoothstep(0.0, 0.05, y) * (1.0 - smoothstep(0.4, 1.0, y)) * smoothstep(1.0, 0.7, abs(p.x));
+    // By its own flame from below, less the higher.
+    vec3 warm = pow(hue, vec3(1.5));
+    vec3 light = warm * (0.75 * exp(-4.0 * y) + 0.12) + 0.75 * around;
+    return vec4(light * cover, cover);
+}
+
 // Smooth noise in space about 0, out of the texture these draws carry as their
 // mask (FrameDriver::mAirNoise): its green is its red moved by (37, 17), which
 // makes the next layer.
@@ -251,13 +290,15 @@ vec4 emberStreak()
 
 // One whole fire (RenderAssets::importFire). sunDiffuseColor: how far its
 // pattern has risen and a number of the layer's own; -uv2.y: height over half
-// the width of its quad. Candles: sunDiffuseColor.z is 1; up to 0.4: a hearth.
+// the width of its quad. Candles: sunDiffuseColor.z is 1, their smoke 0.8; up to 0.4: a hearth.
 vec4 hearthFire(vec3 hue)
 {
     if (sunDiffuseColor.z > 2.5)
         return fireSlice((uv * 2.0 - 1.0) * 1.7, maskUV.y, -uv2.y, sunDiffuseColor.x, sunDiffuseColor.y, hue) * color.a;
     if (sunDiffuseColor.z > 1.5)
         return emberStreak();
+    if (sunDiffuseColor.z > 0.5 && sunDiffuseColor.z < 0.9)
+        return candleSmoke(vec2(uv.x * 2.0 - 1.0, uv.y), skyMoon.x, sunDiffuseColor.y, hue, specularColor) * color.a;
     if (sunDiffuseColor.z > 0.5)
         return candleFlame(vec2((uv.x * 2.0 - 1.0) * 1.15, uv.y), 0.85 * skyMoon.x, sunDiffuseColor.y, hue) * color.a;
     vec2 p = vec2((uv.x * 2.0 - 1.0) * 1.9, uv.y * -uv2.y * 1.9);

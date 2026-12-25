@@ -32,9 +32,21 @@ vec3 rainLamps(InstanceData data, vec3 viewPos, uvec4 range, uint most)
 
 #include "mist.glsl"
 #include "glowflare.glsl"
+#include "ashplume.glsl"
+#include "lightrays.glsl"
 
 void rainVertex(InstanceData data)
 {
+    if (inPosition.y > 9.5)
+    {
+        rayVertex(data);
+        return;
+    }
+    if (inPosition.y > 8.5)
+    {
+        ashVertex(data);
+        return;
+    }
     if (inPosition.y > 7.5)
     {
         glowVertex(data);
@@ -162,6 +174,8 @@ void rainVertex(InstanceData data)
 #include "raincover.glsl"
 #include "mist.glsl"
 #include "glowflare.glsl"
+#include "ashplume.glsl"
+#include "lightrays.glsl"
 
 float rainValueNoise(vec2 p, uint seed, uint wrap)
 {
@@ -181,6 +195,10 @@ float rainValueNoise(vec2 p, uint seed, uint wrap)
 vec4 rainFragment()
 {
     int kind = int(maskUV.x + 0.5);
+    if (kind > 9)
+        return rayFragment();
+    if (kind > 8)
+        return ashFragment();
     if (kind > 7)
         return glowFragment();
     if (kind > 3)
