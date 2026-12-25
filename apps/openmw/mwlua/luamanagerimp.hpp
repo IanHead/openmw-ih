@@ -231,6 +231,19 @@ namespace MWLua
         std::vector<LuaUtil::ScriptsContainerWeakPtr> mActiveLocalScripts;
         unsigned mActiveScriptsSweep = 0;
         std::vector<LuaUtil::ScriptsContainerWeakPtr> mQueuedAutoStartedScripts;
+
+        // An object added to the scene whose scripts have not been told yet.
+        struct ActivatedObject
+        {
+            ObjectId mId;
+            std::optional<LuaUtil::ScriptsContainerWeakPtr> mScripts;
+            bool mAutoStart = false;
+            bool mNear = false;
+            bool mRemoved = false;
+        };
+        // Those near the player first.
+        std::vector<ActivatedObject> mActivatedObjects;
+        void activateObjects();
         ObjectLists mObjectLists;
 
         MWWorld::Ptr mPlayer;

@@ -4,6 +4,10 @@
 
 #include "apps/openmw/profile.hpp"
 
+#ifdef __linux__
+#include <pthread.h>
+#endif
+
 #include <components/debug/debuglog.hpp>
 #include <components/settings/values.hpp>
 
@@ -20,7 +24,12 @@ namespace MWLua
         : mManager(manager)
     {
         if (Settings::lua().mLuaNumThreads > 0)
+        {
             mThread = std::thread([this] { run(); });
+#ifdef __linux__
+            pthread_setname_np(mThread->native_handle(), "lua"); // for profilers
+#endif
+        }
     }
 
     Worker::~Worker()

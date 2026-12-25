@@ -39,6 +39,7 @@ namespace Loading
 namespace MWWorld
 {
     class CellStore;
+    class ConstPtr;
     class TerrainPreloadItem;
 
     class CellPreloader
@@ -51,6 +52,11 @@ namespace MWWorld
         /// Ask a background thread to preload rendering meshes and collision shapes for objects in this cell.
         /// @note The cell itself must be in State_Loaded or State_Preloaded.
         void preload(MWWorld::CellStore& cell, double timestamp);
+
+        /// Ask a background thread to load what this object is made of. It stays loaded for as long as the item exists.
+        std::shared_ptr<SceneUtil::WorkItem> preloadObject(const ConstPtr& ptr);
+
+        bool isPreloading(const MWWorld::CellStore& cell) const;
 
         void notifyLoaded(MWWorld::CellStore* cell);
 

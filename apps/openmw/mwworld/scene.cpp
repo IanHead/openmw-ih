@@ -1,5 +1,6 @@
 #include "scene.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <limits>
@@ -17,6 +18,9 @@
 #include <components/esm/esmterrain.hpp>
 #include <components/esm/records.hpp>
 #include <components/esm3/loadcell.hpp>
+#include <components/esm3/loadcrea.hpp>
+#include <components/esm3/loadlevlist.hpp>
+#include <components/esm3/loadnpc.hpp>
 #include <components/loadinglistener/loadinglistener.hpp>
 #include <components/misc/convert.hpp>
 #include <components/misc/resourcehelpers.hpp>
@@ -352,21 +356,131 @@ namespace MWWorld
 
     void Scene::update(float duration)
     {
-        if (mChangeCellGridRequest.has_value())
+        if (mChangeCellGridRequest.has_value() && isReadyForChange(*mChangeCellGridRequest))
         {
-            changeCellGrid(mChangeCellGridRequest->mPosition, mChangeCellGridRequest->mCellIndex,
-                mChangeCellGridRequest->mChangeEvent);
-            mChangeCellGridRequest.reset();
+            const ChangeCellGridRequest request = *mChangeCellGridRequest;
+            mLetActorsArrive = true;
+            try
+            {
+                changeCellGrid(request.mPosition, request.mCellIndex, request.mChangeEvent);
+            }
+            catch (...)
+            {
+                mLetActorsArrive = false;
+                throw;
+            }
+            mLetActorsArrive = false;
         }
+        updateArrivingActors();
 
         mPreloader->updateCache(mRendering.getReferenceTime());
         preloadCells(duration);
+    }
+
+    bool Scene::isReadyForChange(const ChangeCellGridRequest& request)
+    {
+        // The cells around the player reach far enough to walk on while the next ones are loaded in the background.
+        constexpr float reach = 2048;
+        const osg::Vec2f center = ESM::indexToPosition(
+            ESM::ExteriorCellLocation(mCurrentGridCenter.x(), mCurrentGridCenter.y(), request.mCellIndex.mWorldspace),
+            true);
+        const float distance
+            = std::max(std::abs(center.x() - request.mPosition.x()), std::abs(center.y() - request.mPosition.y()));
+        if (distance > ESM::getCellSize(request.mCellIndex.mWorldspace) / 2 + mCellLoadingThreshold + reach)
+            return true;
+
+        const osg::Vec4i grid = gridCenterToBounds({ request.mCellIndex.mX, request.mCellIndex.mY });
+        bool ready
+            = mPreloader->isTerrainLoaded(PositionCellGrid{ request.mPosition, grid }, mRendering.getReferenceTime());
+        if (mPreloadEnabled)
+            iterateOverCellsAround(request.mCellIndex.mX, request.mCellIndex.mY, mHalfGridSize, [&](int x, int y) {
+                const ESM::ExteriorCellLocation location(x, y, request.mCellIndex.mWorldspace);
+                if (isCellInCollection(location, mActiveCells))
+                    return;
+                CellStore& cell = mWorld.getWorldModel().getExterior(location);
+                preloadCell(cell);
+                ready = ready && !mPreloader->isPreloading(cell);
+            });
+        return ready;
+    }
+
+    void Scene::updateArrivingActors()
+    {
+        if (mArrivingActors.empty())
+            return;
+
+        // Adding people takes long, and a border brings a whole village of them.
+        constexpr std::chrono::microseconds budget(2000);
+        constexpr float nearDistance = 3000;
+        const auto start = std::chrono::steady_clock::now();
+        const auto spent = [&] { return std::chrono::steady_clock::now() - start > budget; };
+
+        for (std::size_t i = 0; i < mArrivingActors.size() && !spent(); ++i)
+        {
+            ArrivingActor& actor = mArrivingActors[i];
+            if (actor.mPreload)
+                continue;
+            try
+            {
+                // Decides what they wear.
+                if (actor.mPtr.getType() == ESM::NPC::sRecordId || actor.mPtr.getType() == ESM::Creature::sRecordId)
+                    actor.mPtr.getClass().getCreatureStats(actor.mPtr);
+            }
+            catch (const std::exception& e)
+            {
+                Log(Debug::Error) << "Failed to prepare " << actor.mPtr.getCellRef().getRefId() << ": " << e.what();
+            }
+            actor.mPreload = mPreloader->preloadObject(actor.mPtr);
+        }
+
+        const osg::Vec3f playerPos = mWorld.getPlayerPtr().getRefData().getPosition().asVec3();
+        for (std::size_t i = 0; i < mArrivingActors.size() && !spent();)
+        {
+            const ArrivingActor actor = mArrivingActors[i];
+            const osg::Vec3f position = actor.mPtr.getRefData().getPosition().asVec3();
+            if ((actor.mPreload && actor.mPreload->isDone()) || (position - playerPos).length() < nearDistance)
+                finishArrival(actor.mPtr);
+            else
+                ++i;
+        }
+    }
+
+    bool Scene::isArriving(const ConstPtr& ptr) const
+    {
+        return std::ranges::any_of(
+            mArrivingActors, [&](const ArrivingActor& actor) { return ConstPtr(actor.mPtr) == ptr; });
+    }
+
+    bool Scene::removeArrivingActor(const ConstPtr& ptr)
+    {
+        return std::erase_if(mArrivingActors, [&](const ArrivingActor& actor) {
+            if (ConstPtr(actor.mPtr) != ptr)
+                return false;
+            if (actor.mPreload)
+                actor.mPreload->abort();
+            return true;
+        }) > 0;
+    }
+
+    void Scene::finishArrival(const Ptr& ptr)
+    {
+        if (mArrivingActors.empty() || !removeArrivingActor(ptr))
+            return;
+        if (!ptr.mRef->isDeleted() && ptr.getRefData().isEnabled())
+            addObjectToScene(ptr);
     }
 
     void Scene::unloadCell(CellStore* cell, const DetourNavigator::UpdateGuard* navigatorUpdateGuard)
     {
         if (mActiveCells.find(cell) == mActiveCells.end())
             return;
+        std::erase_if(mArrivingActors, [&](const ArrivingActor& actor) {
+            if (actor.mPtr.getCell() != cell)
+                return false;
+            if (actor.mPreload)
+                actor.mPreload->abort();
+            return true;
+        });
         Log(Debug::Info) << "Unloading cell " << cell->getCell()->getDescription();
 
         ListAndResetObjectsVisitor visitor;
@@ -542,6 +656,7 @@ namespace MWWorld
         }
         navigatorUpdateGuard.reset();
         assert(mActiveCells.empty());
+        mChangeCellGridRequest.reset();
         mCurrentCell = nullptr;
         mLowestPoint = std::numeric_limits<float>::max();
 
@@ -584,6 +699,8 @@ namespace MWWorld
             osg::Vec2i newCell = getNewGridCenter(pos, &mCurrentGridCenter);
             if (newCell != mCurrentGridCenter)
                 requestChangeCellGrid(pos, newCell);
+            else
+                mChangeCellGridRequest.reset();
         }
         else if (pos.z() < mLowestPoint + lowestPointAdjustment)
         {
@@ -617,6 +734,7 @@ namespace MWWorld
 
     void Scene::changeCellGrid(const osg::Vec3f& pos, ESM::ExteriorCellLocation playerCellIndex, bool changeEvent)
     {
+        mChangeCellGridRequest.reset();
         const int halfGridSize
             = isEsm4Ext(playerCellIndex.mWorldspace) ? Constants::ESM4CellGridRadius : Constants::CellGridRadius;
         auto navigatorUpdateGuard = mNavigator.makeUpdateGuard();
@@ -950,6 +1068,7 @@ namespace MWWorld
         }
 
         Log(Debug::Info) << "Changing to interior";
+        mChangeCellGridRequest.reset();
 
         auto navigatorUpdateGuard = mNavigator.makeUpdateGuard();
 
@@ -1021,6 +1140,20 @@ namespace MWWorld
         const bool isInterior = !cell.isExterior();
         InsertVisitor insertVisitor(cell, loadingListener);
         cell.forEach(insertVisitor);
+        if (mLetActorsArrive)
+        {
+            const osg::Vec3f playerPos = mWorld.getPlayerPtr().getRefData().getPosition().asVec3();
+            std::erase_if(insertVisitor.mToInsert, [&](const Ptr& ptr) {
+                if (!ptr.getClass().isActor() && ptr.getType() != ESM::CreatureLevList::sRecordId)
+                    return false;
+                if (!ptr.mRef->isDeleted() && ptr.getRefData().isEnabled())
+                    mArrivingActors.push_back({ ptr, nullptr });
+                return true;
+            });
+            std::ranges::stable_sort(mArrivingActors, {}, [&](const ArrivingActor& actor) {
+                return (actor.mPtr.getRefData().getPosition().asVec3() - playerPos).length2();
+            });
+        }
         insertVisitor.insert(
             [&](const MWWorld::Ptr& ptr) { addObject(ptr, mWorld, mPagedRefs, *mPhysics, mRendering); });
         insertVisitor.insert([&](const MWWorld::Ptr& ptr) {
@@ -1030,6 +1163,7 @@ namespace MWWorld
 
     void Scene::addObjectToScene(const Ptr& ptr)
     {
+        removeArrivingActor(ptr);
         const bool isInterior = mCurrentCell && !mCurrentCell->isExterior();
         try
         {
@@ -1045,6 +1179,7 @@ namespace MWWorld
 
     void Scene::removeObjectFromScene(const Ptr& ptr, bool keepActive)
     {
+        removeArrivingActor(ptr);
         MWBase::Environment::get().getMechanicsManager()->remove(ptr, keepActive);
         // You'd expect the sounds attached to the object to be stopped here
         // because the object is nowhere to be heard, but in Morrowind, they're not.
@@ -1138,7 +1273,11 @@ namespace MWWorld
             const MWRender::Camera& camera = *mRendering.getCamera();
             exteriorPositions = terrainPreloadPositions(predictedPos, playerPos, camera.getPosition(),
                 camera.getMode() == MWRender::Camera::Mode::Static,
-                gridCenterToBounds(getNewGridCenter(predictedPos, nullptr)), mCurrentCell->getCell()->getWorldSpace());
+                gridCenterToBounds(mChangeCellGridRequest ? osg::Vec2i(mChangeCellGridRequest->mCellIndex.mX,
+                                       mChangeCellGridRequest->mCellIndex.mY)
+                                                          : getNewGridCenter(predictedPos, nullptr)),
+                mCurrentCell->getCell()->getWorldSpace());
+            keepDrawnGrid(exteriorPositions, gridCenterToBounds(mCurrentGridCenter));
         }
 
         mLastPlayerPos = playerPos;

@@ -19,9 +19,11 @@
 #include <components/resource/keyframemanager.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
+#include <components/settings/values.hpp>
 #include <components/terrain/view.hpp>
 #include <components/terrain/world.hpp>
 #include <components/vfs/manager.hpp>
+#include <components/vfs/recursivedirectoryiterator.hpp>
 
 #include "../mwrender/landmanager.hpp"
 
@@ -62,6 +64,54 @@ namespace MWWorld
         std::vector<VFS::Path::NormalizedView>& mOut;
     };
 
+    /// Loads meshes and keeps them alive.
+    struct LoadedMeshes
+    {
+        // Two sets because the render-owned ones are still osg::Object; they merge once those move
+        // behind the render backend.
+        std::set<osg::ref_ptr<const osg::Object>> mObjects;
+        std::set<std::shared_ptr<const void>> mOwned;
+
+        void load(VFS::Path::NormalizedView path, Resource::SceneManager& sceneManager,
+            Resource::BulletShapeManager& bulletShapeManager, Resource::KeyframeManager& keyframeManager,
+            bool instances)
+        {
+            const VFS::Manager& vfs = *sceneManager.getVFS();
+            VFS::Path::Normalized mesh = Misc::ResourceHelpers::correctMeshPath(path);
+            mesh = Misc::ResourceHelpers::correctActorModelPath(mesh, &vfs);
+
+            if (!vfs.exists(mesh))
+                return;
+
+            constexpr VFS::Path::ExtensionView nif("nif");
+            if (Misc::getFileName(mesh).starts_with('x') && mesh.extension() == nif)
+            {
+                VFS::Path::Normalized kfname = mesh;
+                constexpr VFS::Path::ExtensionView kf("kf");
+                kfname.changeExtension(kf);
+                if (vfs.exists(kfname))
+                    mOwned.insert(keyframeManager.get(kfname));
+
+                // As in MWRender::Animation::loadAdditionalAnimations.
+                constexpr std::string_view meshes("meshes/");
+                if (Settings::game().mUseAdditionalAnimSources && mesh.value().starts_with(meshes))
+                {
+                    std::string directory = "animations/" + mesh.value().substr(meshes.size());
+                    directory.replace(directory.find_last_of('.'), std::string::npos, "/");
+                    for (const VFS::Path::Normalized& name : vfs.getRecursiveDirectoryIterator(directory))
+                        if (name.extension() == kf)
+                            mOwned.insert(keyframeManager.get(name));
+                }
+            }
+
+            mObjects.insert(sceneManager.getTemplate(mesh));
+            if (instances)
+                mOwned.insert(bulletShapeManager.cacheInstance(mesh));
+            else
+                mOwned.insert(bulletShapeManager.getShape(mesh));
+        }
+    };
+
     /// Worker thread item: preload models in a cell.
     class PreloadItem : public SceneUtil::WorkItem
     {
@@ -97,7 +147,7 @@ namespace MWWorld
                 try
                 {
                     mTerrain->cacheCell(mTerrainView.get(), mCellLocation.mX, mCellLocation.mY);
-                    mPreloadedOwnedObjects.insert(mLandManager->getLand(mCellLocation));
+                    mLoaded.mOwned.insert(mLandManager->getLand(mCellLocation));
                 }
                 catch (const std::exception& e)
                 {
@@ -106,8 +156,6 @@ namespace MWWorld
                 }
             }
 
-            VFS::Path::Normalized mesh;
-            VFS::Path::Normalized kfname;
             for (VFS::Path::NormalizedView path : mMeshes)
             {
                 if (mAbort)
@@ -115,28 +163,7 @@ namespace MWWorld
 
                 try
                 {
-                    const VFS::Manager& vfs = *mSceneManager->getVFS();
-                    mesh = Misc::ResourceHelpers::correctMeshPath(path);
-                    mesh = Misc::ResourceHelpers::correctActorModelPath(mesh, &vfs);
-
-                    if (!vfs.exists(mesh))
-                        continue;
-
-                    constexpr VFS::Path::ExtensionView nif("nif");
-                    if (Misc::getFileName(mesh).starts_with('x') && mesh.extension() == nif)
-                    {
-                        kfname = mesh;
-                        constexpr VFS::Path::ExtensionView kf("kf");
-                        kfname.changeExtension(kf);
-                        if (vfs.exists(kfname))
-                            mPreloadedOwnedObjects.insert(mKeyframeManager->get(kfname));
-                    }
-
-                    mPreloadedObjects.insert(mSceneManager->getTemplate(mesh));
-                    if (mPreloadInstances)
-                        mPreloadedOwnedObjects.insert(mBulletShapeManager->cacheInstance(mesh));
-                    else
-                        mPreloadedOwnedObjects.insert(mBulletShapeManager->getShape(mesh));
+                    mLoaded.load(path, *mSceneManager, *mBulletShapeManager, *mKeyframeManager, mPreloadInstances);
                 }
                 catch (const std::exception& e)
                 {
@@ -162,11 +189,50 @@ namespace MWWorld
 
         std::unique_ptr<Terrain::View> mTerrainView;
 
-        // Keep the loaded objects alive for as long as this cell is preloaded. Two sets
-        // because the render-owned ones are still osg::Object; they merge once those move
-        // behind the render backend.
-        std::set<osg::ref_ptr<const osg::Object>> mPreloadedObjects;
-        std::set<std::shared_ptr<const void>> mPreloadedOwnedObjects;
+        LoadedMeshes mLoaded;
+    };
+
+    /// Worker thread item: load what one object is made of.
+    class PreloadObjectItem : public SceneUtil::WorkItem
+    {
+    public:
+        /// Constructor to be called from the main thread.
+        PreloadObjectItem(const MWWorld::ConstPtr& ptr, Resource::ResourceSystem& resourceSystem,
+            Resource::BulletShapeManager& bulletShapeManager)
+            : mResourceSystem(resourceSystem)
+            , mBulletShapeManager(bulletShapeManager)
+        {
+            std::vector<VFS::Path::NormalizedView> meshes;
+            ptr.getClass().getModelsToPreload(ptr, meshes);
+            mMeshes.assign(meshes.begin(), meshes.end());
+        }
+
+        void abort() override { mAbort = true; }
+
+        void doWork() override
+        {
+            for (const VFS::Path::Normalized& path : mMeshes)
+            {
+                if (mAbort)
+                    break;
+                try
+                {
+                    mLoaded.load(path, *mResourceSystem.getSceneManager(), mBulletShapeManager,
+                        *mResourceSystem.getKeyframeManager(), false);
+                }
+                catch (const std::exception& e)
+                {
+                    Log(Debug::Warning) << "Failed to preload mesh \"" << path << "\": " << e.what();
+                }
+            }
+        }
+
+    private:
+        std::vector<VFS::Path::Normalized> mMeshes;
+        Resource::ResourceSystem& mResourceSystem;
+        Resource::BulletShapeManager& mBulletShapeManager;
+        LoadedMeshes mLoaded;
+        std::atomic<bool> mAbort{ false };
     };
 
     class TerrainPreloadItem : public SceneUtil::WorkItem
@@ -293,6 +359,19 @@ namespace MWWorld
         ++mAdded;
     }
 
+    std::shared_ptr<SceneUtil::WorkItem> CellPreloader::preloadObject(const ConstPtr& ptr)
+    {
+        auto item = std::make_shared<PreloadObjectItem>(ptr, *mResourceSystem, *mBulletShapeManager);
+        mWorkQueue->addWorkItem(item, true);
+        return item;
+    }
+
+    bool CellPreloader::isPreloading(const CellStore& cell) const
+    {
+        const auto found = mPreloadCells.find(&cell);
+        return found != mPreloadCells.end() && found->second.mWorkItem && !found->second.mWorkItem->isDone();
+    }
+
     void CellPreloader::notifyLoaded(CellStore* cell)
     {
         PreloadMap::iterator found = mPreloadCells.find(cell);
@@ -402,9 +481,7 @@ namespace MWWorld
             return;
         if (mTerrainPreloadItem && !mTerrainPreloadItem->isDone())
         {
-            const bool sameGrids = std::ranges::equal(mTerrainPreloadPositions, positions,
-                [](const PositionCellGrid& l, const PositionCellGrid& r) { return l.mCellBounds == r.mCellBounds; });
-            if (!sameGrids)
+            if (!keepsRunningPreload(mTerrainPreloadPositions, positions))
             {
                 mTerrainPreloadItem->abort();
                 // Do not record the aborted target as loaded in updateCache.

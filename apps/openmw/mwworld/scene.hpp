@@ -117,6 +117,20 @@ namespace MWWorld
 
         std::optional<ChangeCellGridRequest> mChangeCellGridRequest;
 
+        // An actor in an active cell that is not in the scene yet: the files it needs are loaded in the background.
+        struct ArrivingActor
+        {
+            Ptr mPtr;
+            std::shared_ptr<SceneUtil::WorkItem> mPreload;
+        };
+        // Nearest first.
+        std::vector<ArrivingActor> mArrivingActors;
+        bool mLetActorsArrive = false;
+
+        bool isReadyForChange(const ChangeCellGridRequest& request);
+        void updateArrivingActors();
+        bool removeArrivingActor(const ConstPtr& ptr);
+
         void insertCell(CellStore& cell, Loading::Listener* loadingListener,
             const DetourNavigator::UpdateGuard* navigatorUpdateGuard);
 
@@ -188,6 +202,12 @@ namespace MWWorld
 
         void removeObjectFromScene(const Ptr& ptr, bool keepActive = false);
         ///< Remove an object from the scene, but not from the world model.
+
+        bool isArriving(const ConstPtr& ptr) const;
+        ///< Is it an actor that will be added to the scene in one of the next frames?
+
+        void finishArrival(const Ptr& ptr);
+        ///< Add it to the scene now if it is.
 
         void addPostponedPhysicsObjects();
 

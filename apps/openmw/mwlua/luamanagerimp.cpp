@@ -273,6 +273,7 @@ namespace MWLua
                 scripts->addAutoStartedScripts();
         }
         mQueuedAutoStartedScripts.clear();
+        activateObjects();
 
         MWWorld::DateTimeManager& timeManager = *MWBase::Environment::get().getWorld()->getTimeManager();
         {
@@ -353,6 +354,33 @@ namespace MWLua
 
             mScriptTracker.unloadInactiveScripts(lua);
         });
+    }
+
+    void LuaManager::activateObjects()
+    {
+        // A new cell brings hundreds of objects, and the scripts of a person take milliseconds to start.
+        constexpr std::chrono::microseconds budget(3000);
+        const auto start = std::chrono::steady_clock::now();
+        std::size_t count = 0;
+        while (count < mActivatedObjects.size()
+            && (mActivatedObjects[count].mNear || std::chrono::steady_clock::now() - start < budget))
+        {
+            const ActivatedObject& object = mActivatedObjects[count++];
+            if (object.mScripts)
+                if (LocalScripts* scripts = asLocal(*object.mScripts))
+                {
+                    if (object.mAutoStart)
+                        scripts->addAutoStartedScripts();
+                    if (!object.mRemoved)
+                    {
+                        scripts->load();
+                        insertActive(mActiveLocalScripts, *object.mScripts);
+                    }
+                }
+            if (!object.mRemoved)
+                mEngineEvents.addToQueue(EngineEvents::OnActive{ object.mId });
+        }
+        mActivatedObjects.erase(mActivatedObjects.begin(), mActivatedObjects.begin() + count);
     }
 
     bool LuaManager::gcStep(int steps)
@@ -516,6 +544,7 @@ namespace MWLua
         mInputActions.clear();
         mInputTriggers.clear();
         mQueuedAutoStartedScripts.clear();
+        mActivatedObjects.clear();
         clearObjectCaches(mLua.unsafeState());
         expireDynamicRecords(mLua.unsafeState());
         for (int i = 0; i < 5; ++i)
@@ -818,7 +847,13 @@ namespace MWLua
     void LuaManager::objectAddedToScene(const MWWorld::Ptr& ptr)
     {
         mObjectLists.objectAddedToScene(ptr); // assigns generated RefNum if it is not set yet.
-        mEngineEvents.addToQueue(EngineEvents::OnActive{ getId(ptr) });
+        // Those within reach take part at once, the others in one of the next frames.
+        constexpr float nearDistance = 4096;
+        ActivatedObject object;
+        object.mId = getId(ptr);
+        object.mNear = mPlayer.isEmpty() || !ptr.isInCell() || !ptr.getCell()->isExterior()
+            || (ptr.getRefData().getPosition().asVec3() - mPlayer.getRefData().getPosition().asVec3()).length()
+                < nearDistance;
 
         LocalScripts* localScripts = ptr.getRefData().getLuaScripts();
         if (!localScripts)
@@ -828,16 +863,32 @@ namespace MWLua
             if (!autoStartConf.empty())
             {
                 localScripts = createLocalScripts(ptr, std::move(autoStartConf));
-                mQueuedAutoStartedScripts.push_back(localScripts->getWeakPointer());
+                object.mAutoStart = true;
             }
         }
         if (localScripts)
-            insertActive(mActiveLocalScripts, localScripts->getWeakPointer());
+            object.mScripts = localScripts->getWeakPointer();
+        const auto place = object.mNear
+            ? std::ranges::find_if(mActivatedObjects, [](const ActivatedObject& other) { return !other.mNear; })
+            : mActivatedObjects.end();
+        mActivatedObjects.insert(place, std::move(object));
     }
 
     void LuaManager::objectRemovedFromScene(const MWWorld::Ptr& ptr)
     {
         mObjectLists.objectRemovedFromScene(ptr);
+        if (!mActivatedObjects.empty())
+        {
+            const ObjectId id = getId(ptr);
+            const auto waiting = std::ranges::find_if(mActivatedObjects,
+                [&](const ActivatedObject& object) { return !object.mRemoved && object.mId == id; });
+            if (waiting != mActivatedObjects.end())
+            {
+                // It never became active. Its scripts still have to start, for when it returns.
+                waiting->mRemoved = true;
+                return;
+            }
+        }
         LocalScripts* localScripts = ptr.getRefData().getLuaScripts();
         if (localScripts)
         {

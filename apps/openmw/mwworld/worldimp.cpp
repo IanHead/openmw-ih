@@ -1008,6 +1008,9 @@ namespace MWWorld
         std::memcpy(pos.pos, &position, sizeof(osg::Vec3f));
         ptr.getRefData().setPosition(pos);
 
+        // Moving takes an actor that is in the scene.
+        mWorldScene->finishArrival(ptr);
+
         CellStore* currCell = ptr.isInCell()
             ? ptr.getCell()
             : nullptr; // currCell == nullptr should only happen for player, during initial startup

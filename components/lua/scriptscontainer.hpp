@@ -198,6 +198,9 @@ namespace LuaUtil
 
         virtual bool isActive() const { return false; }
 
+        /// Starts the scripts now that would otherwise start with their next event.
+        void load() { ensureLoaded(); }
+
         ScriptsContainerWeakPtr getWeakPointer() const;
 
     protected:

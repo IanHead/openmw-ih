@@ -456,6 +456,9 @@ void OMW::Engine::executeLocalScripts()
     std::pair<ESM::RefId, MWWorld::Ptr> script;
     while (localScripts.getNext(script))
     {
+        // What a script does once, such as starting an animation, would be lost on an actor not in the scene yet.
+        if (mWorld->getWorldScene().isArriving(script.second))
+            continue;
         MWScript::InterpreterContext interpreterContext(&script.second.getRefData().getLocals(), script.second);
         mScriptManager->run(script.first, interpreterContext);
     }
