@@ -6,6 +6,7 @@
 
 #include <limits>
 
+#include <components/debug/debuglog.hpp>
 #include <components/esm/util.hpp>
 #include <components/loadinglistener/reporter.hpp>
 #include <components/misc/constants.hpp>
@@ -14,6 +15,7 @@
 #include <components/sceneutil/material.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/viewpreparation.hpp>
+#include <components/sceneutil/workqueue.hpp>
 
 #include "chunkmanager.hpp"
 #include "compositemaprenderer.hpp"
@@ -308,7 +310,85 @@ namespace Terrain
         }
     }
 
+    /// Builds the chunks for a place on another thread, while those of a place nearby are drawn.
+    class QuadTreeWorld::BuildView : public SceneUtil::WorkItem
+    {
+    public:
+        BuildView(QuadTreeWorld& world, std::shared_ptr<ViewData> view, const osg::Vec3f& viewPoint,
+            const osg::Vec4i& grid)
+            : mWorld(world)
+            , mView(std::move(view))
+            , mViewPoint(viewPoint)
+            , mGrid(grid)
+        {
+        }
+
+        void doWork() override
+        {
+            try
+            {
+                if (!mAbort && mWorld.buildView(*mView, mViewPoint, mGrid, mAbort, nullptr))
+                    mWorld.publishView(std::move(mView));
+            }
+            catch (const std::exception& e)
+            {
+                Log(Debug::Warning) << "Failed to build a terrain view: " << e.what();
+            }
+        }
+
+        void abort() override { mAbort = true; }
+
+        const osg::Vec4i& getGrid() const { return mGrid; }
+
+    private:
+        QuadTreeWorld& mWorld;
+        std::shared_ptr<ViewData> mView;
+        const osg::Vec3f mViewPoint;
+        const osg::Vec4i mGrid;
+        std::atomic<bool> mAbort{ false };
+    };
+
+    // The threads that build views have been stopped by their owner.
     QuadTreeWorld::~QuadTreeWorld() {}
+
+    void QuadTreeWorld::setWorkQueue(std::weak_ptr<SceneUtil::WorkQueue> workQueue)
+    {
+        if (mBuildView)
+        {
+            mBuildView->abort();
+            if (!mWorkQueue.expired())
+                mBuildView->waitTillDone();
+            mBuildView = nullptr;
+        }
+        mWorkQueue = std::move(workQueue);
+    }
+
+    void QuadTreeWorld::requestView(const osg::Vec3f& viewPoint)
+    {
+        if (mBuildView && !mBuildView->isDone())
+        {
+            if (mBuildView->getGrid() != mActiveGrid)
+                mBuildView->abort();
+            return;
+        }
+        if (const auto queue = mWorkQueue.lock())
+        {
+            mBuildView = std::make_shared<BuildView>(
+                *this, std::shared_ptr<ViewData>(mViewDataMap->createIndependentView()), viewPoint, mActiveGrid);
+            queue->addWorkItem(mBuildView, true);
+        }
+    }
+
+    void QuadTreeWorld::publishView(std::shared_ptr<ViewData> view)
+    {
+        view->resetChanged();
+        const std::lock_guard lock(mReadyViewsMutex);
+        // One for here, one for beyond the next border, and those that they replace.
+        constexpr std::size_t count = 4;
+        if (mReadyViews.size() >= count)
+            mReadyViews.erase(mReadyViews.begin());
+        mReadyViews.push_back(std::move(view));
+    }
 
     /// get the level of vertex detail to render this node at, expressed relative to the native resolution of the vertex
     /// data set, NOT relative to mMinSize as is the case with node LODs.
@@ -506,7 +586,21 @@ namespace Terrain
             return;
         }
         bool needsUpdate = true;
-        ViewData* vd = mViewDataMap->getViewData(viewer, viewPoint, mActiveGrid, needsUpdate);
+        ViewData* vd = nullptr;
+        if (!mWorkQueue.expired())
+        {
+            std::vector<std::shared_ptr<const ViewData>> ready;
+            {
+                const std::lock_guard lock(mReadyViewsMutex);
+                ready = mReadyViews;
+            }
+            bool outdated = false;
+            vd = mViewDataMap->getViewData(viewer, viewPoint, mActiveGrid, needsUpdate, ready, &outdated);
+            if (outdated)
+                requestView(viewPoint);
+        }
+        else
+            vd = mViewDataMap->getViewData(viewer, viewPoint, mActiveGrid, needsUpdate);
         if (needsUpdate)
         {
             vd->reset();
@@ -576,24 +670,47 @@ namespace Terrain
     void QuadTreeWorld::preload(View* view, const osg::Vec3f& viewPoint, const osg::Vec4i& grid,
         std::atomic<bool>& abort, Loading::Reporter& reporter)
     {
+        ViewData* vd = static_cast<ViewData*>(view);
+        if (!buildView(*vd, viewPoint, grid, abort, &reporter))
+            return;
+        auto ready = std::make_shared<ViewData>();
+        ready->copyFrom(*vd);
+        publishView(std::move(ready));
+    }
+
+    bool QuadTreeWorld::buildView(ViewData& view, const osg::Vec3f& viewPoint, const osg::Vec4i& grid,
+        std::atomic<bool>& abort, Loading::Reporter* reporter)
+    {
         ensureQuadTreeBuilt();
         const float cellWorldSize = mStorage->getCellWorldSize(mWorldspace);
 
-        ViewData* vd = static_cast<ViewData*>(view);
+        ViewData* vd = &view;
+        if (const unsigned int revision = mViewDataMap->getWorldUpdateRevision();
+            vd->getWorldUpdateRevision() != revision)
+        {
+            // Its chunks may have changed since.
+            vd->clear();
+            vd->setWorldUpdateRevision(revision);
+        }
         vd->setViewPoint(viewPoint);
         vd->setActiveGrid(grid);
 
         DefaultLodCallback lodCallback(mLodFactor, mMinSize, mViewDistance, grid, static_cast<int>(cellWorldSize));
         mRootNode->traverseNodes(vd, viewPoint, &lodCallback);
 
-        reporter.addTotal(vd->getNumEntries());
+        if (reporter)
+            reporter->addTotal(vd->getNumEntries());
 
-        for (unsigned int i = 0, n = vd->getNumEntries(); i < n && !abort; ++i)
+        for (unsigned int i = 0, n = vd->getNumEntries(); i < n; ++i)
         {
+            if (abort)
+                return false;
             ViewDataEntry& entry = vd->getEntry(i);
             loadRenderingNode(entry, vd, cellWorldSize, grid, true);
-            reporter.addProgress(1);
+            if (reporter)
+                reporter->addProgress(1);
         }
+        return true;
     }
 
     void QuadTreeWorld::reportStats(unsigned int frameNumber, osg::Stats* stats)
@@ -636,6 +753,10 @@ namespace Terrain
     void QuadTreeWorld::rebuildViews()
     {
         mViewDataMap->rebuildViews();
+        if (mBuildView)
+            mBuildView->abort();
+        const std::lock_guard lock(mReadyViewsMutex);
+        mReadyViews.clear();
     }
 
     void QuadTreeWorld::setViewDistance(float viewDistance)
@@ -643,7 +764,7 @@ namespace Terrain
         if (mViewDistance == viewDistance)
             return;
         mViewDistance = viewDistance;
-        mViewDataMap->rebuildViews();
+        rebuildViews();
     }
 
 }

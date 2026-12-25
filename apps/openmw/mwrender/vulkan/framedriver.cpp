@@ -91,6 +91,9 @@
 #include <SDL.h>
 
 #include <algorithm>
+#ifdef __linux__
+#include <pthread.h>
+#endif
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -542,7 +545,12 @@ namespace MWRender
                     if (mPhase != Phase::Idle || mStop)
                         throw std::logic_error("Vulkan frame thread is busy");
                     if (!mThread.joinable())
+                    {
                         mThread = std::thread([this] { run(); });
+#ifdef __linux__
+                        pthread_setname_np(mThread.native_handle(), "vulkan frame"); // for profilers
+#endif
+                    }
                     mJob = std::move(job);
                     mPhase = Phase::Queued;
                 }
@@ -1817,13 +1825,14 @@ namespace MWRender
                     storage->mSrgb = data->mSrgb;
                     if (allowPreview && !converted && sourceImage->getDataVariance() != osg::Object::DYNAMIC
                         && !sourceImage->getFileName().empty() && data->mLevels.size() > 1
-                        && data->mLevels.front().mBytes.size() > TextureUploadBytesPerFrame)
+                        && data->mLevels.front().mBytes.size()
+                            > (mSmallTextures ? TexturePreviewBytes : TextureUploadBytesPerFrame))
                     {
                         // A first appearance uses a complete authored mip tail.
                         // The full image is staged across later frames.
                         do
                             data->mLevels = data->mLevels.subspan(1);
-                        while (data->mLevels.size() > 1 && data->mLevels.front().mBytes.size() > 256 * 1024);
+                        while (data->mLevels.size() > 1 && data->mLevels.front().mBytes.size() > TexturePreviewBytes);
                         storage->mPreview = true;
                     }
                     double createMs = 0;
@@ -2993,7 +3002,7 @@ namespace MWRender
                     continue;
                 try
                 {
-                    draw.mPbrMaps[i] = texture(map, false, mStreamMaterialTextures && draw.mLighting);
+                    draw.mPbrMaps[i] = texture(map, false, mSmallTextures || (mStreamMaterialTextures && draw.mLighting));
                 }
                 catch (const std::invalid_argument& error)
                 {
@@ -3709,11 +3718,11 @@ namespace MWRender
                 const auto* state = drawable->getStateSet();
                 if (geometry && geometry->getVertexArray() && state)
                 {
-                    planMaterialImages(*state, false);
+                    planMaterialImages(*state, false, nullptr, true);
                     const auto diffuse = RenderAssets::textureUnit(*state, "diffuseMap");
                     if (preparePbr)
                         for (const auto* map : resolvePbrInputs({ nullptr, state }, diffuse).mMaps)
-                            planTexture(map);
+                            planTexture(map, true);
                     planMesh(*geometry, diffuse.value_or(0));
                 }
             }
@@ -3742,6 +3751,18 @@ namespace MWRender
             } pending{ mCompositeViewCount, mCompositeViewCount };
             auto& layers = mCompositeLayers;
             layers.clear();
+            // A layer repeats many times over the composite: a pixel of it covers far more than one of the smaller
+            // levels that a texture first appears with. Uploading all of a set of large ones held up the frame.
+            struct SmallTextures
+            {
+                bool& mValue;
+                explicit SmallTextures(bool& value)
+                    : mValue(value)
+                {
+                    mValue = true;
+                }
+                ~SmallTextures() { mValue = false; }
+            } small(mSmallTextures);
             for (const auto& drawable : source->mDrawables)
             {
                 if (!drawable)
@@ -3756,7 +3777,7 @@ namespace MWRender
                 const auto unit = diffuseUnit.value_or(0);
                 draw.mTexture = texture(
                     dynamic_cast<const osg::Texture2D*>(state->getTextureAttribute(unit, osg::StateAttribute::TEXTURE)),
-                    false);
+                    false, true);
                 draw.mUVTransform = RenderAssets::textureTransform(*state, unit);
                 if (const auto blendUnit = RenderAssets::textureUnit(*state, "blendMap"))
                 {
@@ -7782,6 +7803,9 @@ namespace MWRender
         std::map<TextureKey, std::shared_ptr<GpuTexture>> mTextures;
         RenderAssets::ImageVariants<GpuTexture> mImageVariants;
         static constexpr std::size_t TextureUploadBytesPerFrame = 4 * 1024 * 1024;
+        static constexpr std::size_t TexturePreviewBytes = 256 * 1024;
+        // Textures first seen now appear with their smaller levels, whatever their size.
+        bool mSmallTextures = false;
         bool mStreamMaterialTextures = false;
         struct TextureUpgrade
         {

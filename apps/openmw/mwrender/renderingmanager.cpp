@@ -523,6 +523,8 @@ namespace MWRender
 
     RenderingManager::~RenderingManager()
     {
+        for (auto& [worldspace, chunks] : mWorldspaceChunks)
+            chunks.mTerrain->setWorkQueue({});
         // let background loading thread finish before we delete anything else
         mWorkQueue = nullptr;
     }
@@ -1529,6 +1531,7 @@ namespace MWRender
                 mTerrainStorage.get(), Mask_Terrain, worldspace, expiryDelay, Mask_PreCompile, Mask_Debug);
 
         newChunkMgr.mTerrain->setTargetFrameRate(Settings::cells().mTargetFramerate);
+        newChunkMgr.mTerrain->setWorkQueue(mWorkQueue);
         float distanceMult = std::cos(osg::DegreesToRadians(std::min(mFieldOfView, 140.f)) / 2.f);
         newChunkMgr.mTerrain->setViewDistance(mViewDistance * (distanceMult ? 1.f / distanceMult : 1.f));
         newChunkMgr.mTerrain->enableHeightCullCallback(Settings::terrain().mWaterCulling, distantTerrain || groundcover);

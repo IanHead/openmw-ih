@@ -31,6 +31,7 @@ namespace Loading
 
 namespace SceneUtil
 {
+    class WorkQueue;
     class OcclusionCuller;
 }
 
@@ -103,6 +104,9 @@ namespace Terrain
         }
 
         virtual void rebuildViews() {}
+
+        /// Threads to build parts of the world on while older ones are drawn. Whoever owns them stops them first.
+        virtual void setWorkQueue(std::weak_ptr<SceneUtil::WorkQueue> workQueue) {}
 
         virtual void reportStats(unsigned int frameNumber, osg::Stats* stats) {}
 

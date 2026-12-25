@@ -3,6 +3,7 @@
 #include "quadtreenode.hpp"
 
 #include <algorithm>
+#include <limits>
 
 namespace Terrain
 {
@@ -139,8 +140,8 @@ namespace Terrain
             ? view : nullptr;
     }
 
-    ViewData* ViewDataMap::getViewData(
-        osg::Object* viewer, const osg::Vec3f& viewPoint, const osg::Vec4i& activeGrid, bool& needsUpdate)
+    ViewData* ViewDataMap::getViewData(osg::Object* viewer, const osg::Vec3f& viewPoint, const osg::Vec4i& activeGrid,
+        bool& needsUpdate, ReadyViews ready, bool* outdated)
     {
         ViewerMap::const_iterator found = mViewers.find(viewer);
         ViewData* vd = nullptr;
@@ -178,6 +179,31 @@ namespace Terrain
             }
             else if (!mostSuitableView)
             {
+                // Rather than hold up the picture for the chunks of a new place, go on drawing those of a place nearby
+                // until they are there: only levels of detail differ.
+                constexpr float outdatedDistance = 4096.f;
+                const auto distance = [&](const ViewData& view) {
+                    return view.suitableToUse(activeGrid) && view.getWorldUpdateRevision() == mWorldUpdateRevision
+                        ? (viewPoint - view.getViewPoint()).length()
+                        : std::numeric_limits<float>::max();
+                };
+                float nearest = distance(*vd);
+                const ViewData* best = nullptr;
+                for (const auto& view : ready)
+                    if (const float other = distance(*view); other < nearest)
+                    {
+                        nearest = other;
+                        best = view.get();
+                    }
+                if (nearest < mReuseDistance || (outdated && nearest < outdatedDistance))
+                {
+                    if (best)
+                        vd->copyFrom(*best);
+                    if (outdated)
+                        *outdated = nearest >= mReuseDistance;
+                    return vd;
+                }
+
                 if (vd->getWorldUpdateRevision() != mWorldUpdateRevision)
                 {
                     vd->setWorldUpdateRevision(mWorldUpdateRevision);

@@ -6,6 +6,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 #include <components/esm/refid.hpp>
 
@@ -53,6 +54,7 @@ namespace Terrain
         void preload(View* view, const osg::Vec3f& eyePoint, const osg::Vec4i& cellgrid, std::atomic<bool>& abort,
             Loading::Reporter& reporter) override;
         void rebuildViews() override;
+        void setWorkQueue(std::weak_ptr<SceneUtil::WorkQueue> workQueue) override;
 
         void reportStats(unsigned int frameNumber, osg::Stats* stats) override;
 
@@ -88,7 +90,15 @@ namespace Terrain
         void addChunkManager(ChunkManager*);
 
     private:
+        class BuildView;
+
         void ensureQuadTreeBuilt();
+        /// Fills the view with chunks. @return False if aborted.
+        bool buildView(ViewData& view, const osg::Vec3f& viewPoint, const osg::Vec4i& grid, std::atomic<bool>& abort,
+            Loading::Reporter* reporter);
+        /// Offers a finished view to be drawn. @note Thread safe.
+        void publishView(std::shared_ptr<ViewData> view);
+        void requestView(const osg::Vec3f& viewPoint);
         void loadRenderingNode(
             ViewDataEntry& entry, ViewData* vd, float cellWorldSize, const osg::Vec4i& gridbounds, bool compile);
 
@@ -97,6 +107,11 @@ namespace Terrain
         std::unique_ptr<ViewDataMap> mViewDataMap;
 
         std::vector<ChunkManager*> mChunkManagers;
+
+        std::weak_ptr<SceneUtil::WorkQueue> mWorkQueue;
+        std::shared_ptr<BuildView> mBuildView;
+        std::mutex mReadyViewsMutex;
+        std::vector<std::shared_ptr<const ViewData>> mReadyViews;
 
         std::mutex mQuadTreeMutex;
         bool mQuadTreeBuilt;

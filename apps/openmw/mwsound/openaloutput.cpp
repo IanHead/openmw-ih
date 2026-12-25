@@ -7,6 +7,7 @@
 #include <memory>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <cstdint>
@@ -298,6 +299,12 @@ namespace MWSound
 
         std::atomic<bool> mIsFinished;
 
+        // Held while reading.
+        std::mutex mDecoderMutex;
+        // The last known, for whoever asks meanwhile.
+        float mLastOffset = 0.f;
+        float mLastLoudness = 0.f;
+
         OpenAL_SoundStream(const OpenAL_SoundStream& rhs);
         OpenAL_SoundStream& operator=(const OpenAL_SoundStream& rhs);
 
@@ -322,14 +329,20 @@ namespace MWSound
 
     //
     // A background streaming thread (keeps active streams processed)
+    // Reading and decoding can take seconds while the disk is busy, so it is done with only the stream's own lock held,
+    // which the game never waits for.
     //
     struct OpenALOutput::StreamThread
     {
         std::vector<OpenAL_SoundStream*> mStreams;
+        OpenAL_SoundStream* mCurrent = nullptr; // being read, without mMutex
+        bool mCurrentDropped = false; // to be deleted once read
+        std::vector<ALuint> mFreedSources;
 
         std::atomic<bool> mQuitNow;
         std::mutex mMutex;
         std::condition_variable mCondVar;
+        std::condition_variable mIdle;
         std::thread mThread;
 
         StreamThread()
@@ -349,20 +362,46 @@ namespace MWSound
         // thread entry point
         void run()
         {
+            std::vector<OpenAL_SoundStream*> streams;
             std::unique_lock<std::mutex> lock(mMutex);
             while (!mQuitNow)
             {
-                auto iter = mStreams.begin();
-                while (iter != mStreams.end())
+                streams = mStreams;
+                for (OpenAL_SoundStream* stream : streams)
                 {
-                    if ((*iter)->process() == false)
-                        iter = mStreams.erase(iter);
-                    else
-                        ++iter;
+                    if (std::find(mStreams.begin(), mStreams.end(), stream) == mStreams.end())
+                        continue;
+                    mCurrent = stream;
+                    lock.unlock();
+                    bool active = false;
+                    {
+                        const std::lock_guard<std::mutex> decoding(stream->mDecoderMutex);
+                        active = stream->process();
+                    }
+                    lock.lock();
+                    mCurrent = nullptr;
+                    if (std::exchange(mCurrentDropped, false))
+                    {
+                        const ALuint source = stream->mSource;
+                        release(source);
+                        delete stream;
+                        mFreedSources.push_back(source);
+                    }
+                    else if (!active)
+                        std::erase(mStreams, stream);
+                    mIdle.notify_all();
                 }
 
                 mCondVar.wait_for(lock, std::chrono::milliseconds(50));
             }
+        }
+
+        // Rewinds the source to put it back into an AL_INITIAL state, for the next time it's used.
+        static void release(ALuint source)
+        {
+            alSourceRewind(source);
+            alSourcei(source, AL_BUFFER, 0);
+            getALError();
         }
 
         void add(OpenAL_SoundStream* stream)
@@ -375,18 +414,42 @@ namespace MWSound
             }
         }
 
+        // Deletes the stream and frees its source, now or once it has been read.
         void remove(OpenAL_SoundStream* stream)
         {
-            std::lock_guard<std::mutex> lock(mMutex);
-            auto iter = std::find(mStreams.begin(), mStreams.end(), stream);
-            if (iter != mStreams.end())
-                mStreams.erase(iter);
+            const ALuint source = stream->mSource;
+            {
+                const std::lock_guard<std::mutex> lock(mMutex);
+                std::erase(mStreams, stream);
+                if (mCurrent == stream)
+                {
+                    mCurrentDropped = true;
+                    // Silent from now on, even if reading it starts it again.
+                    alSourcef(source, AL_GAIN, 0.f);
+                    alSourceStop(source);
+                    getALError();
+                    return;
+                }
+            }
+            release(source);
+            delete stream;
+            const std::lock_guard<std::mutex> lock(mMutex);
+            mFreedSources.push_back(source);
         }
 
         void removeAll()
         {
-            std::lock_guard<std::mutex> lock(mMutex);
+            std::unique_lock<std::mutex> lock(mMutex);
             mStreams.clear();
+            mIdle.wait(lock, [this] { return mCurrent == nullptr; });
+        }
+
+        template <class Sources>
+        void takeFreedSources(Sources& sources)
+        {
+            const std::lock_guard<std::mutex> lock(mMutex);
+            sources.insert(sources.end(), mFreedSources.begin(), mFreedSources.end());
+            mFreedSources.clear();
         }
 
         StreamThread(const StreamThread& rhs) = delete;
@@ -974,6 +1037,7 @@ namespace MWSound
     void OpenALOutput::deinit()
     {
         mStreamThread->removeAll();
+        mStreamThread->takeFreedSources(mFreeSources);
         mDefaultDeviceThread.reset();
 
         for (ALuint source : mFreeSources)
@@ -1205,6 +1269,8 @@ namespace MWSound
         ALuint source;
 
         if (mFreeSources.empty())
+            mStreamThread->takeFreedSources(mFreeSources);
+        if (mFreeSources.empty())
         {
             Log(Debug::Warning) << "No free sources!";
             return false;
@@ -1243,6 +1309,8 @@ namespace MWSound
     {
         ALuint source;
 
+        if (mFreeSources.empty())
+            mStreamThread->takeFreedSources(mFreeSources);
         if (mFreeSources.empty())
         {
             Log(Debug::Warning) << "No free sources!";
@@ -1323,6 +1391,8 @@ namespace MWSound
     bool OpenALOutput::streamSound(DecoderPtr decoder, Stream* sound, bool getLoudnessData)
     {
         if (mFreeSources.empty())
+            mStreamThread->takeFreedSources(mFreeSources);
+        if (mFreeSources.empty())
         {
             Log(Debug::Warning) << "No free sources!";
             return false;
@@ -1353,6 +1423,8 @@ namespace MWSound
 
     bool OpenALOutput::streamSound3D(DecoderPtr decoder, Stream* sound, bool getLoudnessData)
     {
+        if (mFreeSources.empty())
+            mStreamThread->takeFreedSources(mFreeSources);
         if (mFreeSources.empty())
         {
             Log(Debug::Warning) << "No free sources!";
@@ -1387,21 +1459,11 @@ namespace MWSound
         if (!sound->mHandle)
             return;
         OpenAL_SoundStream* stream = reinterpret_cast<OpenAL_SoundStream*>(sound->mHandle);
-        ALuint source = stream->mSource;
 
         sound->mHandle = nullptr;
         mStreamThread->remove(stream);
-
-        // Rewind the stream to put the source back into an AL_INITIAL state, for
-        // the next time it's used.
-        alSourceRewind(source);
-        alSourcei(source, AL_BUFFER, 0);
-        getALError();
-
-        mFreeSources.push_back(source);
+        mStreamThread->takeFreedSources(mFreeSources);
         mActiveStreams.erase(std::find(mActiveStreams.begin(), mActiveStreams.end(), sound));
-
-        delete stream;
     }
 
     double OpenALOutput::getStreamDelay(Stream* sound)
@@ -1417,8 +1479,9 @@ namespace MWSound
         if (!sound->mHandle)
             return 0.f;
         OpenAL_SoundStream* stream = reinterpret_cast<OpenAL_SoundStream*>(sound->mHandle);
-        std::lock_guard<std::mutex> lock(mStreamThread->mMutex);
-        return stream->getStreamOffset();
+        if (const std::unique_lock lock(stream->mDecoderMutex, std::try_to_lock); lock)
+            stream->mLastOffset = stream->getStreamOffset();
+        return stream->mLastOffset;
     }
 
     float OpenALOutput::getStreamLoudness(Stream* sound)
@@ -1426,8 +1489,9 @@ namespace MWSound
         if (!sound->mHandle)
             return 0.0;
         OpenAL_SoundStream* stream = reinterpret_cast<OpenAL_SoundStream*>(sound->mHandle);
-        std::lock_guard<std::mutex> lock(mStreamThread->mMutex);
-        return stream->getCurrentLoudness();
+        if (const std::unique_lock lock(stream->mDecoderMutex, std::try_to_lock); lock)
+            stream->mLastLoudness = stream->getCurrentLoudness();
+        return stream->mLastLoudness;
     }
 
     bool OpenALOutput::isStreamPlaying(Stream* sound)
@@ -1435,7 +1499,7 @@ namespace MWSound
         if (!sound->mHandle)
             return false;
         OpenAL_SoundStream* stream = reinterpret_cast<OpenAL_SoundStream*>(sound->mHandle);
-        std::lock_guard<std::mutex> lock(mStreamThread->mMutex);
+        // Asks only the source and a flag: needs no lock.
         return stream->isPlaying();
     }
 

@@ -1,8 +1,12 @@
 #ifndef OPENMW_COMPONENTS_TERRAIN_VIEWDATA_H
 #define OPENMW_COMPONENTS_TERRAIN_VIEWDATA_H
 
+#include <atomic>
 #include <deque>
+#include <list>
+#include <map>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include <osg/Node>
@@ -105,8 +109,14 @@ namespace Terrain
         {
         }
 
-        ViewData* getViewData(
-            osg::Object* viewer, const osg::Vec3f& viewPoint, const osg::Vec4i& activeGrid, bool& needsUpdate);
+        /// Views whose chunks are all built, by the threads that load ahead.
+        using ReadyViews = std::span<const std::shared_ptr<const ViewData>>;
+
+        /// @param ready May stand in for a view that would have to be built.
+        /// @param outdated Set if the view returned was made for a place further off than the reuse distance: it can be
+        /// drawn, but the one for this place should be built meanwhile. Null if only an exact view will do.
+        ViewData* getViewData(osg::Object* viewer, const osg::Vec3f& viewPoint, const osg::Vec4i& activeGrid,
+            bool& needsUpdate, ReadyViews ready = {}, bool* outdated = nullptr);
         ViewData* findPreparedView(osg::Object* viewer, const osg::Vec3f& viewPoint, const osg::Vec4i& activeGrid) const;
 
         ViewData* createOrReuseView();
@@ -114,6 +124,7 @@ namespace Terrain
 
         void clearUnusedViews(double referenceTime);
         void rebuildViews();
+        unsigned int getWorldUpdateRevision() const { return mWorldUpdateRevision; }
 
         float getReuseDistance() const { return mReuseDistance; }
 
@@ -126,7 +137,7 @@ namespace Terrain
         float mReuseDistance;
         float mExpiryDelay; // time in seconds for unused view to be removed
 
-        unsigned int mWorldUpdateRevision;
+        std::atomic<unsigned int> mWorldUpdateRevision;
 
         std::deque<ViewData*> mUsedViews;
         std::deque<ViewData*> mUnusedViews;

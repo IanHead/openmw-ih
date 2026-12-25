@@ -1,5 +1,6 @@
 #include "positioncellgrid.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 #include <components/esm/util.hpp>
@@ -23,5 +24,19 @@ namespace MWWorld
             positions.push_back(PositionCellGrid{ snapped, grid });
         }
         return positions;
+    }
+
+    void keepDrawnGrid(std::vector<PositionCellGrid>& positions, const osg::Vec4i& drawn)
+    {
+        if (!positions.empty() && positions.front().mCellBounds != drawn)
+            positions.insert(positions.begin(), PositionCellGrid{ positions.front().mPosition, drawn });
+    }
+
+    bool keepsRunningPreload(std::span<const PositionCellGrid> running, std::span<const PositionCellGrid> requested)
+    {
+        return std::ranges::any_of(running, [&](const PositionCellGrid& built) {
+            return std::ranges::any_of(
+                requested, [&](const PositionCellGrid& asked) { return asked.mCellBounds == built.mCellBounds; });
+        });
     }
 }
