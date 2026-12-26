@@ -148,6 +148,8 @@ also covers enchantments and censers.
 
 ![Rain and wet ground, off and on](enhanced/docs/images/rain.gif)
 
+![Flags in the wind, off and on](enhanced/docs/images/flags.gif)
+
 The atmosphere, fog, stars and moons are ported from VAIO, in [Rafael's Shader Pack](https://www.nexusmods.com/morrowind/mods/53667). Its atmosphere model
 is by Fernando García Liñán. The clouds are cut from photographs by [Poly Haven](https://polyhaven.com) and Wikimedia
 Commons contributors ([all of them](files/data/textures/omw/sky/CREDITS.md)).
