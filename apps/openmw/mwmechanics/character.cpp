@@ -2180,10 +2180,22 @@ namespace MWMechanics
             const float topSpeed = hasMomentum ? cls.getMaxSpeed(mPtr) : 0.f;
             const bool worksUp = cls.isNpc() && !inwater && !flying && !sneak && !movementSettings.mTakenOver;
             float runUp = 1.f;
+            const bool asksToMove
+                = std::abs(movementSettings.mPosition[0]) > 0.01f || std::abs(movementSettings.mPosition[1]) > 0.01f;
+            if (isPlayer)
+            {
+                // From a standstill the player runs at once. Only who already walks works up to it.
+                if (!worksUp || !asksToMove || !isrunning)
+                    mSetsOff = false;
+                else if (!mAskedToMove)
+                {
+                    mSetsOff = true;
+                    mRunUp = 1.f;
+                }
+                mAskedToMove = asksToMove;
+            }
             if (worksUp)
-                runUp = updateRunUp(duration,
-                    std::abs(movementSettings.mPosition[0]) > 0.01f || std::abs(movementSettings.mPosition[1]) > 0.01f,
-                    isrunning, onground);
+                runUp = updateRunUp(duration, asksToMove, isrunning, onground);
             else
                 mRunUp = isrunning ? mRunUp : 0.f;
             if (isPlayer && (!hasMomentum || isKnockedOut() || isKnockedDown() || isRecovery() || mSkipAnim))
@@ -2609,7 +2621,12 @@ namespace MWMechanics
                     const bool running = mShowsRun;
                     const float factor = movementSettings.mSpeedFactor;
                     float target = running ? 1.f : 0.f;
-                    if (running ? factor < 0.999f : factor > 1.001f)
+                    if (factor > 0.95f)
+                        mSetsOff = false;
+                    // Momentum takes a moment to get up to speed: no steps of a walk in it.
+                    const bool setsOff = mSetsOff && running
+                        && osg::Vec2f(movementSettings.mPosition[0], movementSettings.mPosition[1]).length() > 0.9f;
+                    if (!setsOff && (running ? factor < 0.999f : factor > 1.001f))
                     {
                         const float side = movementSettings.mIsStrafing ? 0.75f : 1.f;
                         const float walkSpeed = cls.getWalkSpeed(mPtr) * side;

@@ -382,7 +382,7 @@ Game Settings
    :range: 0 to 3
    :default: 1.0
 
-   Seconds in which the player and NPCs work up from a walk to a run on the ground. They fall back to a walk a little quicker. Top speed is not changed. 0 turns it off.
+   Seconds in which the player and NPCs work up from a walk to a run on the ground. They fall back to a walk a little quicker. From a standstill the player runs at once. Top speed is not changed. 0 turns it off.
 
 .. omw-setting::
    :title: player momentum

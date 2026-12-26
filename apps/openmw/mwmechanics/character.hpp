@@ -157,6 +157,9 @@ namespace MWMechanics
         float mRunShare{ 0.f };
         // How far the actor has worked up from a walk to a run, 0 to 1.
         float mRunUp{ 0.f };
+        // The player asked to move in the last frame; ran off from a standstill and is not up to speed yet.
+        bool mAskedToMove{ false };
+        bool mSetsOff{ false };
         bool mShowsRun{ false };
         float mMixedAnimSpeed{ 0.f };
         bool mMovementAnimationHasMovement{ false };
