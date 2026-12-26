@@ -710,8 +710,35 @@ namespace MWMechanics
 
         mMovementAnimationHasMovement = true;
 
-        clearStateAnimation(mCurrentMovement);
+        // A walk has the run in the same direction mixed in by speed, and the other way around.
+        std::string mixedName;
+        const bool walksOrRuns = swimpos == std::string::npos && !movementAnimName.starts_with("sneak")
+            && !movementAnimName.starts_with("swim");
+        if (Settings::game().mBlendWalkRun && walksOrRuns && mPtr.getClass().isNpc())
+        {
+            if (movementAnimName.starts_with("run"))
+                mixedName = "walk" + movementAnimName.substr(3);
+            else if (movementAnimName.starts_with("walk"))
+                mixedName = "run" + movementAnimName.substr(4);
+            if (!mixedName.empty() && !mAnimation->hasAnimation(mixedName))
+                mixedName.clear();
+        }
+        const bool wasMoving = !mCurrentMovement.empty();
+        const std::optional<float> inStep = mAnimation->setGait(movementAnimName, mixedName);
+        std::string before;
+        if (inStep)
+        {
+            // Goes on in step. The old group ends when the new one starts, without a moment of standing between.
+            startpoint = *inStep;
+            before = std::move(mCurrentMovement);
+            mCurrentMovement.clear();
+        }
+        else
+            clearStateAnimation(mCurrentMovement);
         mCurrentMovement = std::move(movementAnimName);
+        mShowsRun = mCurrentMovement.starts_with("run");
+        if (!wasMoving)
+            mRunShare = -1.f;
 
         // For non-flying creatures, MW uses the Walk animation to calculate the animation velocity
         // even if we are running. This must be replicated, otherwise the observed speed would differ drastically.
@@ -750,8 +777,59 @@ namespace MWMechanics
             }
         }
 
+        if (mAnimation->getGaitLengths())
+        {
+            mMixedAnimSpeed = mAnimation->getVelocity(mixedName);
+            if (mMixedAnimSpeed <= 1.0f)
+                mMixedAnimSpeed = mShowsRun ? 154.064f : 222.857f;
+            updateRunShare(0.f, 0.f);
+        }
+
         playBlendedAnimation(mCurrentMovement, Priority_Movement, movemask, false, 1.f, "start", "stop", startpoint,
             std::numeric_limits<uint32_t>::max(), true);
+        // Where a mod plays its own in place of it, the old group is still there, unseen.
+        if (!before.empty() && before != mCurrentMovement)
+            mAnimation->disable(before);
+    }
+
+    // Speed for now, as a share of that of the walk or run asked for: people work up to a run from a walk, and fall
+    // back to one. Never faster than their run.
+    float CharacterController::updateRunUp(float duration, bool moves, bool runs, bool onGround)
+    {
+        const float seconds = Settings::game().mRunBuildUp;
+        if (seconds <= 0.f)
+        {
+            mRunUp = runs ? 1.f : 0.f;
+            return 1.f;
+        }
+        if (onGround)
+        {
+            // Slowing down is quicker.
+            const float change = moves && runs ? duration / seconds : -duration / (0.6f * seconds);
+            mRunUp = std::clamp(mRunUp + change, 0.f, 1.f);
+        }
+        if (!moves || (runs ? mRunUp >= 1.f : mRunUp <= 0.f))
+            return 1.f;
+        const MWWorld::Class& cls = mPtr.getClass();
+        const float walk = cls.getWalkSpeed(mPtr);
+        const float run = cls.getRunSpeed(mPtr);
+        if (walk <= 0.f || run <= walk)
+            return 1.f;
+        const float speed = walk + (run - walk) * mRunUp * mRunUp * (3.f - 2.f * mRunUp);
+        return speed / (runs ? run : walk);
+    }
+
+    void CharacterController::updateRunShare(float duration, float target)
+    {
+        // Follows the speed at once from a standstill, otherwise no faster than this: NPCs may change their speed
+        // from one frame to the next.
+        constexpr float perSecond = 5.f;
+        if (mRunShare < 0.f && duration > 0.f)
+            mRunShare = target;
+        else if (mRunShare >= 0.f)
+            mRunShare += std::clamp(target - mRunShare, -perSecond * duration, perSecond * duration);
+        const float share = mRunShare < 0.f ? 0.f : mRunShare;
+        mAnimation->setGaitWeight(mShowsRun ? 1.f - share : share);
     }
 
     void CharacterController::refreshIdleAnims(CharacterState idle, bool force)
@@ -2100,6 +2178,14 @@ namespace MWMechanics
             const bool hasMomentum
                 = isPlayer && Settings::game().mPlayerMomentum > 0 && !movementSettings.mTakenOver && solid;
             const float topSpeed = hasMomentum ? cls.getMaxSpeed(mPtr) : 0.f;
+            const bool worksUp = cls.isNpc() && !inwater && !flying && !sneak && !movementSettings.mTakenOver;
+            float runUp = 1.f;
+            if (worksUp)
+                runUp = updateRunUp(duration,
+                    std::abs(movementSettings.mPosition[0]) > 0.01f || std::abs(movementSettings.mPosition[1]) > 0.01f,
+                    isrunning, onground);
+            else
+                mRunUp = isrunning ? mRunUp : 0.f;
             if (isPlayer && (!hasMomentum || isKnockedOut() || isKnockedDown() || isRecovery() || mSkipAnim))
                 resetMomentum();
             if (hasMomentum)
@@ -2108,7 +2194,7 @@ namespace MWMechanics
                 osg::Vec2f wish(movementSettings.mPosition[0], movementSettings.mPosition[1]);
                 const float effort = std::min(wish.normalize(), 1.f);
                 const bool wishStrafing = std::abs(wish.x()) > std::abs(wish.y()) * 2;
-                wish *= effort * topSpeed * (wishStrafing ? 0.75f : 1.f);
+                wish *= effort * topSpeed * runUp * (wishStrafing ? 0.75f : 1.f);
                 updateMomentum(duration, Misc::rotateVec2f(wish, -angle), topSpeed, onground || flying, inwater);
 
                 osg::Vec2f local = Misc::rotateVec2f(mMomentum, angle);
@@ -2174,6 +2260,9 @@ namespace MWMechanics
                 }
                 vec.normalize();
             }
+
+            if (!hasMomentum)
+                movementSettings.mSpeedFactor *= runUp;
 
             float effectiveRotation = rot.z();
             bool canMove = cls.getMaxSpeed(mPtr) > 0;
@@ -2513,7 +2602,37 @@ namespace MWMechanics
             {
                 // Vanilla caps the played animation speed.
                 const float maxSpeedMult = 10.f;
-                const float speedMult = speed / mMovementAnimSpeed;
+                float speedMult = speed / mMovementAnimSpeed;
+                if (const auto lengths = mAnimation->getGaitLengths())
+                {
+                    // Where the speed is between those of the actor's own walk and run.
+                    const bool running = mShowsRun;
+                    const float factor = movementSettings.mSpeedFactor;
+                    float target = running ? 1.f : 0.f;
+                    if (running ? factor < 0.999f : factor > 1.001f)
+                    {
+                        const float side = movementSettings.mIsStrafing ? 0.75f : 1.f;
+                        const float walkSpeed = cls.getWalkSpeed(mPtr) * side;
+                        const float runSpeed = cls.getRunSpeed(mPtr) * side;
+                        if (runSpeed > walkSpeed + 1.f)
+                            target = std::clamp((speed - walkSpeed) / (runSpeed - walkSpeed), 0.f, 1.f);
+                    }
+                    updateRunShare(duration, target);
+
+                    // The stride is as long as the mix of both, so the feet don't slide. The way made stays the same.
+                    const float share = std::max(mRunShare, 0.f);
+                    const float weight = running ? 1.f - share : share;
+                    const float stride = mMovementAnimSpeed * lengths->first;
+                    const float mixedStride = mMixedAnimSpeed * lengths->second;
+                    const float played = speed * lengths->first / (stride + (mixedStride - stride) * weight);
+                    if (played > 0.f && played < maxSpeedMult && speedMult < maxSpeedMult
+                        && !mAnimation->isGaitReplaced())
+                    {
+                        if (isMovementAnimationControlled())
+                            scale *= speedMult / played;
+                        speedMult = played;
+                    }
+                }
                 mAnimation->adjustSpeedMult(mCurrentMovement, std::min(maxSpeedMult, speedMult));
                 // Make sure the actual speed is the "expected" speed even though the animation is slower
                 if (isMovementAnimationControlled())

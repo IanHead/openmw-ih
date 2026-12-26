@@ -163,8 +163,14 @@ namespace MWRender
     void AnimBlendController::setKeyframeTrack(const osg::ref_ptr<SceneUtil::KeyframeController>& kft,
         const AnimBlendStateData& newState, const std::shared_ptr<const SceneUtil::AnimBlendRules>& blendRules)
     {
+        if (!newState.mMixedGroup.empty() && newState.mMixedGroup == mAnimState.mGroupname)
+        {
+            mAnimBlendRules = blendRules;
+            mKeyframeTrack = kft;
+            mAnimState = newState;
+        }
         // If animation has changed then start blending
-        if (newState.mGroupname != mAnimState.mGroupname || newState.mStartKey != mAnimState.mStartKey
+        else if (newState.mGroupname != mAnimState.mGroupname || newState.mStartKey != mAnimState.mStartKey
             || kft != mKeyframeTrack)
         {
             // Default blend settings

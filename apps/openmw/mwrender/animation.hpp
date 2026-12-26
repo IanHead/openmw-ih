@@ -12,6 +12,7 @@
 #include <components/misc/strings/algorithm.hpp>
 #include <components/sceneutil/animblendrules.hpp>
 #include <components/sceneutil/controller.hpp>
+#include <components/sceneutil/keyframe.hpp>
 #include <components/sceneutil/nodecallback.hpp>
 #include <components/sceneutil/textkeymap.hpp>
 #include <components/sceneutil/util.hpp>
@@ -196,6 +197,45 @@ namespace MWRender
 
         typedef std::map<std::string, AnimState, std::less<>> AnimStateMap;
         AnimStateMap mStates;
+
+        // Walk and run of one direction, in step by the marks of their footsteps.
+        struct Gait
+        {
+            // When a clip's feet land, as shares of its loop.
+            struct Clip
+            {
+                std::string mGroup;
+                // The group the engine asked for. Mods may play one of their own in its place, named after it:
+                // walkforward_noble for walkforward.
+                std::string mBase;
+                std::shared_ptr<AnimSource> mSource;
+                float mStart = 0;
+                float mStop = 0;
+                float mLoopStart = 0;
+                float mLoopStop = 0;
+                float mLeft = 0;
+                float mRight = 0;
+
+                float length() const { return mLoopStop - mLoopStart; }
+                // Between 0, where the left foot lands, and 1, with the right one at a half.
+                float getStep(float time) const;
+                float getTime(float step) const;
+            };
+            Clip mShown;
+            Clip mMixed;
+            // Where the feet were when this took over from the other one of the pair, until it is under way.
+            std::optional<float> mStep;
+            std::shared_ptr<SceneUtil::KeyframeController::Mix> mMix
+                = std::make_shared<SceneUtil::KeyframeController::Mix>();
+        };
+        std::optional<Gait> mGait;
+        // What mods last played in place of a group, by that group.
+        std::map<std::string, std::string, std::less<>> mGaitVariants;
+        // Those that show a mix now.
+        std::vector<osg::ref_ptr<SceneUtil::KeyframeController>> mMixingControllers;
+
+        std::optional<Gait::Clip> findGaitClip(std::string_view group) const;
+        void updateGait();
 
         typedef std::vector<std::shared_ptr<AnimSource>> AnimSourceList;
         AnimSourceList mAnimSources;
@@ -425,6 +465,18 @@ namespace MWRender
         /** Adjust the speed multiplier of an already playing animation.
          */
         void adjustSpeedMult(const std::string& groupname, float speedmult);
+
+        /// Mix a second group into the shown pose of a movement, both in step. The movement itself and the text
+        /// keys stay those of \a group. Call before playing it. An empty \a mixed ends it.
+        /// @return where to start \a group (0 to 1) to go on in step from the group shown before, if it was the
+        /// other one of the pair.
+        std::optional<float> setGait(std::string_view group, std::string_view mixed);
+        /// Share of the second group in the pose, 0 to 1.
+        void setGaitWeight(float weight);
+        /// Lengths of the loops in seconds: shown, mixed. Nothing without a gait.
+        std::optional<std::pair<float, float>> getGaitLengths() const;
+        /// A mod plays a group of its own in place of the shown one, and sees to its speed.
+        bool isGaitReplaced() const { return mGait && mGait->mShown.mGroup != mGait->mShown.mBase; }
 
         /** Returns true if the named animation group is playing. */
         bool isPlaying(std::string_view groupname) const;

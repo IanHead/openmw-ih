@@ -93,7 +93,11 @@ namespace RenderAssets
         // where it was in the world, trailStep seconds apart.
         static constexpr double trailStep = 0.05;
         bool mHeld = false;
-        double mPace = 0, mTrailed = 0;
+        double mPace = 0, mTrailed = 0, mTracked = -1;
+        // Of a stream of vapour: how long it lives, its size, how much of it
+        // there is, the puffs so far and how far its pattern has run.
+        double mLife = 0, mWidth = 0, mAlive = 0, mPuffs = 0;
+        osg::Vec3d mStreamed;
         // mShed: how many places that trail has held so far.
         osg::Vec3d mSeat, mLastAt, mTrailNow;
         std::uint32_t mShed = 0;

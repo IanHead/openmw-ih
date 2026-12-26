@@ -87,6 +87,8 @@ namespace Settings
         SettingValue<bool> mVulkanAshPlume{ mIndex, "Shaders", "vulkan ash plume" };
         SettingValue<bool> mVulkanSmoke{ mIndex, "Shaders", "vulkan smoke" };
         SettingValue<bool> mVulkanMagic{ mIndex, "Shaders", "vulkan magic" };
+        SettingValue<bool> mVulkanCloth{ mIndex, "Shaders", "vulkan cloth" };
+        SettingValue<bool> mVulkanSwing{ mIndex, "Shaders", "vulkan swing" };
         SettingValue<bool> mVulkanLightGlowShadows{ mIndex, "Shaders", "vulkan light glow shadows" };
         SettingValue<float> mVulkanLensFlare{ mIndex, "Shaders", "vulkan lens flare", makeClampSanitizerFloat(0, 2) };
         SettingValue<float> mVulkanSunGlare{ mIndex, "Shaders", "vulkan sun glare", makeClampSanitizerFloat(0, 2) };

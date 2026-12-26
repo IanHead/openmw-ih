@@ -150,7 +150,7 @@ list(APPEND COMPONENT_FILES renderassets/imagevariants.hpp renderassets/imagebin
 list(APPEND COMPONENT_FILES renderassets/meshkey.hpp)
 
 add_component_dir (sceneutil
-    clone attach visitor util statesetupdater stateupdater controller skeleton riggeometry morphgeometry lightcontroller
+    clone attach visitor util statesetupdater stateupdater controller skeleton riggeometry cloth swing morphgeometry lightcontroller
     lightmanager lightboundsindex lightstatecache lightutil positionattitudetransform workqueue parallelwork pathgridutil waterutil writescene serialize optimizer
     detourdebugdraw navmesh agentpath animblendrules shadow mwshadowtechnique recastmesh shadowsbin osgacontroller rtt
     screencapture depth color riggeometryosgaextension extradata unrefqueue lightcommon clearcolor
@@ -582,6 +582,11 @@ if (USE_QT)
         qtconversion
         )
 
+endif()
+
+if (NOT MSVC)
+    # Square roots side by side.
+    set_source_files_properties(sceneutil/cloth.cpp PROPERTIES COMPILE_OPTIONS "-fno-math-errno;-fno-trapping-math")
 endif()
 
 if (MSVC)

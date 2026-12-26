@@ -859,7 +859,7 @@ void OMW::Engine::createWindow()
         if (!windowBorder)
             nativeFlags |= SDL_WINDOW_BORDERLESS;
         SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, Settings::video().mMinimizeOnFocusLoss ? "1" : "0");
-        mWindow = SDL_CreateWindow("OpenMW — Vulkan (experimental)", posX, posY, width, height, nativeFlags);
+        mWindow = SDL_CreateWindow("OpenMW — Vulkan", posX, posY, width, height, nativeFlags);
         if (!mWindow)
             throw std::runtime_error("Failed to create Vulkan window: " + std::string(SDL_GetError()));
         setWindowIcon();

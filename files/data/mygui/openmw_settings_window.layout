@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <MyGUI type="Layout" version="3.2.0">
     <Widget type="Window" skin="MW_Window" position="0 0 400 485" layer="Settings" name="_Main">
-        <Property key="MinSize" value="640 590"/>
+        <Property key="MinSize" value="640 630"/>
         <Widget type="TabControl" skin="TabControl" position="8 8 368 405" align="Stretch" name="SettingsTab">
             <Property key="ButtonAutoWidth" value="true"/>
             <Widget type="TabItem">
@@ -224,6 +224,26 @@
                     </Widget>
                 </Widget>
                 <!-- Movement -->
+                <Widget type="Widget" position="300 480 290 36" align="Left Top">
+                    <Widget type="TextBox" skin="NormalText" position="0 0 290 16" align="Left Top" name="RunBuildUpText">
+                        <UserString key="ToolTipType" value="Layout"/>
+                        <UserString key="ToolTipLayout" value="TextToolTip"/>
+                        <UserString key="Caption_Text" value="#{OMWEngine:RunBuildUpTooltip}"/>
+                    </Widget>
+                    <Widget type="ScrollBar" skin="MW_HScroll" position="0 20 290 14" align="Left Top">
+                        <Property key="Range" value="61"/>
+                        <Property key="Page" value="1"/>
+                        <Property key="WheelPage" value="1"/>
+                        <UserString key="SettingType" value="Slider"/>
+                        <UserString key="SettingCategory" value="Game"/>
+                        <UserString key="SettingName" value="run build up time"/>
+                        <UserString key="SettingValueType" value="Float"/>
+                        <UserString key="SettingMin" value="0"/>
+                        <UserString key="SettingMax" value="3"/>
+                        <UserString key="SettingLabelWidget" value="RunBuildUpText"/>
+                        <UserString key="SettingLabelCaption" value="RunBuildUpValue"/>
+                    </Widget>
+                </Widget>
                 <Widget type="Widget" position="300 404 290 36" align="Left Top">
                     <Widget type="TextBox" skin="NormalText" position="0 0 290 16" align="Left Top" name="PlayerMomentumText">
                         <UserString key="ToolTipType" value="Layout"/>
@@ -242,6 +262,19 @@
                         <UserString key="SettingMax" value="3"/>
                         <UserString key="SettingLabelWidget" value="PlayerMomentumText"/>
                         <UserString key="SettingLabelCaption" value="PlayerMomentumValue"/>
+                    </Widget>
+                </Widget>
+                <Widget type="HBox" position="300 446 290 28">
+                    <Widget type="AutoSizedButton" skin="MW_Button" position="0 0 24 24" align="Left Top">
+                        <UserString key="SettingCategory" value="Game"/>
+                        <UserString key="SettingName" value="blend walk and run"/>
+                        <UserString key="SettingType" value="CheckButton"/>
+                    </Widget>
+                    <Widget type="AutoSizedTextBox" skin="SandText" position="28 4 89 16" align="Left Top">
+                        <Property key="Caption" value="#{OMWEngine:BlendWalkRun}"/>
+                        <UserString key="ToolTipType" value="Layout"/>
+                        <UserString key="ToolTipLayout" value="TextToolTip"/>
+                        <UserString key="Caption_Text" value="#{OMWEngine:BlendWalkRunTooltip}"/>
                     </Widget>
                 </Widget>
                 <Widget type="HBox" position="4 400 290 28">
@@ -1774,6 +1807,38 @@
                                             <UserString key="ToolTipType" value="Layout"/>
                                             <UserString key="ToolTipLayout" value="TextToolTip"/>
                                             <UserString key="Caption_Text" value="#{OMWEngine:VulkanMagicTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+
+                                    <Widget type="HBox" align="Stretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <UserString key="VStretch" value="false"/>
+                                        <Widget type="AutoSizedButton" skin="MW_Button">
+                                            <UserString key="SettingCategory" value="Shaders"/>
+                                            <UserString key="SettingName" value="vulkan cloth"/>
+                                            <UserString key="SettingType" value="CheckButton"/>
+                                        </Widget>
+                                        <Widget type="AutoSizedTextBox" skin="SandText">
+                                            <Property key="Caption" value="#{OMWEngine:VulkanCloth}"/>
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanClothTooltip}"/>
+                                        </Widget>
+                                    </Widget>
+
+                                    <Widget type="HBox" align="Stretch">
+                                        <UserString key="HStretch" value="true"/>
+                                        <UserString key="VStretch" value="false"/>
+                                        <Widget type="AutoSizedButton" skin="MW_Button">
+                                            <UserString key="SettingCategory" value="Shaders"/>
+                                            <UserString key="SettingName" value="vulkan swing"/>
+                                            <UserString key="SettingType" value="CheckButton"/>
+                                        </Widget>
+                                        <Widget type="AutoSizedTextBox" skin="SandText">
+                                            <Property key="Caption" value="#{OMWEngine:VulkanSwing}"/>
+                                            <UserString key="ToolTipType" value="Layout"/>
+                                            <UserString key="ToolTipLayout" value="TextToolTip"/>
+                                            <UserString key="Caption_Text" value="#{OMWEngine:VulkanSwingTooltip}"/>
                                         </Widget>
                                     </Widget>
 

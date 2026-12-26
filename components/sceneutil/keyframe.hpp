@@ -31,6 +31,18 @@ namespace SceneUtil
             std::optional<float> mScale;
         };
 
+        /// A second pose mixed into the shown one, such as a walk into a run.
+        struct Mix
+        {
+            float mTime = 0;
+            float mWeight = 0;
+        };
+        std::shared_ptr<const Mix> mMix;
+        // Where the second pose comes from, if not from this track as well.
+        osg::ref_ptr<const KeyframeController> mMixed;
+
+        virtual KfTransform getTransformation(float time) const { return KfTransform(); }
+
         virtual osg::Vec3f getTranslation(float time) const { return osg::Vec3f(); }
 
         virtual KfTransform getCurrentTransformation(osg::NodeVisitor* nv) { return KfTransform(); }

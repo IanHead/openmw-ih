@@ -199,24 +199,43 @@ namespace NifOsg
         traverse(node, nv);
     }
 
-    KeyframeController::KfTransform KeyframeController::getCurrentTransformation(osg::NodeVisitor* nv)
+    KeyframeController::KfTransform KeyframeController::getTransformation(float time) const
     {
         KfTransform out;
 
-        if (hasInput())
+        if (!mRotations.empty())
+            out.mRotation = mRotations.interpKey(time);
+        else if (!mXRotations.empty() || !mYRotations.empty() || !mZRotations.empty())
+            out.mRotation = getXYZRotation(time);
+
+        if (!mTranslations.empty())
+            out.mTranslation = mTranslations.interpKey(time);
+
+        if (!mScales.empty())
+            out.mScale = mScales.interpKey(time);
+
+        return out;
+    }
+
+    KeyframeController::KfTransform KeyframeController::getCurrentTransformation(osg::NodeVisitor* nv)
+    {
+        if (!hasInput())
+            return KfTransform();
+
+        KfTransform out = getTransformation(getInputValue(nv));
+
+        if (mMix && mMix->mWeight > 0.f)
         {
-            float time = getInputValue(nv);
-
-            if (!mRotations.empty())
-                out.mRotation = mRotations.interpKey(time);
-            else if (!mXRotations.empty() || !mYRotations.empty() || !mZRotations.empty())
-                out.mRotation = getXYZRotation(time);
-
-            if (!mTranslations.empty())
-                out.mTranslation = mTranslations.interpKey(time);
-
-            if (!mScales.empty())
-                out.mScale = mScales.interpKey(time);
+            const KfTransform other
+                = mMixed ? mMixed->getTransformation(mMix->mTime) : getTransformation(mMix->mTime);
+            if (out.mRotation && other.mRotation)
+            {
+                osg::Quat mixed;
+                mixed.slerp(mMix->mWeight, *out.mRotation, *other.mRotation);
+                out.mRotation = mixed;
+            }
+            if (out.mTranslation && other.mTranslation)
+                *out.mTranslation += (*other.mTranslation - *out.mTranslation) * mMix->mWeight;
         }
 
         return out;

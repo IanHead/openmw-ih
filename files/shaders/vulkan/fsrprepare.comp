@@ -18,6 +18,9 @@ layout(push_constant) uniform Parameters
     vec4 depthProjection; // view distance from depth d: |(y - d*w) / (d*z - x)|
     ivec4 source; // texel offset x, y; z: 1 when source rows run bottom-up
     vec4 size; // render width, height, camera-locked distance, 1 when there is smoke
+    vec4 figure; // the player's feet seen from the camera, 1 in third person
+    vec4 figureUp; // the way up from there; half the view's width at a distance of one
+    vec4 figureMotion; // its way since the last frame in that one's clip space; z: half the view's height
 }
 p;
 
@@ -44,6 +47,15 @@ void main()
         // Screen rows run top-down; clip-space y points up.
         vec4 clip = vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
         vec4 previous = p.clipToPrevious * clip;
+        if (p.figure.w > 0.5)
+        {
+            // The player's figure takes its place in the world along. The ground at its feet doesn't.
+            vec3 at = vec3(clip.x * p.figureUp.w, clip.y * p.figureMotion.z, -1.0) * distance - p.figure.xyz;
+            float height = dot(at, p.figureUp.xyz);
+            float side = length(at - p.figureUp.xyz * height);
+            if (side < 50.0 && height > 3.0 + 0.2 * side && height < 160.0)
+                previous.xyw -= p.figureMotion.xyw / distance;
+        }
         if (previous.w > 1e-6)
         {
             vec2 ndc = previous.xy / previous.w;

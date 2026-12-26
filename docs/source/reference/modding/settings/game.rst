@@ -369,6 +369,22 @@ Game Settings
    Max delay of turning (in seconds) if player drastically changes direction on the run. Makes sense only if "smooth movement" is enabled.
 
 .. omw-setting::
+   :title: blend walk and run
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   At speeds between walking and running, the player and NPCs show a mix of both animations, kept in step by the ``SoundGen: Left`` and ``SoundGen: Right`` text keys, instead of one of them played slower. Movement speed is not changed. Animations without exactly one of each key in their loop are not mixed.
+
+.. omw-setting::
+   :title: run build up time
+   :type: float32
+   :range: 0 to 3
+   :default: 1.0
+
+   Seconds in which the player and NPCs work up from a walk to a run on the ground. They fall back to a walk a little quicker. Top speed is not changed. 0 turns it off.
+
+.. omw-setting::
    :title: player momentum
    :type: float32
    :range: 0 to 3

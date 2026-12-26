@@ -26,6 +26,7 @@
 #include <components/sceneutil/keyframe.hpp>
 #include <components/sceneutil/lightcommon.hpp>
 #include <components/sceneutil/renderstageinventory.hpp>
+#include <components/sceneutil/swing.hpp>
 #include <components/sceneutil/textkeymap.hpp>
 #include <components/sceneutil/userdata.hpp>
 #include <components/sceneutil/visitor.hpp>
@@ -741,9 +742,11 @@ namespace MWRender
     }
 
     PartHolderPtr NpcAnimation::insertBoundedPart(VFS::Path::NormalizedView model, std::string_view bonename,
-        std::string_view bonefilter, bool enchantedGlow, osg::Vec4f* glowColor, bool isLight)
+        std::string_view bonefilter, bool enchantedGlow, osg::Vec4f* glowColor, bool isLight, bool hair)
     {
         osg::ref_ptr<osg::Node> attached = attach(model, bonename, bonefilter, isLight);
+        if (hair)
+            attached = SceneUtil::loosenHair(std::move(attached), Mask_Actor);
         if (enchantedGlow)
             mGlowUpdater = SceneUtil::addEnchantedGlow(attached, mResourceSystem, *glowColor);
 
@@ -807,6 +810,12 @@ namespace MWRender
         }
     }
 
+    bool NpcAnimation::isBeast() const
+    {
+        const ESM::Race* race = MWBase::Environment::get().getESMStore()->get<ESM::Race>().search(mNpc->mRace);
+        return race && (race->mData.mFlags & ESM::Race::Beast);
+    }
+
     bool NpcAnimation::isFemalePart(const ESM::BodyPart* bodypart)
     {
         return bodypart->mData.mFlags & ESM::BodyPart::BPF_Female;
@@ -846,7 +855,9 @@ namespace MWRender
             // PRT_Hair seems to be the only type that breaks consistency and uses a filter that's different from the
             // attachment bone
             const std::string_view bonefilter = (type == ESM::PRT_Hair) ? std::string_view{ "hair" } : bonename;
-            mObjectParts[type] = insertBoundedPart(mesh, bonename, bonefilter, enchantedGlow, glowColor, isLight);
+            // Their own hair, not a helmet in its place, nor the horns and ears of beasts.
+            const bool hair = type == ESM::PRT_Hair && group < 0 && !isBeast();
+            mObjectParts[type] = insertBoundedPart(mesh, bonename, bonefilter, enchantedGlow, glowColor, isLight, hair);
         }
         catch (std::exception& e)
         {

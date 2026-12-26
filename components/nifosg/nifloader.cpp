@@ -1756,6 +1756,49 @@ namespace NifOsg
             applyDrawableProperties(parentNode, drawableProps, composite, !niGeometryData->mColors.empty(), animflags);
         }
 
+        // Flags and banners that blow in the wind: a cloth on a chain of a few bones.
+        // Those that don't move have none, nor do tapestries.
+        bool hangs(std::size_t bones) const
+        {
+            const std::string_view name = mFilename.value();
+            const auto has = [&](std::string_view part) { return name.find(part) != std::string_view::npos; };
+            return bones >= 2 && bones <= 4 && (has("flag") || has("banner")) && !has("tent");
+        }
+
+        // Clothes with parts that hang free.
+        bool swings() const
+        {
+            const std::string_view name = mFilename.value();
+            const std::string_view file = name.substr(name.find_last_of('/') + 1);
+            for (std::string_view part : { "robe", "skirt", "dress", "gown", "cloak" })
+                if (file.find(part) != std::string_view::npos)
+                    return true;
+            return false;
+        }
+
+        static std::vector<osg::Vec3f> hangingVertices(
+            const osg::Geometry& geometry, const Nif::NiSkinData& data, const Nif::NiAVObjectList& bones)
+        {
+            const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry.getVertexArray());
+            if (!vertices)
+                return {};
+            std::vector<osg::Vec3f> result(vertices->size());
+            for (std::size_t i = 0; i < bones.size(); ++i)
+            {
+                osg::Matrixf place = data.mBones[i].mTransform.toMatrix();
+                const Nif::NiAVObject* node = bones[i].getPtr();
+                // The root's own place is not used.
+                while (node && !node->mParents.empty())
+                {
+                    place *= node->mTransform.toMatrix();
+                    node = node->mParents.front();
+                }
+                for (const auto& [vertex, weight] : data.mBones[i].mWeights)
+                    result.at(vertex) += place.preMult((*vertices)[vertex]) * weight;
+            }
+            return result;
+        }
+
         void handleNiGeometry(const Nif::NiAVObject* nifNode, const Nif::Parent* parent, osg::Group* parentNode,
             SceneUtil::CompositeStateSetUpdater* composite, const std::vector<unsigned int>& boundTextures,
             int animflags)
@@ -1796,6 +1839,10 @@ namespace NifOsg
                 rig->setTransform(data->mTransform.toMatrix());
                 if (const Nif::NiAVObject* rootBone = skin->mRoot.getPtr())
                     rig->setRootBone(rootBone->mName);
+                if (swings())
+                    rig->setLoose(influences);
+                if (hangs(bones.size()))
+                    rig->setHanging(hangingVertices(*geom, *data, bones));
 
                 drawable = rig;
 

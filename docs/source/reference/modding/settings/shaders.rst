@@ -570,6 +570,28 @@ Shaders Settings
    fire or rime for frost. Without ``native pbr`` a faint pattern is laid over them instead.
 
 .. omw-setting::
+   :title: vulkan cloth
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan renderer only. Flags and banners whose models swing on a few bones move as cloth:
+   they follow the wind of the weather and its gusts, and rest against walls and posts. This
+   goes for flags of mods built the same way, if ``flag`` or ``banner`` is in the name of the
+   model. Banners that do not move in the game, such as tapestries, stay as they are.
+
+.. omw-setting::
+   :title: vulkan swing
+   :type: boolean
+   :range: true, false
+   :default: true
+
+   Vulkan renderer only, with ``gpu skinning``. Long hair, robes, skirts and wide sleeves of the player and of
+   people within about 15 metres lag behind and swing as they move. What hangs free is worked out from the shape
+   of the model: hair that is a body part on the head, and skinned clothes with ``robe``, ``skirt``, ``dress``,
+   ``gown`` or ``cloak`` in the name of the model. Beast races keep their horns and ears still.
+
+.. omw-setting::
    :title: vulkan light glow shadows
    :type: boolean
    :range: true, false

@@ -5,8 +5,8 @@ on Vulkan rendering performance. It makes trade-offs to get there, so it probabl
 something stable and widely tested, use [OpenMW](https://openmw.org) itself.
 
 It builds on [OpenMW Enhanced](https://github.com/acidpointer/openmw-enhanced) by acidpointer, who wrote the original
-experimental Vulkan renderer, the occlusion culling and the packaging. This fork takes the Vulkan renderer further and
-uses it by default. It is still experimental; the game falls back to OpenGL where Vulkan isn't available.
+Vulkan renderer, the occlusion culling and the packaging. This fork takes the Vulkan renderer further and
+uses it by default. The game falls back to OpenGL where Vulkan isn't available.
 
 > This project is unofficial. Please report problems with this fork here, not to the OpenMW team.
 > You need your own copy of Morrowind to play.
@@ -161,6 +161,7 @@ from Skyrim's Community Shaders, by riverwood, doodlez and profjack.
 - **An ash cloud** rises from Red Mountain and drifts away on the wind, visible across the island and glowing at night.
 - **Rain** stops at roofs. Surfaces outdoors darken, gather puddles and dry out again.
 - **Mist** drifts through valleys and over water, and clouds gather around mountains.
+- **Flags and banners** move as cloth does: they hang in calm air, flutter in a breeze and stream in a storm.
 
 ![Mist indoors, off and on](enhanced/docs/images/indoor-mist.gif)
 
@@ -195,6 +196,8 @@ These work with either renderer, apart from motion blur. All but the travelling 
 - The view bobs with your steps in first person, and the player takes a moment to get up to speed, stop and turn.
 - A light motion blur as the view turns (Vulkan only).
 - Rooms echo by their size and by what their walls are made of.
+- People work up from a walk to a run, with a mix of both animations in between. Changing pace carries on in step.
+- Long hair, robes, skirts and wide sleeves swing as people nearby move (Vulkan only).
 - Animations blend into each other, and weapon wind-ups glide to their stop. Attack timing and strength are unchanged.
 - Outdoors, the next cells are prepared before you reach them, and people arrive over several frames, so walking and
   riding stutter much less.

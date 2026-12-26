@@ -58,7 +58,9 @@
 #include <components/sceneutil/lightmanager.hpp>
 #include <components/sceneutil/material.hpp>
 #include <components/sceneutil/parallelwork.hpp>
+#include <components/sceneutil/cloth.hpp>
 #include <components/sceneutil/riggeometry.hpp>
+#include <components/sceneutil/swing.hpp>
 #include <components/sceneutil/texturetype.hpp>
 #include <components/settings/values.hpp>
 #include <components/shader/removedalphafunc.hpp>
@@ -1117,7 +1119,7 @@ namespace MWRender
                     std::uint64_t(Settings::shaders().mVulkanMeshCacheSize) * MiB));
             Log(Debug::Info) << "Vulkan Renderer: " << backend().deviceInfo().mName;
             mSwitches.log();
-            SDL_SetWindowTitle(options.mWindow, "OpenMW — Vulkan (experimental)");
+            SDL_SetWindowTitle(options.mWindow, "OpenMW — Vulkan");
             // Publish the callback only after construction can no longer fail
             // while allocating renderer resources.
             viewer.getCamera()->setRenderer(mRenderer);
@@ -7024,6 +7026,26 @@ namespace MWRender
             mPbrCompositeBudget = 4;
         }
 
+        // Owner thread, before the cull that shows them: what moves the flags.
+        void prepareCloth()
+        {
+            // Hair and robes: less wind than flags get, as people shelter each other and themselves.
+            SceneUtil::Swing::beginFrame(Settings::shaders().mVulkanSwing && Settings::shaders().mGpuSkinning,
+                mViewer.getFrameStamp()->getSimulationTime(), mViewer.getCamera()->getInverseViewMatrix().getTrans(),
+                mFrameExterior ? osg::Vec3f(mFrameWindWay * (70 * 3.5 * mFrameWind)) : osg::Vec3f());
+            SceneUtil::ClothBody::setEnabled(Settings::shaders().mVulkanCloth);
+            if (!Settings::shaders().mVulkanCloth)
+                return;
+            // Metres a second: a breath of air at the least, 8 in a blight storm.
+            const double speed = mFrameExterior ? 70 * (0.9 + 7.5 * mFrameWind) : 8;
+            SceneUtil::ClothBody::wind().advance(mViewer.getFrameStamp()->getSimulationTime(), mFrameWindWay, speed);
+            SceneUtil::ClothBody::setProbe([](const osg::Vec3f& from, const osg::Vec3f& to) {
+                const auto hit = MWBase::Environment::get().getWorld()->getRayCasting()->castRay(from, to,
+                    MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap | MWPhysics::CollisionType_Door);
+                return hit.mHit ? (hit.mHitPos - from).length() / std::max((to - from).length(), 1e-3f) : 1.f;
+            });
+        }
+
         // Owner thread: cull the scene into one of the scene views. Touches
         // nothing a frame in preparation uses.
         void cullScene(unsigned scene)
@@ -7062,6 +7084,7 @@ namespace MWRender
             mClusteredLights.begin(lightManager(), *camera,
                 mFeatures.mClustered >= 0 ? mFeatures.mClustered != 0
                                           : Settings::shaders().mVulkanClusteredLighting.get());
+            prepareCloth();
             view.cull();
             // SceneView::cull has already sorted the stage and its children.
         }
@@ -7176,6 +7199,11 @@ namespace MWRender
             // The simulation moves the camera on while the frame is prepared.
             const auto* stamp = mViewer.getFrameStamp();
             mFrame.mView = camera->getViewMatrix();
+            mFrame.mFigure.reset();
+            if (const auto world = MWBase::Environment::get().getWorld();
+                MWBase::Environment::get().getStateManager()->getState() == MWBase::StateManager::State_Running
+                && !world->isFirstPerson())
+                mFrame.mFigure = osg::Vec3d(world->getPlayerConstPtr().getRefData().getPosition().asVec3());
             mFrame.mProjection = camera->getProjectionMatrix();
             osg::Vec3d center, up;
             camera->getViewMatrixAsLookAt(mFrame.mEye, center, up);
@@ -7777,6 +7805,8 @@ namespace MWRender
             osg::Vec3d mEye;
             unsigned mFrameNumber = 0;
             double mReferenceTime = 0, mSimulationTime = 0;
+            // Where the player stands, in third person.
+            std::optional<osg::Vec3d> mFigure;
             bool mClustered = false;
             std::shared_ptr<const Render::ClusteredLightSet> mClusteredLights;
         } mFrame;
@@ -8084,10 +8114,30 @@ namespace MWRender
             frame->mReset = !mUpscaleHistory || (eye - mUpscaleEye).length() > 400;
             osg::Matrixd inverse;
             if (!frame->mReset && inverse.invert(viewProjection))
+            {
                 frame->mClipToPrevious = matrix(inverse * mPreviousViewProjection);
+                const osg::Matrixd& projection = *window.mProjection;
+                if (mFrame.mFigure && mUpscaleFigure && projection(0, 0) != 0 && projection(1, 1) != 0)
+                {
+                    const osg::Vec3d feet = *mFrame.mFigure * mFrame.mView;
+                    const osg::Vec3d up = osg::Matrixd::transform3x3(osg::Vec3d(0, 0, 1), mFrame.mView);
+                    const osg::Vec4d way = osg::Vec4d(*mFrame.mFigure - *mUpscaleFigure, 0) * mPreviousViewProjection;
+                    frame->mHasFigure = true;
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        frame->mFigure[i] = static_cast<float>(feet[i]);
+                        frame->mFigureUp[i] = static_cast<float>(up[i]);
+                    }
+                    for (int i = 0; i < 4; ++i)
+                        frame->mFigureMotion[i] = static_cast<float>(way[i]);
+                    frame->mViewExtent = { static_cast<float>(1 / std::abs(projection(0, 0))),
+                        static_cast<float>(1 / std::abs(projection(1, 1))) };
+                }
+            }
             else
                 frame->mReset = true;
             mPreviousViewProjection = viewProjection;
+            mUpscaleFigure = mFrame.mFigure;
             mUpscaleEye = eye;
             mUpscaleTime = time;
             mUpscaleHistory = true;
@@ -8187,6 +8237,7 @@ namespace MWRender
         std::array<float, 2> mJitter{};
         std::array<double, 2> mJitterClip{};
         osg::Matrixd mPreviousViewProjection;
+        std::optional<osg::Vec3d> mUpscaleFigure;
         osg::Vec3d mUpscaleEye;
         double mUpscaleTime = 0;
 

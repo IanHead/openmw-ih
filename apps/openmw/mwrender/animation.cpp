@@ -743,6 +743,8 @@ namespace MWRender
     void Animation::clearAnimSources()
     {
         mStates.clear();
+        mGait.reset();
+        mGaitVariants.clear();
 
         for (size_t i = 0; i < sNumBlendMasks; i++)
             mAnimationTimePtr[i]->setTimePtr(std::shared_ptr<float>());
@@ -897,6 +899,31 @@ namespace MWRender
             if (!unchanged)
                 resetActiveGroups();
             return;
+        }
+
+        // A mod may play a walk or run of its own in place of the one asked for, and start it where it likes. The feet
+        // go on from where they are all the same.
+        if (mGait && (blendMask & (1 << BoneGroup_LowerBody)) && start == "start" && stop == "stop")
+        {
+            const std::string base = mGait->mShown.mBase;
+            const bool variant
+                = groupname.size() > base.size() && groupname.starts_with(base) && groupname[base.size()] == '_';
+            if (variant || groupname == base)
+            {
+                if (std::optional<Gait::Clip> clip = findGaitClip(groupname))
+                {
+                    clip->mBase = base;
+                    mGait->mShown = std::move(*clip);
+                    if (variant)
+                        mGaitVariants[base] = groupname;
+                    else
+                        mGaitVariants.erase(base);
+                    if (mGait->mStep)
+                        startpoint = std::clamp((mGait->mShown.getTime(*mGait->mStep) - mGait->mShown.mStart)
+                                / (mGait->mShown.mStop - mGait->mShown.mStart),
+                            0.f, 0.999f);
+                }
+            }
         }
 
         /* Look in reverse; last-inserted source has priority. */
@@ -1115,6 +1142,14 @@ namespace MWRender
 
         mActiveControllers.clear();
 
+        // Two that point at each other would never be freed.
+        for (const auto& controller : mMixingControllers)
+        {
+            controller->mMix = nullptr;
+            controller->mMixed = nullptr;
+        }
+        mMixingControllers.clear();
+
         mAccumCtrl = nullptr;
 
         for (size_t blendMask = 0; blendMask < sNumBlendMasks; blendMask++)
@@ -1141,14 +1176,30 @@ namespace MWRender
             if (active != mStates.end())
             {
                 std::shared_ptr<AnimSource> animsrc = active->second.mSource;
+                const bool gait
+                    = mGait && active->first == mGait->mShown.mGroup && animsrc == mGait->mShown.mSource;
                 const AnimBlendStateData stateData
-                    = { .mGroupname = active->second.mGroupname, .mStartKey = active->second.mStartKey };
+                    = { .mGroupname = active->second.mGroupname,
+                          .mStartKey = active->second.mStartKey,
+                          .mMixedGroup = gait ? mGait->mMixed.mGroup : std::string() };
 
                 for (AnimSource::ControllerMap::iterator it = animsrc->mControllerMap[blendMask].begin();
                      it != animsrc->mControllerMap[blendMask].end(); ++it)
                 {
                     osg::ref_ptr<osg::Node> node = getNodeMap().at(
                         it->first); // this should not throw, we already checked for the node existing in addAnimSource
+
+                    if (gait)
+                    {
+                        const AnimSource::ControllerMap& others = mGait->mMixed.mSource->mControllerMap[blendMask];
+                        if (const auto other = others.find(it->first); other != others.end())
+                        {
+                            it->second->mMix = mGait->mMix;
+                            if (other->second != it->second)
+                                it->second->mMixed = other->second;
+                            mMixingControllers.push_back(it->second);
+                        }
+                    }
 
                     const bool useSmoothAnims = Settings::game().mSmoothAnimTransitions;
 
@@ -1197,6 +1248,140 @@ namespace MWRender
         AnimStateMap::iterator state(mStates.find(groupname));
         if (state != mStates.end())
             state->second.mSpeedMult = speedmult;
+    }
+
+    std::optional<Animation::Gait::Clip> Animation::findGaitClip(std::string_view group) const
+    {
+        const auto source = std::find_if(mAnimSources.rbegin(), mAnimSources.rend(),
+            [&](const auto& entry) { return entry->getTextKeys().hasGroupStart(group); });
+        if (source == mAnimSources.rend())
+            return std::nullopt;
+
+        Gait::Clip clip;
+        clip.mGroup = group;
+        clip.mBase = group;
+        clip.mSource = *source;
+        const SceneUtil::TextKeyMap& keys = (*source)->getTextKeys();
+        std::optional<float> start, stop, loopStart, loopStop;
+        for (auto key = keys.rbegin(); key != keys.rend(); ++key)
+        {
+            const auto take = [&](std::string_view part, std::optional<float>& time) {
+                if (!time && equalsParts(key->second, group, part))
+                    time = key->first;
+            };
+            take(": stop", stop);
+            take(": loop stop", loopStop);
+            take(": loop start", loopStart);
+            take(": start", start);
+        }
+        if (!start || !stop)
+            return std::nullopt;
+        clip.mStart = *start;
+        clip.mStop = *stop;
+        clip.mLoopStart = loopStart.value_or(*start);
+        clip.mLoopStop = loopStop.value_or(*stop);
+        if (clip.length() < 0.1f || clip.mStop <= clip.mStart)
+            return std::nullopt;
+
+        // Each foot has to land once, or there is nothing to keep in step by.
+        std::optional<float> left, right;
+        for (auto key = keys.lowerBound(clip.mLoopStart); key != keys.end() && key->first <= clip.mLoopStop; ++key)
+        {
+            std::optional<float>* foot = nullptr;
+            if (Misc::StringUtils::ciStartsWith(key->second, "soundgen: left"))
+                foot = &left;
+            else if (Misc::StringUtils::ciStartsWith(key->second, "soundgen: right"))
+                foot = &right;
+            if (!foot)
+                continue;
+            const float share = (key->first - clip.mLoopStart) / clip.length();
+            if (*foot)
+            {
+                // The end of the loop is its start.
+                const float apart = std::abs(share - **foot);
+                if (std::min(apart, 1.f - apart) > 0.02f)
+                    return std::nullopt;
+                continue;
+            }
+            *foot = share;
+        }
+        if (!left || !right)
+            return std::nullopt;
+        clip.mLeft = *left;
+        clip.mRight = *right;
+        const float apart = std::abs(clip.mLeft - clip.mRight);
+        if (std::min(apart, 1.f - apart) < 0.2f)
+            return std::nullopt;
+        return clip;
+    }
+
+    float Animation::Gait::Clip::getStep(float time) const
+    {
+        const auto wrap = [](float share) { return share - std::floor(share); };
+        const float sinceLeft = wrap((time - mLoopStart) / length() - mLeft);
+        const float stride = wrap(mRight - mLeft);
+        return sinceLeft < stride ? 0.5f * sinceLeft / stride : 0.5f + 0.5f * (sinceLeft - stride) / (1.f - stride);
+    }
+
+    float Animation::Gait::Clip::getTime(float step) const
+    {
+        const auto wrap = [](float share) { return share - std::floor(share); };
+        const float stride = wrap(mRight - mLeft);
+        const float sinceLeft = step < 0.5f ? 2.f * step * stride : stride + (2.f * step - 1.f) * (1.f - stride);
+        return mLoopStart + wrap(mLeft + sinceLeft) * length();
+    }
+
+    std::optional<float> Animation::setGait(std::string_view group, std::string_view mixed)
+    {
+        std::optional<float> step;
+        if (mGait && mGait->mMixed.mBase == group)
+            if (const auto state = mStates.find(mGait->mShown.mGroup); state != mStates.end())
+                step = mGait->mShown.getStep(state->second.getTime());
+
+        mGait.reset();
+        if (mixed.empty() || mixed == group)
+            return std::nullopt;
+        std::optional<Gait::Clip> shown = findGaitClip(group);
+        std::optional<Gait::Clip> other;
+        if (const auto variant = mGaitVariants.find(mixed); variant != mGaitVariants.end())
+            other = findGaitClip(variant->second);
+        if (!other)
+            other = findGaitClip(mixed);
+        if (!shown || !other)
+            return std::nullopt;
+        other->mBase = mixed;
+        mGait.emplace();
+        mGait->mShown = std::move(*shown);
+        mGait->mMixed = std::move(*other);
+        mGait->mStep = step;
+        if (!step)
+            return std::nullopt;
+        const Gait::Clip& clip = mGait->mShown;
+        return std::clamp((clip.getTime(*step) - clip.mStart) / (clip.mStop - clip.mStart), 0.f, 0.999f);
+    }
+
+    void Animation::setGaitWeight(float weight)
+    {
+        if (mGait)
+            mGait->mMix->mWeight = std::clamp(weight, 0.f, 1.f);
+    }
+
+    std::optional<std::pair<float, float>> Animation::getGaitLengths() const
+    {
+        if (!mGait)
+            return std::nullopt;
+        return std::pair(mGait->mShown.length(), mGait->mMixed.length());
+    }
+
+    void Animation::updateGait()
+    {
+        if (!mGait)
+            return;
+        const auto state = mStates.find(mGait->mShown.mGroup);
+        if (state == mStates.end())
+            return;
+        mGait->mStep.reset();
+        mGait->mMix->mTime = mGait->mMixed.getTime(mGait->mShown.getStep(state->second.getTime()));
     }
 
     bool Animation::isPlaying(std::string_view groupname) const
@@ -1415,6 +1600,7 @@ namespace MWRender
                 ++stateiter;
         }
 
+        updateGait();
         updateEffects();
 
         const float epsilon = 0.001f;

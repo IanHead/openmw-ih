@@ -4137,7 +4137,7 @@ namespace MWRender::Vulkan
                     layoutInfo.pBindings = bindings.data();
                     check(vkCreateDescriptorSetLayout(mDevice, &layoutInfo, nullptr, &u.mPrepareLayout),
                         "Create upscale preparation layout");
-                    const VkPushConstantRange push{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 112 };
+                    const VkPushConstantRange push{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 160 };
                     auto pipelineLayout
                         = vkInfo<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
                     pipelineLayout.setLayoutCount = 1;
@@ -4326,10 +4326,17 @@ namespace MWRender::Vulkan
                 std::array<float, 4> mDepthProjection;
                 std::array<std::int32_t, 4> mSource;
                 std::array<float, 4> mSize;
+                std::array<float, 4> mFigure;
+                std::array<float, 4> mFigureUp;
+                std::array<float, 4> mFigureMotion;
             } parameters{ upscale.mClipToPrevious, depthProjection,
                 { 0, windowDepth ? static_cast<std::int32_t>(mExtent.height - rh) : 0, windowDepth ? 0 : 1, 0 },
-                { static_cast<float>(rw), static_cast<float>(rh), upscale.mCameraLockedDistance, smoke ? 1.f : 0.f } };
-            static_assert(sizeof(Parameters) == 112);
+                { static_cast<float>(rw), static_cast<float>(rh), upscale.mCameraLockedDistance, smoke ? 1.f : 0.f },
+                { upscale.mFigure[0], upscale.mFigure[1], upscale.mFigure[2], upscale.mHasFigure ? 1.f : 0.f },
+                { upscale.mFigureUp[0], upscale.mFigureUp[1], upscale.mFigureUp[2], upscale.mViewExtent[0] },
+                { upscale.mFigureMotion[0], upscale.mFigureMotion[1], upscale.mViewExtent[1],
+                    upscale.mFigureMotion[3] } };
+            static_assert(sizeof(Parameters) == 160);
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, u.mPreparePipeline);
             vkCmdBindDescriptorSets(
                 commands, VK_PIPELINE_BIND_POINT_COMPUTE, u.mPreparePipelineLayout, 0, 1, &set, 0, nullptr);

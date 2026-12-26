@@ -22,6 +22,8 @@ namespace MWRender
     {
         std::string mGroupname;
         std::string mStartKey;
+        // The group that was mixed into this one: a change from it is no break.
+        std::string mMixedGroup;
     };
 
     class AnimBlendController : public SceneUtil::Controller

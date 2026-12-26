@@ -243,17 +243,25 @@ namespace RenderAssets
             if (emitter)
             {
                 const osg::Vec3d at = osg::Vec3d(emitter->getTrans()) * plume.mWorldFromModel;
-                const bool jumped = !plume.mBurning || (at - plume.mLastAt).length() > 250;
-                if (step > 0 && !jumped)
-                    plume.mPace = std::max(plume.mPace * std::exp(-3 * step), (at - plume.mLastAt).length() / step);
-                if (step > 0 || jumped)
+                // Kept even while it makes no fire yet: one that is seen first
+                // on the move leaves its particles so far behind that only this
+                // tells they are one trail.
+                const bool lost = plume.mTracked < 0 || time - plume.mTracked > 1 || (at - plume.mLastAt).length() > 250;
+                const double passed = lost ? 0 : std::clamp(time - plume.mTracked, 0.0, 0.1);
+                const bool jumped = !plume.mBurning || lost;
+                if (passed > 0)
+                    plume.mPace = std::max(plume.mPace * std::exp(-3 * passed), (at - plume.mLastAt).length() / passed);
+                if (passed > 0 || lost)
+                {
                     plume.mLastAt = at;
+                    plume.mTracked = time;
+                }
                 if (plume.mPace > 5)
                     plume.mHeld = true;
                 const osg::Vec3d seat = base * osg::Matrixd::inverse(*emitter);
                 if (!plume.mBurning)
-                    plume.mSeat = seat;
-                else if (plume.mPace < 5)
+                    plume.mSeat = plume.mHeld && spread > size ? osg::Vec3d() : seat;
+                else if (plume.mPace < 5 && spread <= size)
                     plume.mSeat += (seat - plume.mSeat) * (1 - std::exp(-step));
                 const osg::Vec3d carriedTo = plume.mSeat * osg::Matrixd(*emitter);
                 const osg::Vec3d now = carriedTo * plume.mWorldFromModel;
@@ -279,7 +287,8 @@ namespace RenderAssets
                 {
                     base = carriedTo;
                     drift = {};
-                    if (plume.mPace > 5)
+                    // Just stopped, what it left on its way still hangs there.
+                    if (plume.mPace > 5 || spread > size)
                         spread = plume.mBurning ? plume.mRadius : std::min(spread, 0.6 * size);
                 }
             }
@@ -806,15 +815,28 @@ namespace RenderAssets
             const double step = plume.mTime < 0 ? 0 : std::clamp(time - plume.mTime, 0.0, 0.1);
             plume.mSettled = plume.mBurning ? plume.mSettled + step : 0;
             const double eased = plume.mBurning ? 1 - std::exp(-step / (0.4 + plume.mSettled)) : 1;
+            // The game's particles rush out. The vapour goes their way, but
+            // lazily: all of it runs by a slower clock, so its shape stays.
+            constexpr double pacing = 0.2;
+            time *= pacing;
+            const bool fresh = !plume.mBurning || plume.mLife <= 0;
             plume.mWay += (leaves - plume.mWay) * eased;
             plume.mDrift += (pull - plume.mDrift) * eased;
             plume.mBase = vent;
             plume.mBurning = true;
             // Of a small lamp all four lie over one another.
-            const double alive
+            const double lively
                 = std::clamp((0.95 - youngest) / 0.4, 0.0, 1.0) * (0.2 + 0.8 * std::clamp((size - 15) / 20, 0.0, 1.0));
 
-            life *= 1.15;
+            plume.mAlive = fresh ? lively : plume.mAlive + (lively - plume.mAlive) * (1 - std::exp(-4 * step));
+            const double alive = plume.mAlive;
+            // Particles don't all live equally long, so their mean changes as
+            // they come and go. The puffs are counted on from where they were,
+            // or that would throw all of them back and forth.
+            plume.mLife = fresh ? life : plume.mLife + (life - plume.mLife) * eased;
+            plume.mWidth = fresh ? size : plume.mWidth + (size - plume.mWidth) * eased;
+            life = plume.mLife * 1.15;
+            size = plume.mWidth;
             const double interval = life / puffs;
             const osg::Vec3d whole = plume.mWay * life + plume.mDrift * (0.5 * life * life);
             const double narrow = 0.3 * std::min(size, 60.0), pace = whole.length() / life;
@@ -825,21 +847,25 @@ namespace RenderAssets
             if (!viewFromWorld.valid() || scale <= 0)
                 return 0;
             const std::uint32_t kind = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&source) >> 5) % 509;
-            const double own = kind * 0.73, clock = time + own * interval;
-            const auto newest = static_cast<std::int64_t>(std::floor(clock / interval));
+            const double own = kind * 0.73;
+            plume.mPuffs = fresh ? own : plume.mPuffs + step * pacing / interval;
+            const auto newest = static_cast<std::int64_t>(std::floor(plume.mPuffs));
             osg::Vec3d way = whole;
             if (way.normalize() < 1e-6)
                 way = osg::Vec3d(0, 0, 1);
             osg::Vec3d side = way ^ (std::abs(way.z()) < 0.9 ? osg::Vec3d(0, 0, 1) : osg::Vec3d(1, 0, 0));
             side.normalize();
             const osg::Vec3d across = side ^ way;
-            const osg::Vec3d streams = osg::Matrixd::transform3x3(way, plume.mWorldFromModel) / scale;
+            const osg::Vec3d streams
+                = osg::Matrixd::transform3x3(way, plume.mWorldFromModel) * (0.55 * pace / narrow / scale);
+            // Summed up, for the same reason.
+            plume.mStreamed = fresh ? osg::Vec3d() : plume.mStreamed + streams * (step * pacing);
             std::uint32_t drawn = 0;
             // The oldest first, always: they never change places.
             for (int i = puffs - 1; i >= 0; --i)
             {
                 const std::int64_t number = newest - i;
-                const double age = clock - number * interval, part = age / life, born = time - age;
+                const double age = (plume.mPuffs - number) * interval, part = age / life, born = time - age;
                 if (part >= 1)
                     continue;
                 // It wavers, those before and after it nearly alike.
@@ -860,7 +886,7 @@ namespace RenderAssets
                 if (right.normalize() < 1e-3)
                     right = osg::Vec3d(1, 0, 0);
                 const osg::Vec3d up = facing ^ right;
-                const osg::Vec3d place = streams * (-0.55 * std::fmod(born, 900.0) * pace / narrow)
+                const osg::Vec3d place = streams * age - plume.mStreamed
                     + osg::Vec3d(kind % 61, kind % 53, kind % 47);
                 constexpr std::array<std::array<float, 2>, 4> uv{ { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } } };
                 for (unsigned j = 0; j < 4; ++j)

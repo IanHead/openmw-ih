@@ -59,6 +59,8 @@ namespace Settings
             makeClampSanitizerFloat(0, 1) };
         SettingValue<bool> mUncappedDamageFatigue{ mIndex, "Game", "uncapped damage fatigue" };
         SettingValue<bool> mTurnToMovementDirection{ mIndex, "Game", "turn to movement direction" };
+        SettingValue<bool> mBlendWalkRun{ mIndex, "Game", "blend walk and run" };
+        SettingValue<float> mRunBuildUp{ mIndex, "Game", "run build up time", makeClampSanitizerFloat(0, 3) };
         SettingValue<bool> mSmoothMovement{ mIndex, "Game", "smooth movement" };
         SettingValue<float> mSmoothMovementPlayerTurningDelay{ mIndex, "Game", "smooth movement player turning delay",
             makeMaxSanitizerFloat(0.01f) };

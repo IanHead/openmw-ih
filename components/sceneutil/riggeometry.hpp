@@ -19,6 +19,9 @@ namespace SceneUtil
 {
     class Skeleton;
     class Bone;
+    class ClothBody;
+    class Swing;
+    struct SwingWeights;
 
     // TODO: This class has a lot of issues.
     // - We require too many workarounds to ensure safety.
@@ -143,6 +146,13 @@ namespace SceneUtil
             std::vector<std::size_t> mUsedBones;
             osg::Matrixf mTransform;
             std::string mRootBone;
+            // Of a flag: where its vertices are, in the space of the skeleton,
+            // while the model's own animation has not moved them.
+            std::vector<osg::Vec3f> mHanging;
+            // Of hair and loose clothes: what hangs free. Its weights follow the bones in the skinning.
+            std::shared_ptr<const SwingWeights> mSwing;
+            // Hair: one stiff part without a skeleton, but for what swings.
+            bool mHair = false;
         };
 
         void setBoneInfo(std::vector<BoneInfo>&& bones);
@@ -156,6 +166,17 @@ namespace SceneUtil
         void setTransform(osg::Matrixf&& transform);
 
         void setRootBone(std::string_view name);
+
+        // This is a flag, which blows in the wind if ClothBody::enabled().
+        void setHanging(std::vector<osg::Vec3f>&& vertices);
+
+        // This is a robe or skirt. After its bones and source geometry; influences: those given to setInfluences.
+        void setLoose(const std::vector<BoneWeights>& influences);
+
+        // A piece of hair, drawn as it is unless the viewer is close.
+        static std::shared_ptr<InfluenceData> makeHairData(
+            std::size_t vertices, std::shared_ptr<const SwingWeights> weights);
+        void setHair(osg::ref_ptr<osg::Geometry> geometry, std::shared_ptr<InfluenceData> data);
 
         osg::ref_ptr<osg::Geometry> getSourceGeometry() const;
 
@@ -184,6 +205,12 @@ namespace SceneUtil
         void cull(osg::NodeVisitor* nv);
         void skin(osg::Geometry& geometry);
         void updateBounds(osg::NodeVisitor* nv);
+        bool cullCloth(osg::NodeVisitor* nv);
+        void cullHair(osg::NodeVisitor* nv);
+        // Whether what hangs free has moved.
+        bool swing(osg::NodeVisitor* nv);
+        osg::Matrixf skinTransform() const;
+        void setBounds(const osg::BoundingBox& box);
 
         osg::ref_ptr<osg::Geometry> mGeometry[2];
         osg::Geometry* getGeometry(unsigned int frame) const;
@@ -214,6 +241,9 @@ namespace SceneUtil
         // Guards the pose and the CPU vertex arrays between cull and skinOnCpu.
         std::mutex mPoseMutex;
         std::uint64_t mPoseRevision{ 0 };
+        std::unique_ptr<ClothBody> mCloth;
+        bool mNoCloth{ false };
+        std::unique_ptr<Swing> mSwing;
 
         bool initFromParentSkeleton(osg::NodeVisitor* nv);
 

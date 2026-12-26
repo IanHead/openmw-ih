@@ -6,8 +6,11 @@
 
 #include <components/debug/debuglog.hpp>
 #include <components/misc/strings/algorithm.hpp>
+#include <components/shader/removedalphafunc.hpp>
 
+#include "cloth.hpp"
 #include "skeleton.hpp"
+#include "swing.hpp"
 #include "util.hpp"
 
 #include <algorithm>
@@ -79,7 +82,9 @@ namespace SceneUtil
 
     std::size_t RigGeometry::RenderGeometry::getNumBones() const
     {
-        return mData ? mData->mBones.size() : 0;
+        if (!mData)
+            return 0;
+        return mData->mBones.size() + (mData->mSwing ? mData->mSwing->mWeights.size() : 0);
     }
 
     RigGeometry::RigGeometry()
@@ -216,6 +221,12 @@ namespace SceneUtil
 
     void RigGeometry::cull(osg::NodeVisitor* nv)
     {
+        if (mData && mData->mHair)
+        {
+            cullHair(nv);
+            return;
+        }
+
         if (!mSkeleton)
         {
             Log(Debug::Error)
@@ -224,6 +235,9 @@ namespace SceneUtil
             if (!initFromParentSkeleton(nv))
                 return;
         }
+
+        if (mData && !mData->mHanging.empty() && !mNoCloth && ClothBody::enabled() && cullCloth(nv))
+            return;
 
         unsigned int traversalNumber = nv->getTraversalNumber();
         if (mPoseInitialized && (mLastCullFrame == traversalNumber || !mSkeleton->getActive()))
@@ -259,8 +273,8 @@ namespace SceneUtil
             changed |= matrix != mBoneMatrices[i];
             mBoneMatrices[i] = matrix;
         }
-        const osg::Matrixf transform
-            = mSkinToSkelMatrix ? osg::Matrixf((*mSkinToSkelMatrix) * mData->mTransform) : mData->mTransform;
+        changed |= swing(nv);
+        const osg::Matrixf transform = skinTransform();
         changed |= transform != mPoseTransform;
         mPoseTransform = transform;
         const std::array<const osg::Array*, 3> sources{ positionSrc, normalSrc, tangentSrc };
@@ -388,6 +402,13 @@ namespace SceneUtil
                     return false;
                 offsets[vertex + 1] += static_cast<std::uint32_t>(weights.size());
             }
+        if (mData->mSwing)
+            for (const auto& influence : mData->mSwing->mInfluences)
+            {
+                if (influence.mVertex >= vertexCount || influence.mWeight >= mData->mSwing->mWeights.size())
+                    return false;
+                ++offsets[influence.mVertex + 1];
+            }
         for (std::size_t i = 0; i < vertexCount; ++i)
             offsets[i + 1] += offsets[i];
         influences.resize(offsets.back());
@@ -400,6 +421,10 @@ namespace SceneUtil
                         return false;
                     influences[cursor[vertex]++] = { static_cast<std::uint32_t>(bone), weight };
                 }
+        if (mData->mSwing)
+            for (const auto& influence : mData->mSwing->mInfluences)
+                influences[cursor[influence.mVertex]++]
+                    = { static_cast<std::uint32_t>(mData->mBones.size()) + influence.mWeight, influence.mShare };
         return true;
     }
 
@@ -415,9 +440,15 @@ namespace SceneUtil
         if (!poseChanged && geometry.mPoseValid)
             return;
         geometry.mPoseValid = false;
-        if (!mData || mBoneMatrices.size() != mNodes.size() || mNodes.size() != mData->mBones.size())
+        if (!mData || mBoneMatrices.size() != mNodes.size() || (mNodes.size() != mData->mBones.size() && !mData->mHair))
             return;
-        geometry.mPoseBones.assign(mNodes.size(), AffineRows{});
+        geometry.mPoseBones.assign(geometry.getNumBones(), AffineRows{});
+        if (mData->mHair)
+            geometry.mPoseBones[0] = affineRows(osg::Matrixf());
+        if (mSwing)
+            for (std::size_t i = 0; i < mSwing->shifts().size(); ++i)
+                for (int j = 0; j < 3; ++j)
+                    geometry.mPoseBones[mData->mBones.size() + i][j * 4 + 3] = mSwing->shifts()[i][j];
         // The CPU path skips missing bones; zero rows contribute nothing.
         for (const std::size_t i : mData->mUsedBones)
             if (mNodes[i])
@@ -429,6 +460,9 @@ namespace SceneUtil
 
     void RigGeometry::updateBounds(osg::NodeVisitor* nv)
     {
+        if (mData && mData->mHair)
+            return;
+
         if (!mSkeleton)
         {
             if (!initFromParentSkeleton(nv))
@@ -443,12 +477,14 @@ namespace SceneUtil
 
         updateSkinToSkelMatrix(nv->getNodePath());
 
+        if (mCloth && ClothBody::enabled())
+        {
+            setBounds(mCloth->reach());
+            return;
+        }
+
         osg::BoundingBox box;
-        osg::Matrixf transform;
-        if (mSkinToSkelMatrix)
-            transform = (*mSkinToSkelMatrix) * mData->mTransform;
-        else
-            transform = mData->mTransform;
+        const osg::Matrixf transform = skinTransform();
 
         size_t index = 0;
         for (const BoneInfo& info : mData->mBones)
@@ -461,7 +497,114 @@ namespace SceneUtil
             transformBoundingSphere(bone->mMatrixInSkeletonSpace * transform, bs);
             box.expandBy(bs);
         }
+        setBounds(box);
+    }
 
+    bool RigGeometry::swing(osg::NodeVisitor* nv)
+    {
+        if (!mData->mSwing)
+            return false;
+        const osg::Matrixd worldFromLocal = osg::computeLocalToWorld(nv->getNodePath());
+        const float strength = Swing::strength(worldFromLocal.getTrans());
+        if (strength <= 0.f)
+            return mSwing && mSwing->rest();
+        if (!mSwing)
+            mSwing = std::make_unique<Swing>(mData->mSwing);
+        std::vector<const osg::Matrixf*> bones(mNodes.size());
+        for (std::size_t i = 0; i < mNodes.size(); ++i)
+            bones[i] = mNodes[i] ? &mNodes[i]->mMatrixInSkeletonSpace : nullptr;
+        return mSwing->advance(bones, osg::Matrixd(skinTransform()) * worldFromLocal, strength);
+    }
+
+    void RigGeometry::cullHair(osg::NodeVisitor* nv)
+    {
+        const auto emit = [&](osg::Geometry& geometry) {
+            nv->pushOntoNodePath(&geometry);
+            nv->apply(geometry);
+            nv->popFromNodePath();
+        };
+        const unsigned int traversalNumber = nv->getTraversalNumber();
+        if (mLastCullFrame != traversalNumber)
+        {
+            mLastCullFrame = traversalNumber;
+            const bool moved = swing(nv);
+            if (!mSwing || Swing::strength(osg::computeLocalToWorld(nv->getNodePath()).getTrans()) <= 0.f)
+                mPoseInitialized = false;
+            else if (moved || !mPoseInitialized)
+            {
+                // As in cull(): the pose before may still be in use.
+                ++mLastFrameNumber;
+                ++mPoseRevision;
+                mPoseInitialized = true;
+                publish(static_cast<RenderGeometry&>(*getGeometry(mLastFrameNumber)), true);
+            }
+        }
+        emit(mPoseInitialized ? *getGeometry(mLastFrameNumber) : *mSourceGeometry);
+    }
+
+    osg::Matrixf RigGeometry::skinTransform() const
+    {
+        return mSkinToSkelMatrix ? osg::Matrixf((*mSkinToSkelMatrix) * mData->mTransform) : mData->mTransform;
+    }
+
+    bool RigGeometry::cullCloth(osg::NodeVisitor* nv)
+    {
+        // Most are blended by the alpha of their picture and write their depth
+        // where that is clear too, which hid their own folds and any smoke
+        // behind torn edges. Cloth is solid up to its edge.
+        static const osg::ref_ptr<osg::StateSet> solid = [] {
+            osg::ref_ptr<osg::StateSet> state = new osg::StateSet;
+            constexpr auto over = osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE;
+            state->setMode(GL_BLEND, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE);
+            state->setAttribute(new Shader::RemovedAlphaFunc(osg::AlphaFunc::GEQUAL, 0.5f), over);
+            state->addUniform(new osg::Uniform("alphaRef", 0.5f), over);
+            state->setRenderBinDetails(0, "RenderBin", osg::StateSet::OVERRIDE_RENDERBIN_DETAILS);
+            return state;
+        }();
+        const auto emit = [&](osg::Geometry& geometry) {
+            auto* cv = static_cast<osgUtil::CullVisitor*>(nv);
+            cv->pushStateSet(solid);
+            nv->pushOntoNodePath(&geometry);
+            nv->apply(geometry);
+            nv->popFromNodePath();
+            cv->popStateSet();
+            return true;
+        };
+        const unsigned int traversalNumber = nv->getTraversalNumber();
+        if (mCloth && mLastCullFrame == traversalNumber)
+            return emit(mCloth->current());
+        const osg::Matrixd worldFromLocal = osg::computeLocalToWorld(nv->getNodePath());
+        // It hangs somewhere else now.
+        if (mCloth && mCloth->worldFromLocal() != worldFromLocal)
+            mCloth.reset();
+        if (!mCloth)
+        {
+            const osg::Matrixd worldFromSkeleton = osg::Matrixd(skinTransform()) * worldFromLocal;
+            const osg::Vec3d origin = worldFromLocal.getTrans();
+            std::vector<osg::Vec3f> rest;
+            rest.reserve(mData->mHanging.size());
+            for (const osg::Vec3f& vertex : mData->mHanging)
+                rest.emplace_back(osg::Vec3d(vertex) * worldFromSkeleton - origin);
+            auto pattern = worldFromLocal.valid() ? ClothPattern::read(*mSourceGeometry, rest,
+                                                       osg::Matrixd::transform3x3(osg::Vec3f(0, 0, -1), worldFromSkeleton))
+                                                  : nullptr;
+            if (!pattern)
+            {
+                Log(Debug::Verbose) << "No cloth: " << getName() << " is not a rectangle that hangs";
+                mNoCloth = true;
+                return false;
+            }
+            mCloth = std::make_unique<ClothBody>(std::move(pattern), origin, worldFromLocal, *mSourceGeometry);
+        }
+        mLastCullFrame = traversalNumber;
+        const auto* stamp = nv->getFrameStamp();
+        const osg::Vec3d eye = nv->getViewPoint();
+        return emit(mCloth->next(stamp ? stamp->getSimulationTime() : 0.0,
+            (osg::Vec3d(mCloth->reach().center()) - eye).length()));
+    }
+
+    void RigGeometry::setBounds(const osg::BoundingBox& box)
+    {
         if (box != _boundingBox)
         {
             _boundingBox = box;
@@ -562,6 +705,55 @@ namespace SceneUtil
         mData->mTransform = transform;
         mPoseInitialized = false;
         mLastCullFrame.reset();
+    }
+
+    void RigGeometry::setHanging(std::vector<osg::Vec3f>&& vertices)
+    {
+        if (!mData)
+            mData = std::make_shared<InfluenceData>();
+        mData->mHanging = std::move(vertices);
+    }
+
+    void RigGeometry::setLoose(const std::vector<BoneWeights>& influences)
+    {
+        if (!mData || !mSourceGeometry)
+            return;
+        std::vector<SwingBone> bones;
+        bones.reserve(mData->mBones.size());
+        for (const BoneInfo& bone : mData->mBones)
+            bones.push_back({ bone.mName, bone.mInvBindMatrix });
+        mData->mSwing = findLooseGarment(*mSourceGeometry, bones, influences);
+    }
+
+    std::shared_ptr<RigGeometry::InfluenceData> RigGeometry::makeHairData(
+        std::size_t vertices, std::shared_ptr<const SwingWeights> weights)
+    {
+        auto data = std::make_shared<InfluenceData>();
+        data->mBones.resize(1);
+        VertexList all(vertices);
+        for (std::size_t i = 0; i < vertices; ++i)
+            all[i] = static_cast<unsigned short>(i);
+        data->mInfluences.emplace_back(BoneWeights{ { 0, 1.f } }, std::move(all));
+        data->mSwing = std::move(weights);
+        data->mHair = true;
+        return data;
+    }
+
+    void RigGeometry::setHair(osg::ref_ptr<osg::Geometry> geometry, std::shared_ptr<InfluenceData> data)
+    {
+        mData = std::move(data);
+        osg::BoundingBox box = geometry->getBoundingBox();
+        setSourceGeometry(std::move(geometry));
+        if (box.valid())
+        {
+            float reach = 0;
+            for (const SwingWeights::Weight& weight : mData->mSwing->mWeights)
+                reach = std::max(reach, weight.mReach);
+            box.expandBy(box._min - osg::Vec3f(reach, reach, reach));
+            box.expandBy(box._max + osg::Vec3f(reach, reach, reach));
+        }
+        setBounds(box);
+        setNumChildrenRequiringUpdateTraversal(0);
     }
 
     void RigGeometry::setRootBone(std::string_view name)

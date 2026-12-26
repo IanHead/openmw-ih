@@ -461,6 +461,15 @@ namespace Render
         // Pixels closer than this view distance are treated as camera-locked
         // (first-person hands and weapon have no reprojected motion).
         float mCameraLockedDistance = 48;
+        // In third person the player's figure goes along with the camera, unlike the ground it stands on.
+        // Its feet and the way up as the camera sees them, and how far it went since the previous frame, in
+        // that frame's clip space.
+        bool mHasFigure = false;
+        std::array<float, 3> mFigure{};
+        std::array<float, 3> mFigureUp{ 0, 1, 0 };
+        std::array<float, 4> mFigureMotion{};
+        // One over the projection's scale: half the view's width and height at a distance of one.
+        std::array<float, 2> mViewExtent{ 1, 1 };
         bool mReset = false;
         bool mFrameGeneration = false;
         // Smoke in this frame, or none: alpha how much it hides, red its

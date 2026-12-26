@@ -153,6 +153,12 @@ namespace MWMechanics
         std::string mCurrentMovement;
         float mMovementAnimSpeed{ 0.f };
         bool mAdjustMovementAnimSpeed{ false };
+        // Walk and run mixed by speed: share of the run, and the speed at which the other clip is made to be shown.
+        float mRunShare{ 0.f };
+        // How far the actor has worked up from a walk to a run, 0 to 1.
+        float mRunUp{ 0.f };
+        bool mShowsRun{ false };
+        float mMixedAnimSpeed{ 0.f };
         bool mMovementAnimationHasMovement{ false };
 
         CharacterState mDeathState{ CharState_None };
@@ -215,6 +221,8 @@ namespace MWMechanics
         void clearStateAnimation(std::string& anim) const;
         void resetCurrentJumpState();
         void resetCurrentMovementState();
+        void updateRunShare(float duration, float target);
+        float updateRunUp(float duration, bool moves, bool runs, bool onGround);
         void resetCurrentIdleState();
         void resetCurrentHitState();
         void resetCurrentWeaponState();
