@@ -34,7 +34,7 @@ Launcher::GraphicsPage::GraphicsPage(
     auto* gpuLayout = new QFormLayout(gpuBox);
     mRendererSelector = new QComboBox(gpuBox);
     mRendererSelector->addItem(tr("OpenGL"), "opengl");
-    mRendererSelector->addItem(tr("Vulkan (experimental)"), "vulkan");
+    mRendererSelector->addItem(tr("Vulkan"), "vulkan");
 #ifdef Q_OS_WIN
     const auto vulkanModule = QStringLiteral("/openmw-renderer-vulkan.dll");
 #else

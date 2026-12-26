@@ -9,26 +9,16 @@
 #include <QDesktopServices>
 #include <QCheckBox>
 #include <QComboBox>
-#include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QDir>
-#include <QFile>
-#include <QGridLayout>
-#include <QGroupBox>
-#include <QLabel>
 #include <QMenu>
-#include <QScrollArea>
 #include <QString>
 #include <QSpinBox>
-#include <QTextStream>
-#include <QVBoxLayout>
 #include <QVariant>
 
 #include <components/config/gamesettings.hpp>
-#include <components/debug/debuglog.hpp>
 #include <components/files/qtconversion.hpp>
-#include <components/sceneutil/enhancedsettings.hpp>
 #include <components/settings/values.hpp>
 
 #include "utils/openalutil.hpp"
@@ -117,76 +107,6 @@ namespace
         FileType{ Role_SettingsCfg, "settings.cfg", true },
         FileType{ Role_OpenMWEnhancedCfg, "openmw-enhanced.cfg", true },
     };
-
-    QCheckBox* addCheckBox(QGridLayout& layout, QWidget* parent, const QString& text, const QString& tooltip, int row,
-        int column)
-    {
-        auto* checkBox = new QCheckBox(text, parent);
-        checkBox->setToolTip(tooltip);
-        layout.addWidget(checkBox, row, column);
-        return checkBox;
-    }
-
-    void addComboRow(QGridLayout& layout, QLabel*& label, QComboBox*& comboBox, QWidget* parent, const QString& text,
-        const QString& tooltip, int row)
-    {
-        label = new QLabel(text, parent);
-        label->setToolTip(tooltip);
-        comboBox = new QComboBox(parent);
-        comboBox->setToolTip(tooltip);
-        layout.addWidget(label, row, 0);
-        layout.addWidget(comboBox, row, 1);
-    }
-
-    QSpinBox* addSpinBoxRow(QGridLayout& layout, QWidget* parent, const QString& text, const QString& tooltip, int row,
-        int min, int max)
-    {
-        auto* label = new QLabel(text, parent);
-        label->setToolTip(tooltip);
-        auto* spinBox = new QSpinBox(parent);
-        spinBox->setRange(min, max);
-        spinBox->setToolTip(tooltip);
-        layout.addWidget(label, row, 0);
-        layout.addWidget(spinBox, row, 1);
-        return spinBox;
-    }
-
-    QDoubleSpinBox* addDoubleSpinBoxRow(QGridLayout& layout, QWidget* parent, const QString& text,
-        const QString& tooltip, int row, double min, double max, int decimals)
-    {
-        auto* label = new QLabel(text, parent);
-        label->setToolTip(tooltip);
-        auto* spinBox = new QDoubleSpinBox(parent);
-        spinBox->setRange(min, max);
-        spinBox->setDecimals(decimals);
-        spinBox->setToolTip(tooltip);
-        layout.addWidget(label, row, 0);
-        layout.addWidget(spinBox, row, 1);
-        return spinBox;
-    }
-
-    void setComboValue(QComboBox& comboBox, const QString& value)
-    {
-        const int index = comboBox.findData(value);
-        if (index >= 0)
-            comboBox.setCurrentIndex(index);
-    }
-
-    QString comboValue(const QComboBox& comboBox)
-    {
-        const QVariant data = comboBox.currentData();
-        return data.isValid() ? data.toString() : comboBox.currentText();
-    }
-
-    QString boolText(const QCheckBox& checkbox)
-    {
-        return checkbox.checkState() == Qt::Checked ? QStringLiteral("true") : QStringLiteral("false");
-    }
-
-    QString numberText(const QDoubleSpinBox& spinBox)
-    {
-        return QString::number(spinBox.value(), 'g', 8);
-    }
 }
 
 Launcher::SettingsPage::SettingsPage(
@@ -197,7 +117,6 @@ Launcher::SettingsPage::SettingsPage(
 {
     setObjectName("SettingsPage");
     setupUi(this);
-    setupEnhancedTab();
 
     for (const std::string& name : Launcher::enumerateOpenALDevices())
     {
@@ -259,267 +178,6 @@ Launcher::SettingsPage::SettingsPage(
             contextMenu.exec(configsList->mapToGlobal(pos));
         }
     });
-}
-
-void Launcher::SettingsPage::setupEnhancedTab()
-{
-    auto* enhancedPage = new QWidget(AdvancedTabWidget);
-    auto* outerLayout = new QVBoxLayout(enhancedPage);
-    auto* scrollArea = new QScrollArea(enhancedPage);
-    scrollArea->setWidgetResizable(true);
-    auto* enhancedContent = new QWidget(scrollArea);
-    auto* pageLayout = new QVBoxLayout(enhancedContent);
-    scrollArea->setWidget(enhancedContent);
-    outerLayout->addWidget(scrollArea);
-
-    mShadowMaps = new QGroupBox(tr("OpenMW shadow maps"), enhancedContent);
-    mShadowMaps->setCheckable(true);
-    auto* shadowLayout = new QGridLayout(mShadowMaps);
-    const auto tooltip = tr(
-        "Use OpenMW's cascaded shadow maps. Caster selection, distance and quality settings apply to both renderers.");
-    mShadowMaps->setToolTip(tooltip);
-    mShadowActors = addCheckBox(*shadowLayout, mShadowMaps, tr("Actors"), tooltip, 0, 0);
-    mShadowPlayer = addCheckBox(*shadowLayout, mShadowMaps, tr("Player"), tooltip, 0, 1);
-    mShadowObjects = addCheckBox(*shadowLayout, mShadowMaps, tr("Objects"), tooltip, 1, 0);
-    mShadowTerrain = addCheckBox(*shadowLayout, mShadowMaps, tr("Terrain"), tooltip, 1, 1);
-    mShadowIndoors = addCheckBox(*shadowLayout, mShadowMaps, tr("Indoor shadows"), tooltip, 2, 0);
-    mShadowSoft = addCheckBox(*shadowLayout, mShadowMaps, tr("Soft shadows"), tooltip, 2, 1);
-    mShadowResolution = addSpinBoxRow(*shadowLayout, mShadowMaps, tr("Map resolution"), tooltip, 3, 1, 16384);
-    mShadowCascades = addSpinBoxRow(*shadowLayout, mShadowMaps, tr("Shadow cascades"), tooltip, 4, 1, 8);
-    auto* distanceLabel = new QLabel(tr("Shadow distance"), mShadowMaps);
-    mShadowDistance = new QDoubleSpinBox(mShadowMaps);
-    mShadowDistance->setRange(0, 10000000);
-    mShadowDistance->setDecimals(0);
-    mShadowDistance->setSingleStep(1024);
-    mShadowDistance->setSpecialValueText(tr("Unlimited"));
-    shadowLayout->addWidget(distanceLabel, 5, 0);
-    shadowLayout->addWidget(mShadowDistance, 5, 1);
-    connect(mShadowMaps, &QGroupBox::toggled, this, [this](bool enabled) {
-        if (enabled && !mShadowActors->isChecked() && !mShadowObjects->isChecked() && !mShadowTerrain->isChecked()
-            && !mShadowPlayer->isChecked())
-        {
-            mShadowActors->setChecked(true);
-            mShadowObjects->setChecked(true);
-        }
-    });
-    pageLayout->addWidget(mShadowMaps);
-
-    auto* occlusionGroup = new QGroupBox(tr("Occlusion"), enhancedContent);
-    auto* occlusionLayout = new QGridLayout(occlusionGroup);
-    mEnhancedOcclusionCulling = addCheckBox(*occlusionLayout, occlusionGroup, tr("Enable"),
-        tr("Enable software occlusion culling using a CPU depth buffer."), 0, 0);
-    mEnhancedOcclusionCullingTerrain = addCheckBox(*occlusionLayout, occlusionGroup, tr("Terrain"),
-        tr("Rasterize terrain heightmaps into the occlusion depth buffer."), 0, 1);
-    mEnhancedOcclusionCullingStatics = addCheckBox(*occlusionLayout, occlusionGroup, tr("Statics"),
-        tr("Enable static object participation in software occlusion culling."), 1, 0);
-    mEnhancedOcclusionCullingStaticOccluders = addCheckBox(*occlusionLayout, occlusionGroup, tr("Static occluders"),
-        tr("Rasterize simplified static object meshes into the occlusion depth buffer."), 1, 1);
-    mEnhancedOcclusionCullingSmallObjects = addCheckBox(*occlusionLayout, occlusionGroup, tr("Small objects"),
-        tr("Test small objects against the terrain and static occlusion depth buffer."), 2, 0);
-    mEnhancedOcclusionCullingInteriors = addCheckBox(*occlusionLayout, occlusionGroup, tr("Interiors"),
-        tr("Enable software occlusion culling in interior cells."), 2, 1);
-    mEnhancedOcclusionDebugOverlay = addCheckBox(*occlusionLayout, occlusionGroup, tr("Debug overlay"),
-        tr("Show the software occlusion depth buffer as an overlay."), 3, 0);
-    mEnhancedOcclusionDebugMessages = addCheckBox(*occlusionLayout, occlusionGroup, tr("Debug messages"),
-        tr("Log periodic occlusion culling statistics."), 3, 1);
-    mEnhancedOcclusionBufferWidth = addSpinBoxRow(*occlusionLayout, occlusionGroup, tr("Buffer width"),
-        tr("Software occlusion depth buffer width in pixels."), 4, 64, 2048);
-    mEnhancedOcclusionBufferHeight = addSpinBoxRow(*occlusionLayout, occlusionGroup, tr("Buffer height"),
-        tr("Software occlusion depth buffer height in pixels."), 5, 64, 1024);
-    mEnhancedOcclusionTerrainLod = addSpinBoxRow(*occlusionLayout, occlusionGroup, tr("Terrain LOD"),
-        tr("Terrain LOD level for the occlusion mesh."), 6, 0, 6);
-    mEnhancedOcclusionTerrainRadius = addSpinBoxRow(*occlusionLayout, occlusionGroup, tr("Terrain radius"),
-        tr("Radius in cells around the camera to include terrain as an occluder."), 7, 1, 20);
-    mEnhancedOcclusionOccluderMinRadius = addDoubleSpinBoxRow(*occlusionLayout, occlusionGroup,
-        tr("Occluder min radius"), tr("Minimum bounding sphere radius for static objects used as occluders."), 8, 50.0,
-        50000.0, 1);
-    mEnhancedOcclusionOccluderMaxRadius = addDoubleSpinBoxRow(*occlusionLayout, occlusionGroup,
-        tr("Occluder max radius"), tr("Maximum bounding sphere radius for unpaged occluder candidates."), 9, 500.0,
-        100000.0, 1);
-    mEnhancedOcclusionOccluderShrinkFactor
-        = addDoubleSpinBoxRow(*occlusionLayout, occlusionGroup, tr("Occluder shrink factor"),
-            tr("Shrink each retained opaque triangle toward its own centroid. Values of 1 or greater preserve it."), 10,
-            0.1, 2.0, 2);
-    mEnhancedOcclusionOccluderMeshResolution
-        = addSpinBoxRow(*occlusionLayout, occlusionGroup, tr("Occluder mesh resolution"),
-            tr("Controls the number of original opaque triangles retained as occluders."), 11, 4, 32);
-    mEnhancedOcclusionOccluderMaxMeshResolution
-        = addSpinBoxRow(*occlusionLayout, occlusionGroup, tr("Occluder max mesh resolution"),
-            tr("Maximum resolution when adapting the triangle budget to large occluders."), 12, 4, 64);
-    mEnhancedOcclusionOccluderInsideThreshold
-        = addDoubleSpinBoxRow(*occlusionLayout, occlusionGroup, tr("Inside threshold (legacy)"),
-            tr("Retained for configuration compatibility. Opaque triangle occluders use clipping and remain usable "
-               "from inside their model bounds."),
-            13, 0.1, 5.0, 2);
-    mEnhancedOcclusionOccluderInsideThreshold->setEnabled(false);
-    mEnhancedOcclusionOccluderMaxDistance = addDoubleSpinBoxRow(*occlusionLayout, occlusionGroup,
-        tr("Occluder max distance"), tr("Maximum distance for rasterizing a building as an occluder."), 14, 1000.0,
-        100000.0, 1);
-    mEnhancedOcclusionMaxTriangles = addSpinBoxRow(*occlusionLayout, occlusionGroup, tr("Max triangles"),
-        tr("Maximum number of building occluder triangles to rasterize per frame. Use 0 for unlimited."), 15, 0,
-        500000);
-    mEnhancedOcclusionStaticRasterTimeBudgetMs = addDoubleSpinBoxRow(*occlusionLayout, occlusionGroup,
-        tr("Static raster budget"), tr("Maximum static occluder rasterization time per camera pass in milliseconds."),
-        16, 0.0, 50.0, 2);
-    mEnhancedOcclusionMinOccluderScreenRatio = addDoubleSpinBoxRow(*occlusionLayout, occlusionGroup,
-        tr("Min occluder screen"), tr("Minimum approximate screen coverage for static occluders."), 17, 0.0, 1.0, 5);
-    mEnhancedOcclusionMinOccludeeScreenRatio = addDoubleSpinBoxRow(*occlusionLayout, occlusionGroup,
-        tr("Min occludee screen"), tr("Minimum approximate screen coverage for objects to run an occlusion test."), 18,
-        0.0, 1.0, 5);
-    mEnhancedOcclusionAdaptiveStatics = addCheckBox(*occlusionLayout, occlusionGroup, tr("Adaptive occlusion"),
-        tr("Temporarily use terrain-only occlusion when enhanced cell occlusion is expensive and low benefit."), 19, 0);
-    mEnhancedOcclusionAdaptiveMinBenefitRatio = addDoubleSpinBoxRow(*occlusionLayout, occlusionGroup,
-        tr("Adaptive min benefit"), tr("Minimum occluded/tested ratio required to keep static occluders active."), 20,
-        0.0, 1.0, 3);
-    mEnhancedOcclusionAdaptiveCooldownFrames = addSpinBoxRow(*occlusionLayout, occlusionGroup,
-        tr("Adaptive cooldown"), tr("Frames to keep static occluders disabled after an expensive low-benefit pass."), 21,
-        0, 10000);
-    QLabel* occlusionWaterCamerasLabel = nullptr;
-    addComboRow(*occlusionLayout, occlusionWaterCamerasLabel, mEnhancedOcclusionWaterCameras, occlusionGroup,
-        tr("Water cameras"), tr("Select which cameras participate in enhanced water occlusion handling."), 22);
-    mEnhancedOcclusionWaterCameras->addItem(tr("Main"), QStringLiteral("main"));
-    mEnhancedOcclusionWaterCameras->addItem(tr("Water"), QStringLiteral("water"));
-    mEnhancedOcclusionWaterCameras->addItem(tr("All"), QStringLiteral("all"));
-    mEnhancedOcclusionWaterStaticOccluders = addCheckBox(*occlusionLayout, occlusionGroup,
-        tr("Water static occluders"), tr("Allow static occluder rasterization in water reflection/refraction cameras."),
-        23, 0);
-    pageLayout->addWidget(occlusionGroup);
-
-    pageLayout->addStretch(1);
-    AdvancedTabWidget->addTab(enhancedPage, tr("Enhanced"));
-}
-
-void Launcher::SettingsPage::loadEnhancedSettings()
-{
-    const auto& shadows = Settings::shadows();
-    mShadowMaps->setChecked(shadows.mEnableShadows);
-    loadSettingBool(shadows.mActorShadows, *mShadowActors);
-    loadSettingBool(shadows.mPlayerShadows, *mShadowPlayer);
-    loadSettingBool(shadows.mObjectShadows, *mShadowObjects);
-    loadSettingBool(shadows.mTerrainShadows, *mShadowTerrain);
-    loadSettingBool(shadows.mEnableIndoorShadows, *mShadowIndoors);
-    loadSettingBool(shadows.mSoftShadows, *mShadowSoft);
-    mShadowResolution->setMaximum(std::max(16384, shadows.mShadowMapResolution.get()));
-    mShadowResolution->setValue(shadows.mShadowMapResolution);
-    mShadowCascades->setValue(shadows.mNumberOfShadowMaps);
-    mShadowDistance->setMaximum(std::max(10000000.0, double(shadows.mMaximumShadowMapDistance.get())));
-    mShadowDistance->setValue(shadows.mMaximumShadowMapDistance);
-
-    SceneUtil::Enhanced::loadSettings(mCfgMgr);
-
-    mEnhancedOcclusionCulling->setCheckState(
-        SceneUtil::Enhanced::occlusionCulling() ? Qt::Checked : Qt::Unchecked);
-    mEnhancedOcclusionCullingTerrain->setCheckState(
-        SceneUtil::Enhanced::occlusionCullingTerrain() ? Qt::Checked : Qt::Unchecked);
-    mEnhancedOcclusionCullingStatics->setCheckState(
-        SceneUtil::Enhanced::occlusionCullingStatics() ? Qt::Checked : Qt::Unchecked);
-    mEnhancedOcclusionCullingStaticOccluders->setCheckState(
-        SceneUtil::Enhanced::occlusionCullingStaticOccluders() ? Qt::Checked : Qt::Unchecked);
-    mEnhancedOcclusionCullingSmallObjects->setCheckState(
-        SceneUtil::Enhanced::occlusionCullingSmallObjects() ? Qt::Checked : Qt::Unchecked);
-    mEnhancedOcclusionCullingInteriors->setCheckState(
-        SceneUtil::Enhanced::occlusionCullingInteriors() ? Qt::Checked : Qt::Unchecked);
-    mEnhancedOcclusionDebugOverlay->setCheckState(
-        SceneUtil::Enhanced::occlusionDebugOverlay() ? Qt::Checked : Qt::Unchecked);
-    mEnhancedOcclusionDebugMessages->setCheckState(
-        SceneUtil::Enhanced::occlusionDebugMessages() ? Qt::Checked : Qt::Unchecked);
-    mEnhancedOcclusionBufferWidth->setValue(SceneUtil::Enhanced::occlusionBufferWidth());
-    mEnhancedOcclusionBufferHeight->setValue(SceneUtil::Enhanced::occlusionBufferHeight());
-    mEnhancedOcclusionTerrainLod->setValue(SceneUtil::Enhanced::occlusionTerrainLod());
-    mEnhancedOcclusionTerrainRadius->setValue(SceneUtil::Enhanced::occlusionTerrainRadius());
-    mEnhancedOcclusionOccluderMinRadius->setValue(SceneUtil::Enhanced::occlusionOccluderMinRadius());
-    mEnhancedOcclusionOccluderMaxRadius->setValue(SceneUtil::Enhanced::occlusionOccluderMaxRadius());
-    mEnhancedOcclusionOccluderShrinkFactor->setValue(SceneUtil::Enhanced::occlusionOccluderShrinkFactor());
-    mEnhancedOcclusionOccluderMeshResolution->setValue(SceneUtil::Enhanced::occlusionOccluderMeshResolution());
-    mEnhancedOcclusionOccluderMaxMeshResolution->setValue(
-        SceneUtil::Enhanced::occlusionOccluderMaxMeshResolution());
-    mEnhancedOcclusionOccluderInsideThreshold->setValue(SceneUtil::Enhanced::occlusionOccluderInsideThreshold());
-    mEnhancedOcclusionOccluderMaxDistance->setValue(SceneUtil::Enhanced::occlusionOccluderMaxDistance());
-    mEnhancedOcclusionMaxTriangles->setValue(SceneUtil::Enhanced::occlusionMaxTriangles());
-    mEnhancedOcclusionStaticRasterTimeBudgetMs->setValue(
-        SceneUtil::Enhanced::occlusionStaticRasterTimeBudgetMs());
-    mEnhancedOcclusionMinOccluderScreenRatio->setValue(SceneUtil::Enhanced::occlusionMinOccluderScreenRatio());
-    mEnhancedOcclusionMinOccludeeScreenRatio->setValue(SceneUtil::Enhanced::occlusionMinOccludeeScreenRatio());
-    mEnhancedOcclusionAdaptiveStatics->setCheckState(
-        SceneUtil::Enhanced::occlusionAdaptiveStatics() ? Qt::Checked : Qt::Unchecked);
-    mEnhancedOcclusionAdaptiveMinBenefitRatio->setValue(
-        SceneUtil::Enhanced::occlusionAdaptiveMinBenefitRatio());
-    mEnhancedOcclusionAdaptiveCooldownFrames->setValue(
-        SceneUtil::Enhanced::occlusionAdaptiveCooldownFrames());
-    setComboValue(*mEnhancedOcclusionWaterCameras,
-        QString::fromStdString(SceneUtil::Enhanced::occlusionWaterCameras()));
-    mEnhancedOcclusionWaterStaticOccluders->setCheckState(
-        SceneUtil::Enhanced::occlusionWaterStaticOccluders() ? Qt::Checked : Qt::Unchecked);
-
-}
-
-void Launcher::SettingsPage::saveEnhancedSettings() const
-{
-    auto& shadows = Settings::shadows();
-    shadows.mEnableShadows.set(mShadowMaps->isChecked());
-    saveSettingBool(*mShadowActors, shadows.mActorShadows);
-    saveSettingBool(*mShadowPlayer, shadows.mPlayerShadows);
-    saveSettingBool(*mShadowObjects, shadows.mObjectShadows);
-    saveSettingBool(*mShadowTerrain, shadows.mTerrainShadows);
-    saveSettingBool(*mShadowIndoors, shadows.mEnableIndoorShadows);
-    saveSettingBool(*mShadowSoft, shadows.mSoftShadows);
-    shadows.mShadowMapResolution.set(mShadowResolution->value());
-    shadows.mNumberOfShadowMaps.set(mShadowCascades->value());
-    shadows.mMaximumShadowMapDistance.set(static_cast<float>(mShadowDistance->value()));
-
-    const auto settingsPath = mCfgMgr.getUserConfigPath() / "openmw-enhanced.cfg";
-    QDir().mkpath(QFileInfo(Files::pathToQString(settingsPath)).absolutePath());
-
-    QFile file(Files::pathToQString(settingsPath));
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate))
-    {
-        Log(Debug::Error) << "Could not write OpenMW Enhanced settings: " << settingsPath;
-        return;
-    }
-
-    QTextStream stream(&file);
-    stream << "# OpenMW Enhanced fork-specific settings.\n";
-    stream << "# This file is managed by the launcher Enhanced settings tab.\n\n";
-
-    stream << "[Occlusion]\n";
-    stream << "occlusion culling = " << boolText(*mEnhancedOcclusionCulling) << '\n';
-    stream << "occlusion culling terrain = " << boolText(*mEnhancedOcclusionCullingTerrain) << '\n';
-    stream << "occlusion culling statics = " << boolText(*mEnhancedOcclusionCullingStatics) << '\n';
-    stream << "occlusion culling static occluders = " << boolText(*mEnhancedOcclusionCullingStaticOccluders)
-           << '\n';
-    stream << "occlusion culling small objects = " << boolText(*mEnhancedOcclusionCullingSmallObjects) << '\n';
-    stream << "occlusion buffer width = " << mEnhancedOcclusionBufferWidth->value() << '\n';
-    stream << "occlusion buffer height = " << mEnhancedOcclusionBufferHeight->value() << '\n';
-    stream << "occlusion terrain lod = " << mEnhancedOcclusionTerrainLod->value() << '\n';
-    stream << "occlusion terrain radius = " << mEnhancedOcclusionTerrainRadius->value() << '\n';
-    stream << "occlusion occluder min radius = " << numberText(*mEnhancedOcclusionOccluderMinRadius) << '\n';
-    stream << "occlusion occluder max radius = " << numberText(*mEnhancedOcclusionOccluderMaxRadius) << '\n';
-    stream << "occlusion occluder shrink factor = " << numberText(*mEnhancedOcclusionOccluderShrinkFactor) << '\n';
-    stream << "occlusion occluder mesh resolution = " << mEnhancedOcclusionOccluderMeshResolution->value() << '\n';
-    stream << "occlusion occluder max mesh resolution = " << mEnhancedOcclusionOccluderMaxMeshResolution->value()
-           << '\n';
-    stream << "occlusion occluder inside threshold = " << numberText(*mEnhancedOcclusionOccluderInsideThreshold)
-           << '\n';
-    stream << "occlusion occluder max distance = " << numberText(*mEnhancedOcclusionOccluderMaxDistance) << '\n';
-    stream << "occlusion debug overlay = " << boolText(*mEnhancedOcclusionDebugOverlay) << '\n';
-    stream << "occlusion debug messages = " << boolText(*mEnhancedOcclusionDebugMessages) << '\n';
-    stream << "occlusion culling interiors = " << boolText(*mEnhancedOcclusionCullingInteriors) << '\n';
-    stream << "occlusion max triangles = " << mEnhancedOcclusionMaxTriangles->value() << '\n';
-    stream << "occlusion static raster time budget ms = "
-           << numberText(*mEnhancedOcclusionStaticRasterTimeBudgetMs) << '\n';
-    stream << "occlusion min occluder screen ratio = " << numberText(*mEnhancedOcclusionMinOccluderScreenRatio)
-           << '\n';
-    stream << "occlusion min occludee screen ratio = " << numberText(*mEnhancedOcclusionMinOccludeeScreenRatio)
-           << '\n';
-    stream << "occlusion adaptive statics = " << boolText(*mEnhancedOcclusionAdaptiveStatics) << '\n';
-    stream << "occlusion adaptive min benefit ratio = "
-           << numberText(*mEnhancedOcclusionAdaptiveMinBenefitRatio) << '\n';
-    stream << "occlusion adaptive cooldown frames = " << mEnhancedOcclusionAdaptiveCooldownFrames->value() << '\n';
-    stream << "occlusion water cameras = " << comboValue(*mEnhancedOcclusionWaterCameras) << '\n';
-    stream << "occlusion water static occluders = " << boolText(*mEnhancedOcclusionWaterStaticOccluders) << "\n\n";
-
-    file.close();
-    SceneUtil::Enhanced::loadSettings(mCfgMgr);
 }
 
 void Launcher::SettingsPage::loadCellsForAutocomplete(QStringList cellNames)
@@ -726,7 +384,6 @@ bool Launcher::SettingsPage::loadSettings()
         runScriptAfterStartupField->setText(mGameSettings.value("script-run").value);
     }
 
-    loadEnhancedSettings();
     return true;
 }
 
@@ -964,7 +621,6 @@ void Launcher::SettingsPage::saveSettings()
             mGameSettings.setValue("script-run", { scriptRun });
     }
 
-    saveEnhancedSettings();
 }
 
 void Launcher::SettingsPage::slotLoadedCellsChanged(QStringList cellNames)

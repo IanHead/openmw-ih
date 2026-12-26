@@ -13,17 +13,10 @@ namespace Config
     class GameSettings;
 }
 
-class QGroupBox;
-
 namespace Launcher
 {
     class SettingsPage;
 }
-
-class QCheckBox;
-class QComboBox;
-class QDoubleSpinBox;
-class QSpinBox;
 
 namespace Launcher
 {
@@ -52,20 +45,6 @@ namespace Launcher
         void slotOpenFile(QTreeWidgetItem* item);
 
     private:
-        QGroupBox* mShadowMaps = nullptr;
-        QCheckBox* mShadowActors = nullptr;
-        QCheckBox* mShadowPlayer = nullptr;
-        QCheckBox* mShadowTerrain = nullptr;
-        QCheckBox* mShadowObjects = nullptr;
-        QCheckBox* mShadowIndoors = nullptr;
-        QCheckBox* mShadowSoft = nullptr;
-        QSpinBox* mShadowResolution = nullptr;
-        QSpinBox* mShadowCascades = nullptr;
-        QDoubleSpinBox* mShadowDistance = nullptr;
-
-        void setupEnhancedTab();
-        void loadEnhancedSettings();
-        void saveEnhancedSettings() const;
         void populateLoadedConfigs();
 
         const Files::ConfigurationManager& mCfgMgr;
@@ -73,35 +52,6 @@ namespace Launcher
         Config::GameSettings& mGameSettings;
         QCompleter mCellNameCompleter;
         QStringListModel mCellNameCompleterModel;
-
-        QCheckBox* mEnhancedOcclusionCulling = nullptr;
-        QCheckBox* mEnhancedOcclusionCullingTerrain = nullptr;
-        QCheckBox* mEnhancedOcclusionCullingStatics = nullptr;
-        QCheckBox* mEnhancedOcclusionCullingStaticOccluders = nullptr;
-        QCheckBox* mEnhancedOcclusionCullingSmallObjects = nullptr;
-        QCheckBox* mEnhancedOcclusionCullingInteriors = nullptr;
-        QCheckBox* mEnhancedOcclusionDebugOverlay = nullptr;
-        QCheckBox* mEnhancedOcclusionDebugMessages = nullptr;
-        QSpinBox* mEnhancedOcclusionBufferWidth = nullptr;
-        QSpinBox* mEnhancedOcclusionBufferHeight = nullptr;
-        QSpinBox* mEnhancedOcclusionTerrainLod = nullptr;
-        QSpinBox* mEnhancedOcclusionTerrainRadius = nullptr;
-        QDoubleSpinBox* mEnhancedOcclusionOccluderMinRadius = nullptr;
-        QDoubleSpinBox* mEnhancedOcclusionOccluderMaxRadius = nullptr;
-        QDoubleSpinBox* mEnhancedOcclusionOccluderShrinkFactor = nullptr;
-        QSpinBox* mEnhancedOcclusionOccluderMeshResolution = nullptr;
-        QSpinBox* mEnhancedOcclusionOccluderMaxMeshResolution = nullptr;
-        QDoubleSpinBox* mEnhancedOcclusionOccluderInsideThreshold = nullptr;
-        QDoubleSpinBox* mEnhancedOcclusionOccluderMaxDistance = nullptr;
-        QSpinBox* mEnhancedOcclusionMaxTriangles = nullptr;
-        QDoubleSpinBox* mEnhancedOcclusionStaticRasterTimeBudgetMs = nullptr;
-        QDoubleSpinBox* mEnhancedOcclusionMinOccluderScreenRatio = nullptr;
-        QDoubleSpinBox* mEnhancedOcclusionMinOccludeeScreenRatio = nullptr;
-        QCheckBox* mEnhancedOcclusionAdaptiveStatics = nullptr;
-        QDoubleSpinBox* mEnhancedOcclusionAdaptiveMinBenefitRatio = nullptr;
-        QSpinBox* mEnhancedOcclusionAdaptiveCooldownFrames = nullptr;
-        QComboBox* mEnhancedOcclusionWaterCameras = nullptr;
-        QCheckBox* mEnhancedOcclusionWaterStaticOccluders = nullptr;
 
         /**
          * Load the cells associated with the given content files for use in autocomplete

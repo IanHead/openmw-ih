@@ -380,7 +380,7 @@ Vulkan; startup logs report the actual Vulkan device. The existing launcher GPU
 selection is matched by PCI address when requested. Resize, high-DPI input and
 VSync changes route to the selected backend.
 
-This is an experimental integration, not feature parity. Vulkan startup now
+This is an integration, not feature parity. Vulkan startup now
 creates one Vulkan SDL window and a CPU OSG window/state adapter; it does not
 create or realize an OpenGL context. The adapter never claims a current GL
 context and dispatches native presentation only. GL realization, extension
@@ -988,7 +988,7 @@ word in native GLSL. Explicit `(add, one, zero)` effect passes are accepted as
 replacement, including temporal AO passes; other attachment blend equations,
 compute passes still require implementation.
 
-The launcher Enhanced tab exposes the original `[Shadows]` settings: enable,
+The game's shadow options expose the original `[Shadows]` settings: enable,
 actor/player/object/terrain casters, indoor shadows, soft filtering, resolution,
 cascade count and distance. They persist in normal `settings.cfg`, independently
 of the removed screen-space effect. OpenGL keeps its existing implementation.
@@ -1200,7 +1200,7 @@ Follow `AGENTS.md`: agents perform static source checks and do not run builds,
 Docker builds, packaging, test executables, or runtime checks. The user runs the
 existing cached scripts and reports results. Keep `.build/` caches intact.
 
-The development and AppImage scripts enable the experimental module; standalone
+The development and AppImage scripts enable the module; standalone
 CMake builds can use `OPENMW_BUILD_VULKAN_RENDERER=ON`. The module requires
 Vulkan development headers/libraries and glslangValidator. OpenGL-only CMake
 builds leave the option off and do not require either dependency.
@@ -1214,8 +1214,7 @@ The packaged module is `usr/bin/openmw-renderer-vulkan.so` on Linux. Its compile
 basic shaders are installed under `resources/shaders/vulkan/`. Module creation
 uses `Render::BackendModule` with an SDL Vulkan window.
 
-For the first visible check, select **Graphics → Renderer → Vulkan
-(experimental)** in the launcher, save the settings, and launch the game. The
+For the first visible check, select **Graphics → Renderer → Vulkan** in the launcher, save the settings, and launch the game. The
 window title should identify Vulkan. Check the main menu, readable fonts,
 loading screen, and a loaded save with camera movement and visible world
 geometry. `openmw.log` should contain `Vulkan Renderer: <device name>`.

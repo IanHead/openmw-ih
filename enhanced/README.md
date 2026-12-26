@@ -102,7 +102,7 @@ list comes from [our Arch PKGBUILD](../archlinux/PKGBUILD), forked from Arch's
 [official OpenMW packaging](https://gitlab.archlinux.org/archlinux/packaging/packages/openmw).
 [Recorded provenance](../archlinux/UPSTREAM.md) includes the exact baseline.
 Arch's `bullet-dp` already enables double precision and multithreading; it is
-used directly by default. OpenGL and the experimental Vulkan backend are built
+used directly by default. OpenGL and the Vulkan backend are built
 in every format, with `glslang` available for runtime OMWFX compilation.
 
 Build a native Arch package from the current working tree as your normal user:
