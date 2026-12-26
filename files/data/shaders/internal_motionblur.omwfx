@@ -30,6 +30,16 @@ fragment main {
     // motionBlurPlayer: the player seen from the camera, w one in third person. motionBlurUp: which way is
     // up from there, w how much of a frame's motion each side of a pixel takes in.
 
+    // How far away what a pixel shows is. The sky has no depth of its own, and what is read there may come out as
+    // nothing at all, or as the nearest there is to see. It is far away, and only turning moves it.
+    float reach(vec2 uv)
+    {
+        mat4 p = omw_ProjectionMatrix();
+        float nearest = abs(p[3][2] / (1.0 + p[2][2]));
+        float distance = omw_GetLinearDepth(uv);
+        return omw_ReadSceneDepth(uv) <= 0.0 || !(distance > 1.001 * nearest) ? 1e7 : distance;
+    }
+
     // What moves with the camera stays sharp and lends its colour to nothing: hands and weapon, or the
     // player's figure. 0 for those, 1 for the world.
     float world(vec2 uv, float distance)
@@ -46,7 +56,7 @@ fragment main {
     {
         vec4 scene = omw_GetLastShader(omw_TexCoord);
         omw_FragColor = scene;
-        float distance = omw_GetLinearDepth(omw_TexCoord);
+        float distance = reach(omw_TexCoord);
         // Where this was a frame ago (VulkanFrameDriver::prepareMotionBlur).
         vec4 at = vec4(omw_TexCoord, 1.0, 1.0 / max(distance, 1.0));
         float w = dot(motionBlurW, at);
@@ -70,7 +80,7 @@ fragment main {
         {
             vec2 there = omw_TexCoord + motion * ((2.0 * float(i) + 1.0) / float(count) - 1.0);
             there = clamp(there, vec2(0.0005), vec2(0.9995));
-            float weight = world(there, omw_GetLinearDepth(there));
+            float weight = world(there, reach(there));
             vec3 light = omw_GetLastShader(there).rgb;
             // Mixed as light, not as the screen's numbers for it.
             sum += light * light * weight;
