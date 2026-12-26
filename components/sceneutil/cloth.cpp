@@ -742,7 +742,9 @@ namespace SceneUtil
         {
             geometry = new osg::Geometry;
             geometry->setName(source.getName());
-            geometry->setDataVariance(osg::Object::DYNAMIC);
+            // Not DYNAMIC: the next frame would wait until one with such a thing in it is drawn, and taking
+            // turns sees to it already that none is written while it is drawn.
+            geometry->setDataVariance(osg::Object::STATIC);
             geometry->setSupportsDisplayList(false);
             geometry->setUseVertexBufferObjects(true);
             geometry->setCullingActive(false);
@@ -776,6 +778,8 @@ namespace SceneUtil
             osg::ref_ptr<ReachCallback> callback = new ReachCallback;
             callback->mBox = mReach;
             geometry->setComputeBoundingBoxCallback(callback);
+            // Worked out now, not by whichever thread asks first.
+            geometry->getBound();
         }
         shared.write(*shared.mGeometry[0]);
     }
