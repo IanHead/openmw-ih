@@ -20,6 +20,7 @@ namespace SceneUtil
     class Skeleton;
     class Bone;
     class ClothBody;
+    class Skirt;
     class Swing;
     struct SwingWeights;
 
@@ -214,6 +215,7 @@ namespace SceneUtil
         void cullHair(osg::NodeVisitor* nv);
         // Whether what hangs free has moved.
         bool swing(osg::NodeVisitor* nv);
+        bool swingSkirt(const osg::Matrixd& worldFromLocal, float strength);
         osg::Matrixf skinTransform() const;
         void setBounds(const osg::BoundingBox& box);
 
@@ -249,6 +251,11 @@ namespace SceneUtil
         std::unique_ptr<ClothBody> mCloth;
         bool mNoCloth{ false };
         std::unique_ptr<Swing> mSwing;
+        std::shared_ptr<Skirt> mSkirt;
+        // Its pieces now, from the model to the skeleton, and how much of them to use.
+        std::vector<osg::Matrixf> mSkirtPieces;
+        float mSkirtShare{ 0 };
+        std::uint64_t mSkirtRevision{ 0 };
 
         bool initFromParentSkeleton(osg::NodeVisitor* nv);
 

@@ -1,5 +1,7 @@
 #include "skeleton.hpp"
 
+#include "skirt.hpp"
+
 #include <algorithm>
 #include <cstdint>
 
@@ -126,6 +128,13 @@ namespace SceneUtil
     bool Skeleton::getActive() const
     {
         return mActive != Inactive;
+    }
+
+    std::shared_ptr<Skirt> Skeleton::getSkirt()
+    {
+        if (!mSkirt)
+            mSkirt = std::make_shared<Skirt>(*this);
+        return mSkirt->valid() ? mSkirt : nullptr;
     }
 
     void Skeleton::markDirty()

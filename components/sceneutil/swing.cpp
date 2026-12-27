@@ -1,11 +1,13 @@
 #include "swing.hpp"
 
 #include "riggeometry.hpp"
+#include "skirt.hpp"
 
 #include <components/misc/strings/algorithm.hpp>
 
 #include <osg/MatrixTransform>
 #include <osg/NodeVisitor>
+#include <osg/TriangleIndexFunctor>
 #include <osg/observer_ptr>
 
 #include <algorithm>
@@ -14,7 +16,6 @@
 #include <cmath>
 #include <map>
 #include <mutex>
-#include <optional>
 
 namespace SceneUtil
 {
@@ -47,24 +48,32 @@ namespace SceneUtil
             return result;
         }
 
-        // Level with the hips, with the legs downwards.
-        struct Hips
+        // Whether there is cloth between the legs, as in a robe but not in trousers.
+        struct FindCloth
         {
-            osg::Vec3f mMiddle;
-            osg::Vec3f mSide;
-            osg::Vec3f mFront;
-            osg::Vec3f mDown;
+            const std::vector<osg::Vec3f>* mPlaces = nullptr;
+            bool mFound = false;
 
-            Hips(const osg::Vec3f& left, const osg::Vec3f& right, const osg::Vec3f& down)
-                : mMiddle((left + right) * 0.5f)
-                , mSide(right - left)
-                , mDown(down)
+            void operator()(unsigned a, unsigned b, unsigned c)
             {
-                mSide -= mDown * (mSide * mDown);
-                mSide.normalize();
-                mFront = mSide ^ mDown;
+                const auto& places = *mPlaces;
+                if (std::max({ a, b, c }) >= places.size())
+                    return;
+                const auto [left, right] = std::minmax({ places[a].x(), places[b].x(), places[c].x() });
+                const float lowest = std::max({ places[a].z(), places[b].z(), places[c].z() });
+                mFound |= left < -0.5f && right > 0.5f && lowest < -14.f;
             }
         };
+    }
+
+    double Swing::time()
+    {
+        return sFrame.mTime;
+    }
+
+    const osg::Vec3f& Swing::wind()
+    {
+        return sFrame.mWind;
     }
 
     void Swing::beginFrame(bool enabled, double time, const osg::Vec3d& eye, const osg::Vec3f& wind)
@@ -114,9 +123,6 @@ namespace SceneUtil
         const auto bone = [&](int index) {
             return index >= 0 && static_cast<std::size_t>(index) < bones.size() ? bones[index] : nullptr;
         };
-        std::optional<Hips> hips;
-        if (const auto *left = bone(data.mLeftHip), *right = bone(data.mRightHip); left && right)
-            hips.emplace(left->getTrans(), right->getTrans(), osg::Vec3f(0, 0, -1));
 
         const osg::Matrixd skeletonFromWorld = osg::Matrixd::inverse(worldFromSkeleton);
         const float size = static_cast<float>(worldFromSkeleton.getScale().z());
@@ -127,16 +133,7 @@ namespace SceneUtil
             State& state = mStates[i];
             osg::Vec3f tip = weight.mTip;
             osg::Vec3f out = weight.mOut;
-            if (weight.mBone == -1)
-            {
-                if (!hips)
-                    continue;
-                const auto place
-                    = [&](const osg::Vec3f& v) { return hips->mSide * v.x() + hips->mFront * v.y() - hips->mDown * v.z(); };
-                tip = hips->mMiddle + place(weight.mTip);
-                out = place(weight.mOut);
-            }
-            else if (weight.mBone >= 0)
+            if (weight.mBone >= 0)
             {
                 const osg::Matrixf* matrix = bone(weight.mBone);
                 if (!matrix)
@@ -203,15 +200,95 @@ namespace SceneUtil
                 shift /= std::cbrt(1.f + share * share * share);
                 // On a circle, not a line: what swings out goes up a little.
                 shift.z() += (shift.x() * shift.x() + shift.y() * shift.y()) / (4.f * reach);
-                // In a fall the air gets under a skirt and opens it.
-                if (weight.mBone == -1 && shift.z() > 0.f)
-                    shift += outwards * (shift.z() * 0.5f);
             }
             const osg::Vec3f local(osg::Matrixd::transform3x3(osg::Vec3d(shift * strength), skeletonFromWorld));
             changed |= local != mShifts[i];
             mShifts[i] = local;
         }
         return changed;
+    }
+
+    static void findSkirt(SwingWeights& result, const osg::Geometry& geometry, const osg::Vec3Array& vertices,
+        std::span<const SwingBone> bones, std::span<const std::vector<std::pair<std::size_t, float>>> influences)
+    {
+        const auto find = [&](std::string_view name) {
+            return std::find_if(bones.begin(), bones.end(), [&](const SwingBone& bone) { return bone.mName == name; });
+        };
+        const auto leftHip = find("bip01 l thigh"), rightHip = find("bip01 r thigh");
+        if (leftHip == bones.end() || rightHip == bones.end())
+            return;
+        const osg::Matrixf left = osg::Matrixf::inverse(leftHip->mInvBind);
+        const osg::Matrixf right = osg::Matrixf::inverse(rightHip->mInvBind);
+        osg::Vec3f down = axis(left) + axis(right);
+        down.normalize();
+        const osg::Matrixf hips = Skirt::hips(left.getTrans(), right.getTrans(), down);
+        const osg::Matrixf hipsFromModel = osg::Matrixf::inverse(hips);
+
+        std::vector<osg::Vec3f> places(vertices.size());
+        for (std::size_t i = 0; i < places.size(); ++i)
+            places[i] = vertices[i] * hipsFromModel;
+        osg::TriangleIndexFunctor<FindCloth> cloth;
+        cloth.mPlaces = &places;
+        geometry.accept(cloth);
+        if (!cloth.mFound)
+            return;
+
+        std::vector<int> legs(bones.size(), -1);
+        const std::size_t firstLeg = result.mWeights.size();
+        for (std::size_t i = 0; i < bones.size(); ++i)
+            for (std::string_view part : { "thigh", "calf", "foot", "toe" })
+                if (legs[i] < 0 && bones[i].mName.find(part) != std::string::npos)
+                {
+                    legs[i] = static_cast<int>(result.mLegs.size());
+                    result.mLegs.push_back(static_cast<std::uint32_t>(i));
+                }
+        const std::size_t firstPiece = firstLeg + result.mLegs.size();
+
+        for (std::size_t i = 0; i < places.size(); ++i)
+        {
+            const osg::Vec3f& place = places[i];
+            // Close to the bone it is a leg.
+            float apart = 1e6f;
+            for (const osg::Matrixf* hip : { &left, &right })
+            {
+                const osg::Vec3f way = vertices[i] - hip->getTrans();
+                const osg::Vec3f along = axis(*hip);
+                apart = std::min(apart, (way - along * (way * along)).length());
+            }
+            const float depth = -place.z() - Skirt::sTop;
+            const float loose = smooth(depth / 12.f) * smooth((apart - 2.5f) / 2.5f);
+            if (loose < 0.02f)
+                continue;
+            float share = 0;
+            for (const auto& [bone, weight] : influences[i])
+                if (bone < legs.size() && legs[bone] >= 0)
+                {
+                    result.mInfluences.push_back({ static_cast<std::uint32_t>(i),
+                        static_cast<std::uint32_t>(firstLeg + legs[bone]), weight * loose });
+                    share += weight * loose;
+                }
+            if (share <= 0.f)
+                continue;
+            // Between two strands, and between the middles of two pieces.
+            float around = std::atan2(place.x(), place.y()) / (2.f * osg::PIf) * Skirt::sStrands;
+            if (around < 0.f)
+                around += Skirt::sStrands;
+            const int strand = static_cast<int>(around);
+            const float next = around - strand;
+            const float along = std::clamp(depth / Skirt::sPiece - 0.5f, 0.f, Skirt::sPieces - 1.f);
+            const int piece = std::min(static_cast<int>(along), Skirt::sPieces - 2);
+            const float below = along - piece;
+            for (const auto& [side, sideShare] : { std::pair(0, 1.f - next), std::pair(1, next) })
+                for (const auto& [lower, lowerShare] : { std::pair(0, 1.f - below), std::pair(1, below) })
+                    if (sideShare * lowerShare > 0.001f)
+                        result.mInfluences.push_back({ static_cast<std::uint32_t>(i),
+                            static_cast<std::uint32_t>(
+                                firstPiece + (strand + side) % Skirt::sStrands * Skirt::sPieces + piece + lower),
+                            share * sideShare * lowerShare });
+        }
+        for (int i = 0; i < Skirt::sBones; ++i)
+            result.mPieces.push_back(hipsFromModel
+                * osg::Matrixf::inverse(Skirt::rest(i / Skirt::sPieces, i % Skirt::sPieces)));
     }
 
     std::shared_ptr<const SwingWeights> findLooseGarment(const osg::Geometry& geometry, std::span<const SwingBone> bones,
@@ -226,74 +303,6 @@ namespace SceneUtil
             return it == bones.end() ? -1 : static_cast<int>(it - bones.begin());
         };
         auto result = std::make_shared<SwingWeights>();
-
-        result->mLeftHip = find("bip01 l thigh");
-        result->mRightHip = find("bip01 r thigh");
-        if (result->mLeftHip >= 0 && result->mRightHip >= 0)
-        {
-            const osg::Matrixf left = osg::Matrixf::inverse(bones[result->mLeftHip].mInvBind);
-            const osg::Matrixf right = osg::Matrixf::inverse(bones[result->mRightHip].mInvBind);
-            osg::Vec3f down = axis(left) + axis(right);
-            down.normalize();
-            const Hips hips(left.getTrans(), right.getTrans(), down);
-            // From hip to ankle. The same for all parts of a garment, so that they stay together.
-            constexpr float leg = 46.f;
-
-            std::vector<bool> legs(bones.size());
-            for (std::size_t i = 0; i < bones.size(); ++i)
-                for (std::string_view part : { "thigh", "calf", "foot", "toe", "pelvis" })
-                    legs[i] = legs[i] || bones[i].mName.find(part) != std::string::npos;
-
-            bool found = false;
-            const std::uint32_t first = 0;
-            for (std::size_t i = 0; i < vertices->size(); ++i)
-            {
-                float share = 0;
-                for (const auto& [bone, weight] : influences[i])
-                    if (legs[bone])
-                        share += weight;
-                const osg::Vec3f from = (*vertices)[i] - hips.mMiddle;
-                const float depth = from * hips.mDown;
-                if (share < 0.5f || depth < 4.f)
-                    continue;
-                float apart = 1e6f;
-                for (const osg::Matrixf* hip : { &left, &right })
-                {
-                    const osg::Vec3f way = (*vertices)[i] - hip->getTrans();
-                    const osg::Vec3f along = axis(*hip);
-                    apart = std::min(apart, (way - along * (way * along)).length());
-                }
-                const float loose = std::min((depth - 4.f) / (leg - 4.f), 1.1f) * std::sqrt(smooth((apart - 3.f) / 6.f))
-                    * smooth((share - 0.5f) / 0.4f);
-                if (loose < 0.02f)
-                    continue;
-                // Four weights around the hem: one behind, one in front, one at each side.
-                const float side = from * hips.mSide;
-                const float front = from * hips.mFront;
-                const float around = std::max(side * side + front * front, 1e-4f);
-                const std::pair<std::uint32_t, float> shares[]
-                    = { { side > 0 ? 0u : 1u, side * side / around }, { front > 0 ? 2u : 3u, front * front / around } };
-                for (const auto& [weight, part] : shares)
-                    if (part * loose > 0.01f)
-                        result->mInfluences.push_back({ static_cast<std::uint32_t>(i), first + weight, part * loose });
-                found = true;
-            }
-            if (found)
-                for (const osg::Vec3f& out :
-                    { osg::Vec3f(1, 0, 0), osg::Vec3f(-1, 0, 0), osg::Vec3f(0, 1, 0), osg::Vec3f(0, -1, 0) })
-                {
-                    SwingWeights::Weight weight;
-                    weight.mBone = -1;
-                    weight.mTip = out * 13.f - osg::Vec3f(0, 0, leg);
-                    weight.mOut = out;
-                    weight.mReach = 22.f;
-                    weight.mInwards = 2.5f;
-                    weight.mFrequency = 1.25f;
-                    weight.mDamping = 0.3f;
-                    weight.mDrag = 2.4f;
-                    result->mWeights.push_back(weight);
-                }
-        }
 
         for (std::string_view name : { "bip01 l forearm", "bip01 r forearm" })
         {
@@ -334,6 +343,8 @@ namespace SceneUtil
             weight.mDrag = 2.2f;
             result->mWeights.push_back(weight);
         }
+
+        findSkirt(*result, geometry, *vertices, bones, influences);
         return result->mInfluences.empty() ? nullptr : result;
     }
 

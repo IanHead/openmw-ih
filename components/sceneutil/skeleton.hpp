@@ -11,6 +11,8 @@
 namespace SceneUtil
 {
 
+    class Skirt;
+
     /// @brief Defines a Bone hierarchy, used for updating of skeleton-space bone matrices.
     /// @note To prevent unnecessary updates, only bones that are used for skinning will be added to this hierarchy.
     class Bone
@@ -67,6 +69,9 @@ namespace SceneUtil
         /// skeletons at the same time.
         void prepareParts(unsigned int traversalNumber);
 
+        /// What robes and skirts hang from. Null without legs. Adds bones, so not while others use them.
+        std::shared_ptr<Skirt> getSkirt();
+
         void markDirty();
 
         void childInserted(unsigned int) override;
@@ -80,6 +85,7 @@ namespace SceneUtil
         typedef std::unordered_map<std::string, std::vector<osg::MatrixTransform*>> BoneCache;
         BoneCache mBoneCache;
         PartList mParts;
+        std::shared_ptr<Skirt> mSkirt;
         bool mBoneCacheInit;
 
         bool mNeedToUpdateBoneMatrices;

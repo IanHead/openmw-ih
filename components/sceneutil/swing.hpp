@@ -19,14 +19,16 @@ namespace SceneUtil
     /// a few weights on damped springs move what hangs free, the more the further it hangs. How free a vertex hangs
     /// is worked out from the shape of the model.
     ///
+    /// What hangs around the legs follows a Skirt; the rest is moved by weights.
+    ///
     /// Each weight acts as one more bone in the skinning, one that only shifts: its matrix has no rotation, so its
     /// share comes on top of those of the real bones, which already add up to 1.
     struct SwingWeights
     {
         struct Weight
         {
-            // At the joint of this bone; -1 is midway between the hips, -2 the space of the model itself.
-            int mBone = -2;
+            // At the joint of this bone; -1 is the space of the model itself.
+            int mBone = -1;
             osg::Vec3f mTip;
             // Away from the body, where it has room. Zero if any way is as good.
             osg::Vec3f mOut;
@@ -42,6 +44,7 @@ namespace SceneUtil
         };
         struct Influence
         {
+            // One of all(): of the weights, then of the legs, then of the pieces of a Skirt.
             std::uint32_t mVertex;
             std::uint32_t mWeight;
             float mShare;
@@ -49,9 +52,14 @@ namespace SceneUtil
 
         std::vector<Weight> mWeights;
         std::vector<Influence> mInfluences;
-        // Bones at the hips.
-        int mLeftHip = -1;
-        int mRightHip = -1;
+
+        // A robe or skirt. As much as a vertex hangs free, it follows the strands of a Skirt instead of its own bones.
+        // Its share of each of those is taken away again by one that is their opposite.
+        std::vector<std::uint32_t> mLegs;
+        // From the model to each piece as it hangs at rest. Empty if this isn't a skirt.
+        std::vector<osg::Matrixf> mPieces;
+
+        std::size_t all() const { return mWeights.size() + mLegs.size() + mPieces.size(); }
     };
 
     struct SwingBone
@@ -60,7 +68,7 @@ namespace SceneUtil
         osg::Matrixf mInvBind;
     };
 
-    /// A robe or skirt. influences: bone and share for each vertex. Null if nothing hangs free.
+    /// A robe, a skirt or wide sleeves. influences: bone and share for each vertex. Null if nothing hangs free.
     std::shared_ptr<const SwingWeights> findLooseGarment(const osg::Geometry& geometry, std::span<const SwingBone> bones,
         std::span<const std::vector<std::pair<std::size_t, float>>> influences);
 
@@ -77,6 +85,8 @@ namespace SceneUtil
     public:
         // Once a frame, before anything is culled. wind: in units a second.
         static void beginFrame(bool enabled, double time, const osg::Vec3d& eye, const osg::Vec3f& wind);
+        static double time();
+        static const osg::Vec3f& wind();
         /// Share of the swing at this place: 1 close to the viewer, 0 from a little further on.
         static float strength(const osg::Vec3d& place);
 

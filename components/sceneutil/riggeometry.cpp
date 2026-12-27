@@ -10,6 +10,7 @@
 
 #include "cloth.hpp"
 #include "skeleton.hpp"
+#include "skirt.hpp"
 #include "swing.hpp"
 #include "util.hpp"
 
@@ -84,7 +85,7 @@ namespace SceneUtil
     {
         if (!mData)
             return 0;
-        return mData->mBones.size() + (mData->mSwing ? mData->mSwing->mWeights.size() : 0);
+        return mData->mBones.size() + (mData->mSwing ? mData->mSwing->all() : 0);
     }
 
     RigGeometry::RigGeometry()
@@ -207,6 +208,10 @@ namespace SceneUtil
             Log(Debug::Error) << "Error: No influence data set on RigGeometry";
             return false;
         }
+
+        mSkirt = mData->mSwing && !mData->mSwing->mPieces.empty() ? mSkeleton->getSkirt() : nullptr;
+        mSkirtRevision = 0;
+        mSkirtShare = 0;
 
         mNodes.clear();
         for (const BoneInfo& info : mData->mBones)
@@ -413,7 +418,7 @@ namespace SceneUtil
         if (mData->mSwing)
             for (const auto& influence : mData->mSwing->mInfluences)
             {
-                if (influence.mVertex >= vertexCount || influence.mWeight >= mData->mSwing->mWeights.size())
+                if (influence.mVertex >= vertexCount || influence.mWeight >= mData->mSwing->all())
                     return false;
                 ++offsets[influence.mVertex + 1];
             }
@@ -461,6 +466,20 @@ namespace SceneUtil
         for (const std::size_t i : mData->mUsedBones)
             if (mNodes[i])
                 geometry.mPoseBones[i] = affineRows(mBoneMatrices[i]);
+        if (mSkirtShare > 0.f)
+        {
+            const auto write = [&](std::size_t index, const osg::Matrixf& matrix, float share) {
+                AffineRows& rows = geometry.mPoseBones[index];
+                rows = affineRows(matrix);
+                for (float& value : rows)
+                    value *= share;
+            };
+            std::size_t index = mData->mBones.size() + mData->mSwing->mWeights.size();
+            for (const std::uint32_t leg : mData->mSwing->mLegs)
+                write(index++, mBoneMatrices[leg], -mSkirtShare);
+            for (const osg::Matrixf& piece : mSkirtPieces)
+                write(index++, piece, mSkirtShare);
+        }
         geometry.mPoseTransform = affineRows(mPoseTransform);
         geometry.mPoseRevision = mPoseRevision;
         geometry.mPoseValid = true;
@@ -514,14 +533,39 @@ namespace SceneUtil
             return false;
         const osg::Matrixd worldFromLocal = osg::computeLocalToWorld(nv->getNodePath());
         const float strength = Swing::strength(worldFromLocal.getTrans());
+        const bool skirt = swingSkirt(worldFromLocal, strength);
         if (strength <= 0.f)
-            return mSwing && mSwing->rest();
+            return (mSwing && mSwing->rest()) || skirt;
         if (!mSwing)
             mSwing = std::make_unique<Swing>(mData->mSwing);
         std::vector<const osg::Matrixf*> bones(mNodes.size());
         for (std::size_t i = 0; i < mNodes.size(); ++i)
             bones[i] = mNodes[i] ? &mNodes[i]->mMatrixInSkeletonSpace : nullptr;
-        return mSwing->advance(bones, osg::Matrixd(skinTransform()) * worldFromLocal, strength);
+        return mSwing->advance(bones, osg::Matrixd(skinTransform()) * worldFromLocal, strength) || skirt;
+    }
+
+    bool RigGeometry::swingSkirt(const osg::Matrixd& worldFromLocal, float strength)
+    {
+        if (!mSkirt)
+            return false;
+        const float before = mSkirtShare;
+        if (strength <= 0.f)
+        {
+            mSkirtShare = 0;
+            mSkirtRevision = 0;
+            return before != 0.f;
+        }
+        const Skirt::Pose& pose = mSkirt->advance(
+            Swing::time(), osg::Matrixd(skinTransform()) * worldFromLocal, Swing::wind(), strength);
+        if (pose.mRevision == mSkirtRevision)
+            return false;
+        mSkirtRevision = pose.mRevision;
+        mSkirtShare = pose.mShare;
+        const std::vector<osg::Matrixf>& fromModel = mData->mSwing->mPieces;
+        mSkirtPieces.resize(fromModel.size());
+        for (std::size_t i = 0; i < fromModel.size(); ++i)
+            mSkirtPieces[i] = fromModel[i] * pose.mPieces[i];
+        return mSkirtShare != 0.f || before != 0.f;
     }
 
     void RigGeometry::cullHair(osg::NodeVisitor* nv)

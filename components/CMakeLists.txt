@@ -150,7 +150,7 @@ list(APPEND COMPONENT_FILES renderassets/imagevariants.hpp renderassets/imagebin
 list(APPEND COMPONENT_FILES renderassets/meshkey.hpp)
 
 add_component_dir (sceneutil
-    clone attach visitor util statesetupdater stateupdater controller skeleton partlist riggeometry cloth swing morphgeometry lightcontroller
+    clone attach visitor util statesetupdater stateupdater controller skeleton partlist riggeometry cloth skirt swing morphgeometry lightcontroller
     lightmanager lightboundsindex lightstatecache lightutil positionattitudetransform workqueue parallelwork pathgridutil waterutil writescene serialize optimizer
     detourdebugdraw navmesh agentpath animblendrules shadow mwshadowtechnique recastmesh shadowsbin osgacontroller rtt
     screencapture depth color riggeometryosgaextension extradata unrefqueue lightcommon clearcolor
