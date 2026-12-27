@@ -217,6 +217,9 @@ namespace MWLua
         bool mNewGameStarted = false;
         bool mReloadAllScriptsRequested = false;
         bool mRunningSynchronizedUpdates = false;
+        // A round of garbage collection in the background, and the kilobytes in use that start the next.
+        bool mCollecting = false;
+        int mCollectAt = 0;
         LuaUtil::ScriptsConfiguration mConfiguration;
         LuaUtil::LuaState mLua;
         LuaUi::ResourceManager mUiResourceManager;

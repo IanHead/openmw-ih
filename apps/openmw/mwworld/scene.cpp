@@ -464,8 +464,12 @@ namespace MWWorld
     {
         if (mArrivingActors.empty() || !removeArrivingActor(ptr))
             return;
-        if (!ptr.mRef->isDeleted() && ptr.getRefData().isEnabled())
-            addObjectToScene(ptr);
+        if (ptr.mRef->isDeleted() || !ptr.getRefData().isEnabled())
+            return;
+        // Chooses a creature and puts it in the cell. Nobody knew which files that one needs, so it waits in turn.
+        mSpawnedArrive = ptr.getType() == ESM::CreatureLevList::sRecordId;
+        addObjectToScene(ptr);
+        mSpawnedArrive = false;
     }
 
     void Scene::unloadCell(CellStore* cell, const DetourNavigator::UpdateGuard* navigatorUpdateGuard)
@@ -1162,6 +1166,11 @@ namespace MWWorld
     void Scene::addObjectToScene(const Ptr& ptr)
     {
         removeArrivingActor(ptr);
+        if (mSpawnedArrive && ptr.getClass().isActor())
+        {
+            mArrivingActors.push_back({ ptr, nullptr });
+            return;
+        }
         const bool isInterior = mCurrentCell && !mCurrentCell->isExterior();
         try
         {

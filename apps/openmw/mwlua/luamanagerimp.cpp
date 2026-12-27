@@ -272,9 +272,11 @@ namespace MWLua
         struct PausedCollector
         {
             lua_State* mState;
+            int mCollectAt;
             int mLimit;
-            explicit PausedCollector(lua_State* state)
+            PausedCollector(lua_State* state, int collectAt)
                 : mState(state)
+                , mCollectAt(collectAt)
                 , mLimit(state ? lua_gc(state, LUA_GCCOUNT, 0) + 64 * 1024 : 0)
             {
                 if (mState)
@@ -287,12 +289,16 @@ namespace MWLua
             }
             void resume()
             {
-                if (mState)
-                    lua_gc(mState, LUA_GCRESTART, 0);
+                if (!mState)
+                    return;
+                // Starting it again starts a round, unless told to wait until there is twice as much. Without pauses
+                // between frames nobody else collects, so it has to.
+                const bool wait = lua_gc(mState, LUA_GCCOUNT, 0) < mCollectAt + mCollectAt / 4;
+                lua_gc(mState, LUA_GCRESTART, wait ? -1 : 0);
                 mState = nullptr;
             }
             ~PausedCollector() { resume(); }
-        } collector(mActivatedObjects.empty() ? nullptr : mLua.unsafeState());
+        } collector(mActivatedObjects.empty() ? nullptr : mLua.unsafeState(), mCollectAt);
 
         for (const LuaUtil::ScriptsContainerWeakPtr& ptr : mQueuedAutoStartedScripts)
         {
@@ -413,7 +419,19 @@ namespace MWLua
 
     bool LuaManager::gcStep(int steps)
     {
-        return lua_gc(mLua.unsafeState(), LUA_GCSTEP, steps) == 1;
+        lua_State* const state = mLua.unsafeState();
+        // Each round ends in one step of many milliseconds that can't be interrupted, and the main thread may have to
+        // wait for it. So a new round starts only when there is something to gain. Not too late either: that step takes
+        // longer the more there is to throw away.
+        if (!mCollecting && lua_gc(state, LUA_GCCOUNT, 0) < mCollectAt)
+            return true;
+        mCollecting = lua_gc(state, LUA_GCSTEP, steps) != 1;
+        if (!mCollecting)
+        {
+            const int left = lua_gc(state, LUA_GCCOUNT, 0);
+            mCollectAt = left + left / 8;
+        }
+        return !mCollecting;
     }
 
     void LuaManager::objectTeleported(const MWWorld::Ptr& ptr)
@@ -577,6 +595,8 @@ namespace MWLua
         expireDynamicRecords(mLua.unsafeState());
         for (int i = 0; i < 5; ++i)
             lua_gc(mLua.unsafeState(), LUA_GCCOLLECT, 0);
+        mCollecting = false;
+        mCollectAt = 0;
     }
 
     void LuaManager::setupPlayer(const MWWorld::Ptr& ptr)

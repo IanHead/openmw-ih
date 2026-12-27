@@ -126,6 +126,7 @@ namespace MWWorld
         // Nearest first.
         std::vector<ArrivingActor> mArrivingActors;
         bool mLetActorsArrive = false;
+        bool mSpawnedArrive = false;
 
         bool isReadyForChange(const ChangeCellGridRequest& request);
         void updateArrivingActors();
