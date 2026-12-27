@@ -3,6 +3,8 @@
 
 #include <osg/Group>
 
+#include "partlist.hpp"
+
 #include <memory>
 #include <unordered_map>
 
@@ -61,6 +63,10 @@ namespace SceneUtil
 
         void traverse(osg::NodeVisitor& nv) override;
 
+        /// After everything in it has been updated: gets ready to be drawn, if it was in the last frames. For several
+        /// skeletons at the same time.
+        void prepareParts(unsigned int traversalNumber);
+
         void markDirty();
 
         void childInserted(unsigned int) override;
@@ -73,6 +79,7 @@ namespace SceneUtil
 
         typedef std::unordered_map<std::string, std::vector<osg::MatrixTransform*>> BoneCache;
         BoneCache mBoneCache;
+        PartList mParts;
         bool mBoneCacheInit;
 
         bool mNeedToUpdateBoneMatrices;

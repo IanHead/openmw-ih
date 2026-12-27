@@ -227,27 +227,40 @@ namespace SceneUtil
             return;
         }
 
+        if (mSkeleton && mData && !mData->mHanging.empty() && !mNoCloth && ClothBody::enabled() && cullCloth(nv))
+            return;
+
+        if (osg::Geometry* const geometry = pose(*nv))
+        {
+            nv->pushOntoNodePath(geometry);
+            nv->apply(*geometry);
+            nv->popFromNodePath();
+        }
+    }
+
+    bool RigGeometry::isPlain() const
+    {
+        return !mData || (!mData->mHair && (mData->mHanging.empty() || mNoCloth));
+    }
+
+    osg::Geometry* RigGeometry::pose(osg::NodeVisitor& visitor)
+    {
+        osg::NodeVisitor* const nv = &visitor;
         if (!mSkeleton)
         {
             Log(Debug::Error)
                 << "Error: RigGeometry rendering with no skeleton, should have been initialized by UpdateVisitor";
             // try to recover anyway, though rendering is likely to be incorrect.
             if (!initFromParentSkeleton(nv))
-                return;
+                return nullptr;
         }
-
-        if (mData && !mData->mHanging.empty() && !mNoCloth && ClothBody::enabled() && cullCloth(nv))
-            return;
 
         unsigned int traversalNumber = nv->getTraversalNumber();
         if (mPoseInitialized && (mLastCullFrame == traversalNumber || !mSkeleton->getActive()))
         {
             osg::Geometry& geom = *getGeometry(mLastFrameNumber);
             publish(static_cast<RenderGeometry&>(geom), false);
-            nv->pushOntoNodePath(&geom);
-            nv->apply(geom);
-            nv->popFromNodePath();
-            return;
+            return &geom;
         }
         // Other threads (Lua ray casts and bounds) may refresh stale vertex
         // arrays through skinOnCpu meanwhile.
@@ -295,10 +308,7 @@ namespace SceneUtil
         {
             osg::Geometry& previous = *getGeometry(mLastFrameNumber);
             publish(static_cast<RenderGeometry&>(previous), false);
-            nv->pushOntoNodePath(&previous);
-            nv->apply(previous);
-            nv->popFromNodePath();
-            return;
+            return &previous;
         }
         // Alternate on pose changes, not traversal parity: after skipped
         // updates the previous pose may still be in use by the draw thread.
@@ -316,9 +326,7 @@ namespace SceneUtil
         else
             mCpuPoseStale = true;
 
-        nv->pushOntoNodePath(&geom);
-        nv->apply(geom);
-        nv->popFromNodePath();
+        return &geom;
     }
 
     void RigGeometry::skinOnCpu()

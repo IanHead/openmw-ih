@@ -187,6 +187,20 @@ namespace MWRender
                 for (const Item& item : mTasks[i].mRest)
                     update(item, visitor);
                 mTasks[i].mRest.clear();
+            }
+        }
+        {
+            Debug::Trace::Scope trace("Update: parts of skeletons");
+            mWork.run(
+                count,
+                [](void* data, std::size_t index) {
+                    const Context& context = *static_cast<const Context*>(data);
+                    static_cast<SceneUtil::Skeleton&>(*context.mTasks[index].mSkeleton.mNode)
+                        .prepareParts(context.mVisitor.getTraversalNumber());
+                },
+                &context);
+            for (std::size_t i = 0; i < count; ++i)
+            {
                 mTasks[i].mSkeleton.mNode = nullptr;
             }
         }

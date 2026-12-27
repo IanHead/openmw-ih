@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include <osg/MatrixTransform>
+#include <osgUtil/CullVisitor>
 
 #include <components/debug/debuglog.hpp>
 #include <components/misc/strings/lower.hpp>
@@ -134,6 +135,12 @@ namespace SceneUtil
         mBoneCacheInit = false;
     }
 
+    void Skeleton::prepareParts(unsigned int traversalNumber)
+    {
+        if (PartList::enabled() && mLastCullFrameNumber + 2 >= traversalNumber)
+            mParts.gather(*this, traversalNumber);
+    }
+
     void Skeleton::traverse(osg::NodeVisitor& nv)
     {
         if (nv.getVisitorType() == osg::NodeVisitor::UPDATE_VISITOR)
@@ -157,7 +164,14 @@ namespace SceneUtil
             mPoseChanged = true;
         }
         else if (nv.getVisitorType() == osg::NodeVisitor::CULL_VISITOR)
+        {
             mLastCullFrameNumber = nv.getTraversalNumber();
+            if (PartList::enabled())
+            {
+                mParts.cull(*this, static_cast<osgUtil::CullVisitor&>(nv));
+                return;
+            }
+        }
 
         osg::Group::traverse(nv);
     }

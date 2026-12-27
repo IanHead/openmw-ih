@@ -58,6 +58,7 @@
 #include <components/sceneutil/lightmanager.hpp>
 #include <components/sceneutil/material.hpp>
 #include <components/sceneutil/parallelwork.hpp>
+#include <components/sceneutil/partlist.hpp>
 #include <components/sceneutil/cloth.hpp>
 #include <components/sceneutil/riggeometry.hpp>
 #include <components/sceneutil/swing.hpp>
@@ -295,6 +296,8 @@ namespace MWRender
             int mGrassCull = -1;
             // 0: shadow casters at rest are walked and drawn one by one.
             int mRestingCasters = -1;
+            // Actors: parts gathered once a frame, not walked in each view.
+            int mPartLists = -1;
             // 0: the frame thread reads all states and materials itself.
             int mParallelStates = -1;
             // 0: leaves are shaded without a depth pre-pass.
@@ -320,7 +323,7 @@ namespace MWRender
             {
                 constexpr std::uint32_t NoSun = Render::SceneFeature::DebugNoSunShadows;
                 constexpr std::uint32_t Unlit = Render::SceneFeature::DebugUnlit;
-                static const std::array<FeatureSet, 26> all{ {
+                static const std::array<FeatureSet, 27> all{ {
                     { "baseline" },
                     { .mName = "shadows-pcf", .mShadowFilter = 1 },
                     { .mName = "shadows-hard", .mShadowFilter = 0 },
@@ -335,6 +338,7 @@ namespace MWRender
                     { .mName = "far-cascade-every-frame", .mFarCascadeReuse = 0 },
                     { .mName = "grass-cull-off", .mGrassCull = 0 },
                     { .mName = "resting-casters-off", .mRestingCasters = 0 },
+                    { .mName = "part-lists-off", .mPartLists = 0 },
                     { .mName = "serial-states", .mParallelStates = 0 },
                     { .mName = "cutout-prepass-off", .mCutoutPrepass = 0 },
                     { .mName = "grass-prepass-off", .mGrassPrepass = 0 },
@@ -7123,6 +7127,7 @@ namespace MWRender
                     SceneUtil::ShadowCasterCulling::setEnabled(mFeatures.mCasterCull != 0);
                     SceneUtil::ShadowCasterCulling::setFarCascadeReuseEnabled(mFeatures.mFarCascadeReuse != 0);
                 }
+                SceneUtil::PartList::setEnabled(mFeatures.mPartLists != 0);
                 RestingCasters::setEnabled(backend().deviceInfo().mCasterSets && mFeatures.mRestingCasters != 0);
                 mPbrActive = mPbrEnabled && mFeatures.mPbr != 0;
                 // wareya's model is the only PBR lighting model. Old

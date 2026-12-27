@@ -184,6 +184,11 @@ namespace SceneUtil
         bool supports(const osg::PrimitiveFunctor&) const override { return true; }
         void accept(osg::PrimitiveFunctor&) const override;
 
+        /// For PartList. Whether it is only skinned and drawn: no cloth in the wind, no hair.
+        bool isPlain() const;
+        /// During cull, with this on top of the node path: brings the pose up to date, returns what to draw.
+        osg::Geometry* pose(osg::NodeVisitor& visitor);
+
         struct CopyBoundingBoxCallback : osg::Drawable::ComputeBoundingBoxCallback
         {
             osg::BoundingBox boundingBox;
