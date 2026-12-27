@@ -195,6 +195,9 @@ namespace LuaUtil
 
 #ifndef NO_LUAJIT
             sol.open_libraries(sol::lib::jit);
+            // The defaults are for a single program. With the scripts of many mods they are reached all the time, and
+            // LuaJIT then throws all compiled code away and starts over.
+            sol.script("jit.opt.start('maxtrace=8000', 'maxmcode=40960')");
 #endif // NO_LUAJIT
 
             sol["math"]["randomseed"](static_cast<unsigned>(std::time(nullptr)));

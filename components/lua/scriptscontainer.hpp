@@ -198,6 +198,9 @@ namespace LuaUtil
 
         virtual bool isActive() const { return false; }
 
+        /// The container whose scripts are being saved in order to unload them, if any.
+        static const ScriptsContainer* beingUnloaded() { return sBeingUnloaded; }
+
         /// Starts the scripts now that would otherwise start with their next event.
         void load() { ensureLoaded(); }
 
@@ -366,6 +369,7 @@ namespace LuaUtil
 
         ScriptTracker* mTracker;
         bool mRequiredLoading = false;
+        static inline const ScriptsContainer* sBeingUnloaded = nullptr;
         friend class ScriptTracker;
 
         static int64_t sInstanceCount; // debug information, shown in Lua profiler

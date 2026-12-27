@@ -358,6 +358,14 @@ namespace MWLua
             objectT[sol::meta_function::equal_to] = [](const ObjectT& a, const ObjectT& b) { return a.id() == b.id(); };
             objectT[sol::meta_function::to_string] = &ObjectT::toString;
             objectT["sendEvent"] = [context](const ObjectT& dest, std::string eventName, const sol::object& eventData) {
+                // What onSave sends to its own object, to take up again after saving, would load the scripts that are
+                // being unloaded right back, and so on forever. They start afresh when they are needed.
+                if (const auto* unloading = LuaUtil::ScriptsContainer::beingUnloaded())
+                {
+                    const MWWorld::Ptr ptr = MWBase::Environment::get().getWorldModel()->getPtr(dest.id());
+                    if (!ptr.isEmpty() && ptr.getRefData().getLuaScripts() == unloading)
+                        return;
+                }
                 context.mLuaEvents->addLocalEvent(
                     { dest.id(), std::move(eventName), LuaUtil::serialize(eventData, context.mSerializer) });
             };

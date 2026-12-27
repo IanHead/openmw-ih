@@ -636,7 +636,14 @@ namespace LuaUtil
         if (UnloadedData* data = std::get_if<UnloadedData>(&mData))
             return *data;
         UnloadedData data;
-        save(view, data);
+        {
+            struct Unloading
+            {
+                explicit Unloading(const ScriptsContainer* container) { sBeingUnloaded = container; }
+                ~Unloading() { sBeingUnloaded = nullptr; }
+            } unloading(this);
+            save(view, data);
+        }
         mAPI.erase("openmw.interfaces");
         UnloadedData& out = mData.emplace<UnloadedData>(std::move(data));
         for (auto& [_, handlers] : mEngineHandlers)
