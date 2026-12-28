@@ -466,14 +466,29 @@ namespace SceneUtil
         for (const std::size_t i : mData->mUsedBones)
             if (mNodes[i])
                 geometry.mPoseBones[i] = affineRows(mBoneMatrices[i]);
+        const auto write = [&](std::size_t index, const osg::Matrixf& matrix, float share) {
+            AffineRows& rows = geometry.mPoseBones[index];
+            rows = affineRows(matrix);
+            for (float& value : rows)
+                value *= share;
+        };
+        if (mSwing)
+            for (std::size_t i = 0; i < mSwing->sleeves().size(); ++i)
+            {
+                const Swing::SleevePose& pose = mSwing->sleeves()[i];
+                if (pose.mShare <= 0.f)
+                    continue;
+                const SwingWeights::Sleeve& sleeve = mData->mSwing->mSleeves[i];
+                const std::size_t index = mData->mBones.size() + mData->mSwing->firstSleeve()
+                    + i * SwingWeights::Sleeve::sInfluences;
+                write(index, mBoneMatrices[sleeve.mForearm], -pose.mShare);
+                if (sleeve.mHand >= 0 && mNodes[sleeve.mHand])
+                    write(index + 1, mBoneMatrices[sleeve.mHand], -pose.mShare);
+                write(index + 2, pose.mPieces[0], pose.mShare);
+                write(index + 3, pose.mPieces[1], pose.mShare);
+            }
         if (mSkirtShare > 0.f)
         {
-            const auto write = [&](std::size_t index, const osg::Matrixf& matrix, float share) {
-                AffineRows& rows = geometry.mPoseBones[index];
-                rows = affineRows(matrix);
-                for (float& value : rows)
-                    value *= share;
-            };
             std::size_t index = mData->mBones.size() + mData->mSwing->mWeights.size();
             for (const std::uint32_t leg : mData->mSwing->mLegs)
                 write(index++, mBoneMatrices[leg], -mSkirtShare);

@@ -48,6 +48,18 @@ namespace SceneUtil
             return result;
         }
 
+        // Rows: along, two across, place.
+        osg::Matrixf sleevePiece(const osg::Vec3f& from, const osg::Vec3f& to, osg::Vec3f across)
+        {
+            osg::Vec3f along = to - from;
+            along.normalize();
+            across -= along * (across * along);
+            across.normalize();
+            const osg::Vec3f other = along ^ across;
+            return osg::Matrixf(along.x(), along.y(), along.z(), 0, across.x(), across.y(), across.z(), 0, other.x(),
+                other.y(), other.z(), 0, from.x(), from.y(), from.z(), 1);
+        }
+
         // Whether there is cloth between the legs, as in a robe but not in trousers.
         struct FindCloth
         {
@@ -95,6 +107,8 @@ namespace SceneUtil
         : mWeights(std::move(weights))
         , mStates(mWeights->mWeights.size())
         , mShifts(mWeights->mWeights.size())
+        , mSleeves(mWeights->mSleeves.size())
+        , mSleevePoses(mWeights->mSleeves.size())
     {
     }
 
@@ -106,6 +120,11 @@ namespace SceneUtil
         {
             changed |= shift != osg::Vec3f();
             shift = osg::Vec3f();
+        }
+        for (SleevePose& pose : mSleevePoses)
+        {
+            changed |= pose.mShare != 0.f;
+            pose.mShare = 0;
         }
         return changed;
     }
@@ -205,7 +224,95 @@ namespace SceneUtil
             changed |= local != mShifts[i];
             mShifts[i] = local;
         }
-        return changed;
+        for (std::size_t i = 0; i < data.mSleeves.size(); ++i)
+            advanceSleeve(i, bones, worldFromSkeleton, skeletonFromWorld, passed, fresh, strength);
+        return changed || !data.mSleeves.empty();
+    }
+
+    void Swing::advanceSleeve(std::size_t index, std::span<const osg::Matrixf* const> bones,
+        const osg::Matrixd& worldFromSkeleton, const osg::Matrixd& skeletonFromWorld, float passed, bool fresh,
+        float strength)
+    {
+        const SwingWeights::Sleeve& sleeve = mWeights->mSleeves[index];
+        SleeveState& state = mSleeves[index];
+        SleevePose& pose = mSleevePoses[index];
+        const osg::Matrixf* const forearm
+            = static_cast<std::size_t>(sleeve.mForearm) < bones.size() ? bones[sleeve.mForearm] : nullptr;
+        pose.mShare = forearm ? strength : 0.f;
+        if (!forearm)
+        {
+            state.mFresh = true;
+            return;
+        }
+        const osg::Vec3f elbow = forearm->getTrans();
+        const osg::Vec3f along = axis(*forearm);
+        const auto direction
+            = [&](const osg::Vec3d& v) { return osg::Vec3f(osg::Matrixd::transform3x3(v, skeletonFromWorld)); };
+        const auto across = [&](const osg::Vec3f& v) { return v - along * (v * along); };
+        const osg::Vec3f wind = direction(sFrame.mWind);
+
+        std::array<osg::Vec3d, 2> places;
+        for (int i = 0; i < 2; ++i)
+        {
+            places[i] = osg::Vec3d(elbow + along * sleeve.mAlong[i + 1]) * worldFromSkeleton;
+            fresh |= (places[i] - state.mNodes[i].mPlace).length() > std::max(100.f, 3000.f * passed);
+        }
+        fresh |= state.mFresh;
+        state.mFresh = false;
+
+        std::array<osg::Vec3f, 2> rest;
+        std::array<osg::Vec3f, 2> pull;
+        for (int i = 0; i < 2; ++i)
+        {
+            auto& node = state.mNodes[i];
+            rest[i] = across(osg::Matrixf::transform3x3(sleeve.mMiddle[i + 1], *forearm));
+            if (fresh)
+                node = { places[i], osg::Vec3f(), rest[i], osg::Vec3f() };
+            else
+            {
+                // It carries on as it was going, and the air holds it back.
+                const osg::Vec3f before = node.mBoneSpeed;
+                node.mBoneSpeed += (direction(places[i] - node.mPlace) / passed - node.mBoneSpeed)
+                    * (1.f - std::exp(-passed / 0.03f));
+                node.mSpeed -= (node.mBoneSpeed - before) * 0.6f;
+                node.mPlace = places[i];
+            }
+            osg::Vec3f air = wind - node.mBoneSpeed;
+            if (const float length = air.length(); length > 400.f)
+                air *= 400.f / length;
+            constexpr float weight = 500.f;
+            pull[i] = across(direction(osg::Vec3d(0, 0, -weight)) + air * 2.f);
+        }
+
+        const int steps = fresh ? 60 : std::clamp(static_cast<int>(std::ceil(passed * 120.f)), 1, 30);
+        const float step = fresh ? 1.f / 60.f : passed / steps;
+        for (int j = 0; j < steps; ++j)
+            for (int i = 0; i < 2; ++i)
+            {
+                auto& node = state.mNodes[i];
+                // Halfway it is held by the elbow, and pulled along by the cuff.
+                const float stiff = i == 0 ? 130.f : 70.f;
+                node.mSpeed += (pull[i] + (rest[i] - node.mOff) * stiff) * step;
+                if (i == 0)
+                    node.mSpeed += (state.mNodes[1].mOff * 0.55f - node.mOff) * (90.f * step);
+                node.mSpeed /= 1.f + (0.6f * std::sqrt(stiff) + 2.f) * step;
+                node.mOff = across(node.mOff + node.mSpeed * step);
+                // The arm is inside.
+                if (const float length = node.mOff.length(); length > sleeve.mRoom[i + 1])
+                {
+                    const osg::Vec3f out = node.mOff / length;
+                    node.mOff = out * sleeve.mRoom[i + 1];
+                    node.mSpeed -= out * std::max(node.mSpeed * out, 0.f);
+                }
+            }
+
+        const osg::Vec3f side((*forearm)(1, 0), (*forearm)(1, 1), (*forearm)(1, 2));
+        const std::array<osg::Vec3f, 3> nodes{ osg::Vec3f(sleeve.mAlong[0], 0, 0) * *forearm
+                + osg::Matrixf::transform3x3(sleeve.mMiddle[0], *forearm),
+            elbow + along * sleeve.mAlong[1] + state.mNodes[0].mOff,
+            elbow + along * sleeve.mAlong[2] + state.mNodes[1].mOff };
+        for (int i = 0; i < 2; ++i)
+            pose.mPieces[i] = sleeve.mPieces[i] * sleevePiece(nodes[i], nodes[i + 1], side);
     }
 
     static void findSkirt(SwingWeights& result, const osg::Geometry& geometry, const osg::Vec3Array& vertices,
@@ -291,60 +398,114 @@ namespace SceneUtil
                 * osg::Matrixf::inverse(Skirt::rest(i / Skirt::sPieces, i % Skirt::sPieces)));
     }
 
+    static void findSleeves(SwingWeights& result, const osg::Vec3Array& vertices, std::span<const SwingBone> bones,
+        std::span<const std::vector<std::pair<std::size_t, float>>> influences)
+    {
+        const auto find = [&](std::string_view name) {
+            const auto it
+                = std::find_if(bones.begin(), bones.end(), [&](const SwingBone& bone) { return bone.mName == name; });
+            return it == bones.end() ? -1 : static_cast<int>(it - bones.begin());
+        };
+        for (std::string_view name : { "bip01 l forearm", "bip01 r forearm" })
+        {
+            SwingWeights::Sleeve sleeve;
+            sleeve.mForearm = find(name);
+            if (sleeve.mForearm < 0)
+                continue;
+            sleeve.mHand = find(std::string(name.substr(0, 8)) + "hand");
+            // Bones point along their first axis.
+            const osg::Matrixf& local = bones[sleeve.mForearm].mInvBind;
+
+            struct Part
+            {
+                std::uint32_t mVertex;
+                osg::Vec3f mPlace;
+                float mLoose;
+            };
+            std::vector<Part> parts;
+            float end = 0;
+            for (std::size_t i = 0; i < vertices.size(); ++i)
+            {
+                float share = 0;
+                for (const auto& [bone, weight] : influences[i])
+                    if (static_cast<int>(bone) == sleeve.mForearm || static_cast<int>(bone) == sleeve.mHand)
+                        share += weight;
+                if (share < 0.05f)
+                    continue;
+                const osg::Vec3f place = vertices[i] * local;
+                // The arm itself, or a tight sleeve.
+                const float apart = std::sqrt(place.y() * place.y() + place.z() * place.z());
+                const float loose = smooth((apart - 2.6f) / 1.8f);
+                if (loose < 0.02f || place.x() < 0.5f)
+                    continue;
+                parts.push_back({ static_cast<std::uint32_t>(i), place, loose });
+                end = std::max(end, place.x());
+            }
+            if (parts.size() < 3 || end < 8.f)
+                continue;
+            end = std::min(end, 22.f);
+
+            for (int i = 0; i < 3; ++i)
+            {
+                sleeve.mAlong[i] = end * 0.5f * i;
+                osg::Vec3f low(1e6f, 1e6f, 1e6f), high(-1e6f, -1e6f, -1e6f);
+                for (const Part& part : parts)
+                    if (std::abs(part.mPlace.x() - sleeve.mAlong[i]) < end * 0.3f)
+                        for (int j = 1; j < 3; ++j)
+                        {
+                            low[j] = std::min(low[j], part.mPlace[j]);
+                            high[j] = std::max(high[j], part.mPlace[j]);
+                        }
+                if (low.y() > high.y())
+                    continue;
+                sleeve.mMiddle[i] = osg::Vec3f(0, (low.y() + high.y()) * 0.5f, (low.z() + high.z()) * 0.5f);
+                const float radius = (high.y() - low.y() + high.z() - low.z()) * 0.25f;
+                constexpr float arm = 2.8f;
+                // Where it was modelled there must be room for it.
+                sleeve.mRoom[i] = std::clamp(std::max(radius - arm, sleeve.mMiddle[i].length()), 0.f, 9.f);
+            }
+            if (sleeve.mRoom[2] < 1.2f)
+                continue;
+            for (int i = 0; i < 2; ++i)
+                sleeve.mPieces[i] = local
+                    * osg::Matrixf::inverse(sleevePiece(osg::Vec3f(sleeve.mAlong[i], 0, 0) + sleeve.mMiddle[i],
+                        osg::Vec3f(sleeve.mAlong[i + 1], 0, 0) + sleeve.mMiddle[i + 1], osg::Vec3f(0, 1, 0)));
+
+            const auto first = static_cast<std::uint32_t>(result.all());
+            for (const Part& part : parts)
+            {
+                const float loose = part.mLoose * smooth(part.mPlace.x() / (end * 0.45f));
+                if (loose < 0.02f)
+                    continue;
+                float share = 0;
+                for (const auto& [bone, weight] : influences[part.mVertex])
+                {
+                    const bool hand = static_cast<int>(bone) == sleeve.mHand;
+                    if (!hand && static_cast<int>(bone) != sleeve.mForearm)
+                        continue;
+                    result.mInfluences.push_back({ part.mVertex, first + (hand ? 1u : 0u), weight * loose });
+                    share += weight * loose;
+                }
+                const float cuff = smooth(part.mPlace.x() / end * 2.f - 0.5f);
+                if (cuff < 0.999f)
+                    result.mInfluences.push_back({ part.mVertex, first + 2, share * (1.f - cuff) });
+                if (cuff > 0.001f)
+                    result.mInfluences.push_back({ part.mVertex, first + 3, share * cuff });
+            }
+            result.mSleeves.push_back(sleeve);
+        }
+    }
+
     std::shared_ptr<const SwingWeights> findLooseGarment(const osg::Geometry& geometry, std::span<const SwingBone> bones,
         std::span<const std::vector<std::pair<std::size_t, float>>> influences)
     {
         const auto* vertices = dynamic_cast<const osg::Vec3Array*>(geometry.getVertexArray());
         if (!vertices || vertices->size() != influences.size())
             return nullptr;
-        const auto find = [&](std::string_view name) {
-            const auto it
-                = std::find_if(bones.begin(), bones.end(), [&](const SwingBone& bone) { return bone.mName == name; });
-            return it == bones.end() ? -1 : static_cast<int>(it - bones.begin());
-        };
         auto result = std::make_shared<SwingWeights>();
 
-        for (std::string_view name : { "bip01 l forearm", "bip01 r forearm" })
-        {
-            const int forearm = find(name);
-            if (forearm < 0)
-                continue;
-            const int hand = find(std::string(name.substr(0, 8)) + "hand");
-            // Bones point along their first axis.
-            const osg::Matrixf& local = bones[forearm].mInvBind;
-            const auto index = static_cast<std::uint32_t>(result->mWeights.size());
-            constexpr float length = 17.f;
-            bool found = false;
-            for (std::size_t i = 0; i < vertices->size(); ++i)
-            {
-                float share = 0;
-                for (const auto& [bone, weight] : influences[i])
-                    if (static_cast<int>(bone) == forearm || static_cast<int>(bone) == hand)
-                        share += weight;
-                if (share < 0.3f)
-                    continue;
-                const osg::Vec3f place = (*vertices)[i] * local;
-                const float apart = std::sqrt(place.y() * place.y() + place.z() * place.z());
-                const float loose = smooth((apart - 3.f) / 4.5f) * std::clamp(place.x() / length, 0.f, 1.1f)
-                    * smooth((share - 0.3f) / 0.5f);
-                if (loose < 0.02f)
-                    continue;
-                result->mInfluences.push_back({ static_cast<std::uint32_t>(i), index, loose });
-                found = true;
-            }
-            if (!found)
-                continue;
-            SwingWeights::Weight weight;
-            weight.mBone = forearm;
-            weight.mTip = osg::Vec3f(length, 0, 0);
-            weight.mReach = 9.f;
-            weight.mFrequency = 1.6f;
-            weight.mDamping = 0.28f;
-            weight.mDrag = 2.2f;
-            result->mWeights.push_back(weight);
-        }
-
         findSkirt(*result, geometry, *vertices, bones, influences);
+        findSleeves(*result, *vertices, bones, influences);
         return result->mInfluences.empty() ? nullptr : result;
     }
 

@@ -7,6 +7,7 @@
 #include <osg/Vec3d>
 #include <osg/Vec3f>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -44,7 +45,7 @@ namespace SceneUtil
         };
         struct Influence
         {
-            // One of all(): of the weights, then of the legs, then of the pieces of a Skirt.
+            // One of all(): of the weights, then of the legs, then of the pieces of a Skirt, then of the sleeves.
             std::uint32_t mVertex;
             std::uint32_t mWeight;
             float mShare;
@@ -59,7 +60,25 @@ namespace SceneUtil
         // From the model to each piece as it hangs at rest. Empty if this isn't a skirt.
         std::vector<osg::Matrixf> mPieces;
 
-        std::size_t all() const { return mWeights.size() + mLegs.size() + mPieces.size(); }
+        // A tube around a forearm, in two stiff pieces from the elbow to the cuff. As with a skirt, it takes the place
+        // of the bones as far as it is loose. Four influences each: the opposites of the two bones, the two pieces.
+        struct Sleeve
+        {
+            static constexpr std::size_t sInfluences = 4;
+            int mForearm = -1;
+            int mHand = -1;
+            // At the elbow, halfway and at the cuff: along the forearm, the middle of the tube off the bone, and how
+            // far it can move before it meets the arm.
+            std::array<float, 3> mAlong{};
+            std::array<osg::Vec3f, 3> mMiddle{};
+            std::array<float, 3> mRoom{};
+            // From the model to each piece.
+            std::array<osg::Matrixf, 2> mPieces;
+        };
+        std::vector<Sleeve> mSleeves;
+
+        std::size_t firstSleeve() const { return mWeights.size() + mLegs.size() + mPieces.size(); }
+        std::size_t all() const { return firstSleeve() + mSleeves.size() * Sleeve::sInfluences; }
     };
 
     struct SwingBone
@@ -100,7 +119,32 @@ namespace SceneUtil
 
         const std::vector<osg::Vec3f>& shifts() const { return mShifts; }
 
+        struct SleevePose
+        {
+            // From the model to the skeleton, and how much of it to use.
+            std::array<osg::Matrixf, 2> mPieces;
+            float mShare = 0;
+        };
+        const std::vector<SleevePose>& sleeves() const { return mSleevePoses; }
+
     private:
+        struct SleeveState
+        {
+            // Halfway and at the cuff. Off the bone, in the directions of the skeleton.
+            struct Node
+            {
+                osg::Vec3d mPlace;
+                osg::Vec3f mBoneSpeed;
+                osg::Vec3f mOff;
+                osg::Vec3f mSpeed;
+            };
+            std::array<Node, 2> mNodes;
+            bool mFresh = true;
+        };
+        void advanceSleeve(std::size_t index, std::span<const osg::Matrixf* const> bones,
+            const osg::Matrixd& worldFromSkeleton, const osg::Matrixd& skeletonFromWorld, float passed, bool fresh,
+            float strength);
+
         struct State
         {
             osg::Vec3d mPlace;
@@ -111,6 +155,8 @@ namespace SceneUtil
         std::shared_ptr<const SwingWeights> mWeights;
         std::vector<State> mStates;
         std::vector<osg::Vec3f> mShifts;
+        std::vector<SleeveState> mSleeves;
+        std::vector<SleevePose> mSleevePoses;
         double mTime = -1;
     };
 }
