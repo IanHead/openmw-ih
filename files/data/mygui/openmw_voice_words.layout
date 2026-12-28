@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<MyGUI type="Layout">
+    <Widget type="Window" skin="MW_DialogNoTransp" layer="Modal" position="0 0 560 520" align="Center" name="_Main">
+        <Property key="Visible" value="false"/>
+
+        <Widget type="TextBox" skin="NormalText" position="14 12 524 18" align="Left Top">
+            <Property key="Caption" value="#{OMWEngine:WordsTitle}"/>
+        </Widget>
+
+        <Widget type="TextBox" skin="SandText" position="14 44 90 18" align="Left Top">
+            <Property key="Caption" value="#{OMWEngine:WordsFind}"/>
+        </Widget>
+        <Widget type="EditBox" skin="MW_TextEdit" position="110 40 428 24" align="Left Top" name="FindEdit"/>
+        <Widget type="ListBox" skin="MW_List" position="14 74 524 240" align="Left Top" name="WordList"/>
+
+        <Widget type="TextBox" skin="SandText" position="14 328 90 18" align="Left Top">
+            <Property key="Caption" value="#{OMWEngine:WordsWord}"/>
+        </Widget>
+        <Widget type="EditBox" skin="MW_TextEdit" position="110 324 428 24" align="Left Top" name="WordEdit"/>
+        <Widget type="TextBox" skin="SandText" position="14 360 90 18" align="Left Top">
+            <Property key="Caption" value="#{OMWEngine:WordsSpoken}"/>
+        </Widget>
+        <Widget type="EditBox" skin="MW_TextEdit" position="110 356 428 24" align="Left Top" name="SpokenEdit"/>
+
+        <Widget type="EditBox" skin="MW_TextEditClient" position="14 390 524 72" align="Left Top">
+            <Property key="Caption" value="#{OMWEngine:WordsHint}"/>
+            <Property key="FontName" value="Default"/>
+            <Property key="TextAlign" value="Left Top"/>
+            <Property key="Static" value="true"/>
+            <Property key="WordWrap" value="true"/>
+            <Property key="MultiLine" value="true"/>
+            <Property key="NeedKey" value="false"/>
+        </Widget>
+
+        <Widget type="HBox" position="14 470 524 28" align="Left Top">
+            <Property key="Spacing" value="8"/>
+            <Widget type="AutoSizedButton" skin="MW_Button" name="NewButton">
+                <Property key="Caption" value="#{OMWEngine:WordsNew}"/>
+            </Widget>
+            <Widget type="AutoSizedButton" skin="MW_Button" name="PreviewButton">
+                <Property key="Caption" value="#{OMWEngine:VoicesPreview}"/>
+            </Widget>
+            <Widget type="AutoSizedButton" skin="MW_Button" name="SaveButton">
+                <Property key="Caption" value="#{OMWEngine:WordsSave}"/>
+            </Widget>
+            <Widget type="AutoSizedButton" skin="MW_Button" name="ResetButton">
+                <Property key="Caption" value="#{OMWEngine:VoicesReset}"/>
+            </Widget>
+            <Widget type="Spacer"/>
+            <Widget type="AutoSizedButton" skin="MW_Button" name="CloseButton">
+                <Property key="Caption" value="#{OMWEngine:VoicesClose}"/>
+            </Widget>
+        </Widget>
+    </Widget>
+</MyGUI>

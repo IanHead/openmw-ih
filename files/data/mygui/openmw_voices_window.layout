@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<MyGUI type="Layout">
+    <Widget type="Window" skin="MW_DialogNoTransp" layer="Modal" position="0 0 640 600" align="Center" name="_Main">
+        <Property key="Visible" value="false"/>
+
+        <Widget type="TextBox" skin="NormalText" position="14 12 604 18" align="Left Top">
+            <Property key="Caption" value="#{OMWEngine:VoicesTitle}"/>
+        </Widget>
+
+        <Widget type="TextBox" skin="SandText" position="14 44 100 18" align="Left Top">
+            <Property key="Caption" value="#{OMWEngine:VoicesWho}"/>
+        </Widget>
+        <Widget type="ComboBox" skin="MW_ComboBox" position="120 40 190 24" align="Left Top" name="GroupList"/>
+        <Widget type="ComboBox" skin="MW_ComboBox" position="318 40 300 24" align="Left Top" name="WhoList">
+            <Property key="MaxListLength" value="320"/>
+        </Widget>
+
+        <Widget type="TextBox" skin="SandText" position="14 76 100 18" align="Left Top">
+            <Property key="Caption" value="#{OMWEngine:VoicesText}"/>
+        </Widget>
+        <Widget type="EditBox" skin="MW_TextBoxEditWithBorder" position="120 74 498 78" name="TextEdit" align="Left Top">
+            <Property key="MultiLine" value="true"/>
+            <Property key="VisibleVScroll" value="true"/>
+            <Property key="WordWrap" value="true"/>
+            <Property key="TextAlign" value="Left Top"/>
+        </Widget>
+        <Widget type="Button" skin="MW_Button" position="14 100 98 24" align="Left Top" name="PreviewButton">
+            <Property key="Caption" value="#{OMWEngine:VoicesPreview}"/>
+        </Widget>
+        <Widget type="Button" skin="MW_Button" position="14 128 98 24" align="Left Top" name="NewLineButton">
+            <Property key="Caption" value="#{OMWEngine:VoicesNewLine}"/>
+        </Widget>
+
+        <Widget type="TextBox" skin="SandText" position="14 164 604 18" align="Left Top">
+            <Property key="Caption" value="#{OMWEngine:VoicesHint}"/>
+        </Widget>
+        <Widget type="Widget" skin="MW_Box" position="14 186 604 270" align="Left VStretch">
+            <Widget type="ScrollView" skin="MW_ScrollView" position="4 4 596 262" align="Stretch" name="VoiceList">
+                <Property key="CanvasAlign" value="Left Top"/>
+            </Widget>
+        </Widget>
+
+        <Widget type="TextBox" skin="NormalText" position="14 466 190 18" align="Left Bottom" name="FryLabel"/>
+        <Widget type="ScrollBar" skin="MW_HScroll" position="14 488 190 18" align="Left Bottom" name="FrySlider">
+            <Property key="Range" value="301"/>
+            <Property key="Page" value="10"/>
+            <Property key="WheelPage" value="10"/>
+        </Widget>
+        <Widget type="TextBox" skin="NormalText" position="221 466 190 18" align="Left Bottom" name="PitchLabel"/>
+        <Widget type="ScrollBar" skin="MW_HScroll" position="221 488 190 18" align="Left Bottom" name="PitchSlider">
+            <Property key="Range" value="71"/>
+            <Property key="Page" value="1"/>
+            <Property key="WheelPage" value="1"/>
+        </Widget>
+
+        <Widget type="TextBox" skin="NormalText" position="428 466 190 18" align="Left Bottom" name="FormantLabel"/>
+        <Widget type="ScrollBar" skin="MW_HScroll" position="428 488 190 18" align="Left Bottom" name="FormantSlider">
+            <Property key="Range" value="61"/>
+            <Property key="Page" value="1"/>
+            <Property key="WheelPage" value="1"/>
+        </Widget>
+
+        <Widget type="TextBox" skin="SandText" position="14 518 604 18" align="Left Bottom" name="OffText">
+            <Property key="Caption" value="#{OMWEngine:VoicesOff}"/>
+        </Widget>
+
+        <Widget type="HBox" position="14 548 604 28" align="Left Bottom">
+            <Property key="Spacing" value="8"/>
+            <Widget type="AutoSizedButton" skin="MW_Button" name="AddButton">
+                <Property key="Caption" value="#{OMWEngine:VoicesAdd}"/>
+            </Widget>
+            <Widget type="AutoSizedButton" skin="MW_Button" name="WordsButton">
+                <Property key="Caption" value="#{OMWEngine:WordsOpen}"/>
+            </Widget>
+            <Widget type="AutoSizedButton" skin="MW_Button" name="ResetButton">
+                <Property key="Caption" value="#{OMWEngine:VoicesReset}"/>
+            </Widget>
+            <Widget type="Spacer"/>
+            <Widget type="AutoSizedButton" skin="MW_Button" name="CloseButton">
+                <Property key="Caption" value="#{OMWEngine:VoicesClose}"/>
+            </Widget>
+        </Widget>
+    </Widget>
+</MyGUI>

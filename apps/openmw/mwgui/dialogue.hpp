@@ -152,6 +152,8 @@ namespace MWGui
         bool setKeywords(const std::list<std::string>& keyWord);
 
         void addResponse(std::string_view title, std::string_view text, bool needMargin = true);
+        /// Says it aloud, if that is on.
+        void speak(std::string_view text);
 
         void addMessageBox(std::string_view text);
 

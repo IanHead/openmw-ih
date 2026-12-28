@@ -1316,7 +1316,8 @@ void OMW::Engine::prepareEngine()
     mEnvironment.setInputManager(*mInputManager);
 
     // Create sound system
-    mSoundManager = std::make_unique<MWSound::SoundManager>(mVFS.get(), mUseSound);
+    mSoundManager = std::make_unique<MWSound::SoundManager>(mVFS.get(), mUseSound, mResDir / "speech",
+        mCfgMgr.getUserDataPath() / "data" / "speech");
     mEnvironment.setSoundManager(*mSoundManager);
 
     // Create the world

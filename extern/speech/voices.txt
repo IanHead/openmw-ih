@@ -1,0 +1,86 @@
+# Who speaks with which voice: <who> = <voice>; fry <amount>; pitch <number>; formant <number>; effect <name>
+# <who> is a race with m or f, or the id of a person or creature. A * stands for anything, in races and in the ids of
+# creatures. There is one voice for each.
+# fry: the creak of a low, serious voice. 1 is the usual amount, which grows with the pitch of the voice.
+# growl: every second pulse of the voice is weaker, 0 to 1.
+# pitch: of the vocal cords alone, 0.7 to 1.4. The size of the speaker stays.
+# formant: the size of the speaker, 0.75 (big) to 1.35 (small). The pitch stays.
+# exact: the voice as it was recorded, without moods. Others who share a voice speak up to 1.5 % faster or slower.
+# mood: plain, friendly, angry, sad or afraid. Without it, it is guessed from what they say and how they like the player.
+# Effects: warm, deep, ethereal, sinister, haunted, automaton (after LORKHAN's), rasp and hiss.
+# Mods and players can add to this list with speech/voices.txt in a data directory, and bring voices of their own as
+# speech/voices/<name>.voice. addvoice.py makes those from recordings.
+# v_ voices are speakers of the VCTK corpus, d_ voices were donated to Kyutai's Unmute project.
+
+default m = george
+default f = mary
+
+# English, serious. The man's voice was given for this and is used as it is.
+dark elf m = openmw-ih-dunmer; exact
+dark elf f = caro_davy
+# Southern English
+breton m = v_p274
+breton f = v_p276
+# American
+imperial m = d_raj25
+imperial f = mary
+high elf m = d_narrum
+high elf f = v_p299
+wood elf m = d_oldnerd2
+wood elf f = jane
+# American, deep
+orc m = d_butter; pitch 0.85
+orc f = v_p299; pitch 0.8
+redguard m = d_victor_garcia
+redguard f = v_p318
+# Deep, gruff
+nord m = d_darius
+nord f = eve
+# Spanish
+khajiit m = d_enrique
+khajiit f = d_andrea__spanish_
+argonian m = d_enrique; pitch 0.7
+argonian f = d_andrea__spanish_
+
+# Races of mods sound like the usual race with the same name. Only those without such a name need a line.
+# Reachmen are Bretons.
+t_sky_reachman m = v_p274
+t_sky_reachman f = v_p276
+
+# Gods and those who would be
+vivec_god = d_stein; effect ethereal
+almalexia* = v_p230; effect ethereal
+*azura* = caro_davy; effect ethereal
+dagoth_ur* = d_stein; effect sinister
+*nerevar* = peter_yearsley; effect ethereal
+*hircine* = d_f9cf; effect sinister
+*sheogorath* = peter_yearsley; effect ethereal
+
+# The Sixth House
+*dagoth* = charles; effect haunted
+ash_* = charles; effect haunted
+
+# Others
+yagrum bagarn = bill_boerst; fry 0.8
+divayth fyr = d_stein; fry 0.8
+caius cosades = bill_boerst
+barenziah = caro_davy
+king hlaalu helseth = v_p243
+*goldensaint* = v_p276; effect ethereal
+*seducer* = v_p230; effect ethereal
+*twilight* = caro_davy; effect ethereal
+*wingedt* = caro_davy; effect ethereal
+*scamp* = d_oldnerd3; pitch 1.1
+*riekling* = d_efeb; pitch 1.2
+*dremora* = charles; effect sinister
+*drem_* = charles; effect sinister
+*daedroth* = d_f9cf; effect sinister
+*xivilai* = d_jeff_andrew; effect sinister
+*atronach* = d_f9cf; effect haunted
+*ogrim* = d_f9cf; effect deep
+*dwarven* = bill_boerst; effect haunted
+*ghost* = v_p227; effect haunted
+*ancg_* = v_p227; effect haunted
+*lich* = charles; effect haunted
+*draugr* = d_dce6; effect haunted
+*bonelord* = d_7020; effect haunted

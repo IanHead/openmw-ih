@@ -388,6 +388,48 @@
                     <UserString key="SettingName" value="reverb"/>
                     <UserString key="SettingValueType" value="Float"/>
                 </Widget>
+                <Widget type="HBox" position="4 306 200 28">
+                    <Widget type="AutoSizedButton" skin="MW_Button" position="0 0 24 24" align="Left Top">
+                        <UserString key="SettingCategory" value="Sound"/>
+                        <UserString key="SettingName" value="spoken dialogue"/>
+                        <UserString key="SettingType" value="CheckButton"/>
+                    </Widget>
+                    <Widget type="AutoSizedTextBox" skin="SandText" position="28 4 95 16" align="Left Top">
+                        <Property key="Caption" value="#{OMWEngine:AudioSpokenDialogue}"/>
+                        <UserString key="ToolTipType" value="Layout"/>
+                        <UserString key="ToolTipLayout" value="TextToolTip"/>
+                        <UserString key="Caption_Text" value="#{OMWEngine:AudioSpokenDialogueTooltip}"/>
+                    </Widget>
+                </Widget>
+                <Widget type="HBox" position="4 336 340 28">
+                    <Widget type="AutoSizedButton" skin="MW_Button" position="0 0 24 24" align="Left Top">
+                        <UserString key="SettingCategory" value="Sound"/>
+                        <UserString key="SettingName" value="speak recorded lines"/>
+                        <UserString key="SettingType" value="CheckButton"/>
+                    </Widget>
+                    <Widget type="AutoSizedTextBox" skin="SandText" position="28 4 95 16" align="Left Top">
+                        <Property key="Caption" value="#{OMWEngine:AudioSpeakRecordedLines}"/>
+                        <UserString key="ToolTipType" value="Layout"/>
+                        <UserString key="ToolTipLayout" value="TextToolTip"/>
+                        <UserString key="Caption_Text" value="#{OMWEngine:AudioSpeakRecordedLinesTooltip}"/>
+                    </Widget>
+                </Widget>
+                <Widget type="HBox" position="4 366 340 28">
+                    <Widget type="AutoSizedButton" skin="MW_Button" position="0 0 24 24" align="Left Top">
+                        <UserString key="SettingCategory" value="Sound"/>
+                        <UserString key="SettingName" value="emotional speech"/>
+                        <UserString key="SettingType" value="CheckButton"/>
+                    </Widget>
+                    <Widget type="AutoSizedTextBox" skin="SandText" position="28 4 95 16" align="Left Top">
+                        <Property key="Caption" value="#{OMWEngine:AudioEmotionalSpeech}"/>
+                        <UserString key="ToolTipType" value="Layout"/>
+                        <UserString key="ToolTipLayout" value="TextToolTip"/>
+                        <UserString key="Caption_Text" value="#{OMWEngine:AudioEmotionalSpeechTooltip}"/>
+                    </Widget>
+                </Widget>
+                <Widget type="AutoSizedButton" skin="MW_Button" position="216 306 80 24" align="Left Top" name="VoicesButton">
+                    <Property key="Caption" value="#{OMWEngine:VoicesOpen}"/>
+                </Widget>
             </Widget>
             <Widget type="TabItem">
                 <Property key="Caption" value=" #{OMWEngine:Controls} "/>

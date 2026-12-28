@@ -8,10 +8,13 @@
 
 namespace MWGui
 {
+    class VoicesWindow;
+
     class SettingsWindow : public WindowBase
     {
     public:
         SettingsWindow(Files::ConfigurationManager& cfgMgr);
+        ~SettingsWindow();
 
         void onOpen() override;
 
@@ -34,6 +37,8 @@ namespace MWGui
     protected:
         MyGUI::TabControl* mSettingsTab;
         MyGUI::Button* mOkButton;
+        MyGUI::Button* mVoicesButton;
+        std::unique_ptr<VoicesWindow> mVoicesWindow; // made when it is first opened
 
         // graphics
         MyGUI::ListBox* mResolutionList;
@@ -86,6 +91,7 @@ namespace MWGui
 
         void onTabChanged(MyGUI::TabControl* sender, size_t index);
         void onOkButtonClicked(MyGUI::Widget* sender);
+        void onVoicesButtonClicked(MyGUI::Widget* sender);
         void onTextureFilteringChanged(MyGUI::ComboBox* sender, size_t pos);
         void onAnisotropyChanged(MyGUI::ComboBox* sender, size_t pos);
         void onShadowsButtonClicked(MyGUI::Widget* sender);

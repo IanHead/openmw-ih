@@ -17,6 +17,7 @@
 #include "../mwbase/dialoguemanager.hpp"
 #include "../mwbase/environment.hpp"
 #include "../mwbase/mechanicsmanager.hpp"
+#include "../mwbase/soundmanager.hpp"
 #include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
 
@@ -39,6 +40,7 @@ namespace MWGui
     void ResponseCallback::addResponse(std::string_view title, std::string_view text)
     {
         mWindow->addResponse(title, text, mNeedMargin);
+        mWindow->speak(text);
     }
 
     void ResponseCallback::updateTopics() const
@@ -549,6 +551,7 @@ namespace MWGui
     {
         if (MWBase::Environment::get().getWindowManager()->containsMode(GM_Dialogue))
             return;
+        MWBase::Environment::get().getSoundManager()->stopDialogue();
         // Reset history
         mHistoryContents.clear();
     }
@@ -778,6 +781,11 @@ namespace MWGui
     {
         mHistoryContents.push_back(std::make_unique<Response>(text, title, needMargin));
         updateHistory();
+    }
+
+    void DialogueWindow::speak(std::string_view text)
+    {
+        MWBase::Environment::get().getSoundManager()->speakDialogue(mPtr, text);
     }
 
     void DialogueWindow::addMessageBox(std::string_view text)

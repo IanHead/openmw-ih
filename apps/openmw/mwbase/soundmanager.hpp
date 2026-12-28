@@ -41,6 +41,8 @@ namespace MWSound
     class Sound;
     class Stream;
     struct SoundDecoder;
+    struct SpeechVoice;
+    class Speech;
     typedef std::shared_ptr<SoundDecoder> DecoderPtr;
 
     /* These must all fit together */
@@ -131,6 +133,11 @@ namespace MWBase
         ///< Make an actor say some text.
         /// \param filename name of a sound file in the VFS
 
+        virtual void say(
+            const MWWorld::ConstPtr& reference, VFS::Path::NormalizedView filename, std::string_view text)
+            = 0;
+        ///< Make an actor say a recorded line, or its text with a made voice if the player prefers those.
+
         virtual void say(VFS::Path::NormalizedView filename) = 0;
         ///< Say some text, without an actor ref
         /// \param filename name of a sound file in the VFS
@@ -143,6 +150,30 @@ namespace MWBase
 
         virtual void stopSay(const MWWorld::ConstPtr& reference = MWWorld::ConstPtr()) = 0;
         ///< Stop an actor speaking
+
+        virtual void speakDialogue(const MWWorld::Ptr& actor, std::string_view text) = 0;
+        ///< Have an actor say a line of the dialogue window with a made voice, unless a recording of it starts.
+
+        virtual void stopDialogue() = 0;
+        ///< Stop what speakDialogue started
+
+        struct LastSpeaker
+        {
+            std::string mId;
+            std::string mName;
+            std::string mKind; // race with m or f, nothing for creatures
+            bool mFemale = false;
+        };
+        virtual const LastSpeaker& getLastSpeaker() const = 0;
+        ///< Who the dialogue window showed last. No id if there was nobody.
+
+        virtual MWSound::Speech* getSpeech() = 0;
+        ///< The made voices, null where they don't work
+
+        virtual void previewVoice(const MWSound::SpeechVoice& voice, std::string_view text) = 0;
+        ///< Say something in the menu, as soon as it is made
+
+        virtual void stopPreview() = 0;
 
         virtual float getSaySoundLoudness(const MWWorld::ConstPtr& reference) const = 0;
         ///< Check the currently playing say sound for this actor

@@ -655,7 +655,15 @@ namespace MWDialogue
             if (Settings::gui().mSubtitles)
                 winMgr->messageBox(info->mResponse);
             if (!info->mSound.empty())
-                sndMgr->say(actor, Misc::ResourceHelpers::correctSoundPath(VFS::Path::Normalized(info->mSound)));
+            {
+                const VFS::Path::Normalized sound
+                    = Misc::ResourceHelpers::correctSoundPath(VFS::Path::Normalized(info->mSound));
+                // Cries of pain are no speech.
+                if (topic == "hit")
+                    sndMgr->say(actor, sound);
+                else
+                    sndMgr->say(actor, sound, info->mResponse);
+            }
             if (!info->mResultScript.empty())
                 executeScript(info->mResultScript, actor);
             MWBase::Environment::get().getLuaManager()->onDialogueResponse(actor, *info, *dial);

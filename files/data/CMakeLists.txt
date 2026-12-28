@@ -272,6 +272,9 @@ set(BUILTIN_DATA_FILES
     mygui/openmw_screen_fader.layout
     mygui/openmw_screen_fader_hit.layout
     mygui/openmw_edit_note.layout
+    mygui/openmw_voices_window.layout
+    mygui/openmw_voice_recording.layout
+    mygui/openmw_voice_words.layout
     mygui/openmw_debug_window.layout
     mygui/openmw_debug_window.skin.xml
     mygui/openmw_postprocessor_hud.layout

@@ -19,6 +19,9 @@ namespace Settings
         SettingValue<float> mMusicVolume{ mIndex, "Sound", "music volume", makeClampSanitizerFloat(0, 1) };
         SettingValue<float> mSfxVolume{ mIndex, "Sound", "sfx volume", makeClampSanitizerFloat(0, 1) };
         SettingValue<float> mVoiceVolume{ mIndex, "Sound", "voice volume", makeClampSanitizerFloat(0, 1) };
+        SettingValue<bool> mSpokenDialogue{ mIndex, "Sound", "spoken dialogue" };
+        SettingValue<bool> mEmotionalSpeech{ mIndex, "Sound", "emotional speech" };
+        SettingValue<bool> mSpeakRecordedLines{ mIndex, "Sound", "speak recorded lines" };
         SettingValue<float> mReverb{ mIndex, "Sound", "reverb", makeClampSanitizerFloat(0, 1) };
         SettingValue<int> mBufferCacheMin{ mIndex, "Sound", "buffer cache min", makeMaxSanitizerInt(1) };
         SettingValue<int> mBufferCacheMax{ mIndex, "Sound", "buffer cache max", makeMaxSanitizerInt(1) };

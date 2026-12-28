@@ -1,0 +1,31 @@
+bill_boerst 2189 man, American, old
+caro_davy 2524 woman, English
+charles 3559 man, English
+d_7020 2439 man, English, deep
+d_andrea__spanish_ 3318 woman, Spanish
+d_butter 2516 man, American, deep
+d_darius 2797 man, American, deep
+d_dce6 2301 man, Scandinavian
+d_efeb 3430 man, American
+d_enrique 2899 man, Spanish
+d_f9cf 2541 man, American, deep
+d_jeff_andrew 2196 man, American, deep
+d_narrum 3211 man, American
+d_oldnerd2 2567 man, American
+d_oldnerd3 2207 man, American
+d_raj25 2946 man, American
+d_stein 2583 man, English, deep
+d_victor_garcia 2480 man, American, deep
+openmw-ih-dunmer 1714 openmw-ih produced dark elf voice
+eve 4150 woman, American
+george 3842 man, American
+jane 3902 woman, American
+mary 4291 woman, American
+peter_yearsley 1652 man, English, old
+v_p227 2674 man, English (Cumbria)
+v_p230 3063 woman, English (Stockton-on-tees)
+v_p243 3048 man, English (London)
+v_p274 2825 man, English (Essex)
+v_p276 3173 woman, English (Oxford)
+v_p299 3046 woman, American (California)
+v_p318 3290 woman, American (Napa)

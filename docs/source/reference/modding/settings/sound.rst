@@ -158,3 +158,32 @@ Sound Settings
 
    This setting controls the strength of the Doppler effect. The Doppler effect increases or decreases the pitch of sounds
    relative to the velocity of the sound source and the listener.
+
+.. omw-setting::
+   :title: spoken dialogue
+   :type: boolean
+   :range: true, false
+   :default: false
+   :location: :bdg-info:`In Game > Options > Audio`
+
+   Speaks the lines of the dialogue window that have no recording, with voices made on this computer.
+   English only. Needs a processor with AVX2.
+
+.. omw-setting::
+   :title: speak recorded lines
+   :type: boolean
+   :range: true, false
+   :default: false
+   :location: :bdg-info:`In Game > Options > Audio`
+
+   Speaks recorded lines with the made voices as well, so that a person always sounds the same.
+   Needs spoken dialogue.
+
+.. omw-setting::
+   :title: emotional speech
+   :type: boolean
+   :range: true, false
+   :default: true
+   :location: :bdg-info:`In Game > Options > Audio`
+
+   Made voices sound friendly, angry, sad or afraid, by what they say and how much the speaker likes the player.

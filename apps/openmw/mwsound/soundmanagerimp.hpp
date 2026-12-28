@@ -1,6 +1,8 @@
 #ifndef GAME_SOUND_SOUNDMANAGER_H
 #define GAME_SOUND_SOUNDMANAGER_H
 
+#include <chrono>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <string>
@@ -16,6 +18,7 @@
 
 #include "regionsoundselector.hpp"
 #include "soundbuffer.hpp"
+#include "speech.hpp"
 #include "type.hpp"
 #include "watersoundupdater.hpp"
 
@@ -88,6 +91,29 @@ namespace MWSound
         SaySoundMap mSaySoundsQueue;
         SaySoundMap mActiveSaySounds;
 
+        std::filesystem::path mSpeechDirectory;
+        std::filesystem::path mUserSpeechDirectory;
+        std::unique_ptr<Speech> mSpeech;
+        bool mSpeechChecked = false;
+
+        /// The line of the dialogue window that is spoken, or about to be.
+        struct SpokenDialogue
+        {
+            MWWorld::ConstPtr mActor;
+            std::string mText;
+            std::shared_ptr<Speech::Line> mLine; // until it plays
+            const Stream* mStream = nullptr; // from then on
+            std::chrono::steady_clock::time_point mStart;
+            int mFrames = 0;
+            VFS::Path::Normalized mRecording; // what it replaces
+        };
+        SpokenDialogue mDialogue;
+        /// Recorded lines from outside the dialogue window that are made anew, until they play.
+        std::vector<SpokenDialogue> mRemarks;
+        LastSpeaker mLastSpeaker;
+        std::shared_ptr<Speech::Line> mPreview; // until it plays
+        const Stream* mPreviewStream = nullptr; // from then on
+
         typedef std::vector<StreamPtr> TrackList;
         TrackList mActiveTracks;
 
@@ -126,6 +152,20 @@ namespace MWSound
         StreamPtr getStreamRef();
 
         StreamPtr playVoice(DecoderPtr decoder, const osg::Vec3f& pos, bool playlocal);
+
+        void startVoice(const MWWorld::ConstPtr& ptr, DecoderPtr decoder);
+
+        bool loadSpeech();
+        void updateDialogue();
+        void updateRemarks();
+        /// How somebody says something. Nobody is for a preview.
+        void addMood(SpeechVoice& voice, const MWWorld::ConstPtr& actor, std::string_view text) const;
+        void updatePreview();
+        void stopRemarks(const MWWorld::LiveCellRefBase* ref);
+        /// Whether a made voice speaks, or is about to, that this recording would replace.
+        bool isSpeechPreferred(const MWWorld::ConstPtr& ptr, VFS::Path::NormalizedView filename);
+        /// A recording takes the place of the made voice.
+        void onRecordedVoice(const MWWorld::ConstPtr& ptr);
 
         void streamMusicFull(VFS::Path::NormalizedView filename);
         void advanceMusic(VFS::Path::NormalizedView filename, float fadeOut = 1.f);
@@ -169,7 +209,8 @@ namespace MWSound
         ///< Stop the given object from playing given sound buffer.
 
     public:
-        SoundManager(const VFS::Manager* vfs, bool useSound);
+        SoundManager(const VFS::Manager* vfs, bool useSound, const std::filesystem::path& speechDirectory,
+            const std::filesystem::path& userSpeechDirectory);
         ~SoundManager() override;
 
         void warmStoreSounds();
@@ -197,6 +238,9 @@ namespace MWSound
         ///< Make an actor say some text.
         /// \param filename name of a sound file in the VFS
 
+        void say(
+            const MWWorld::ConstPtr& reference, VFS::Path::NormalizedView filename, std::string_view text) override;
+
         void say(VFS::Path::NormalizedView filename) override;
         ///< Say some text, without an actor ref
         /// \param filename name of a sound file in the VFS
@@ -206,6 +250,14 @@ namespace MWSound
 
         bool sayDone(const MWWorld::ConstPtr& reference = MWWorld::ConstPtr()) const override;
         ///< For scripting backward compatibility
+
+        void speakDialogue(const MWWorld::Ptr& actor, std::string_view text) override;
+        void stopDialogue() override;
+
+        const LastSpeaker& getLastSpeaker() const override { return mLastSpeaker; }
+        Speech* getSpeech() override { return mOutput->isInitialized() && loadSpeech() ? mSpeech.get() : nullptr; }
+        void previewVoice(const SpeechVoice& voice, std::string_view text) override;
+        void stopPreview() override;
 
         void stopSay(const MWWorld::ConstPtr& reference = MWWorld::ConstPtr()) override;
         ///< Stop an actor speaking

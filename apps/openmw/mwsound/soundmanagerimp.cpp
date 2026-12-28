@@ -1,6 +1,7 @@
 #include "soundmanagerimp.hpp"
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <numeric>
 #include <set>
@@ -13,11 +14,14 @@
 #include <components/esm3/loadcrea.hpp>
 #include <components/esm3/loaddial.hpp>
 #include <components/esm3/loadinfo.hpp>
+#include <components/esm3/loadnpc.hpp>
+#include <components/esm3/loadrace.hpp>
 #include <components/esm3/loadregn.hpp>
 #include <components/esm3/loadsndg.hpp>
 #include <components/esm3/loadsoun.hpp>
 #include <components/misc/resourcehelpers.hpp>
 #include <components/misc/rng.hpp>
+#include <components/misc/strings/lower.hpp>
 #include <components/sceneutil/textkeymap.hpp>
 #include <components/settings/values.hpp>
 #include <components/vfs/manager.hpp>
@@ -25,6 +29,7 @@
 #include <components/vfs/recursivedirectoryiterator.hpp>
 
 #include "../mwbase/environment.hpp"
+#include "../mwbase/mechanicsmanager.hpp"
 #include "../mwbase/statemanager.hpp"
 #include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
@@ -34,6 +39,7 @@
 #include "../mwworld/esmstore.hpp"
 
 #include "../mwmechanics/actorutil.hpp"
+#include "../mwmechanics/creaturestats.hpp"
 
 #include "../mwrender/animation.hpp"
 
@@ -138,7 +144,8 @@ namespace MWSound
         return static_cast<int>(a) | static_cast<int>(b);
     }
 
-    SoundManager::SoundManager(const VFS::Manager* vfs, bool useSound)
+    SoundManager::SoundManager(const VFS::Manager* vfs, bool useSound,
+        const std::filesystem::path& speechDirectory, const std::filesystem::path& userSpeechDirectory)
         : mVFS(vfs)
         , mHeadCache(makeHeadCache(*vfs))
         , mOutput(std::make_unique<OpenALOutput>(*this))
@@ -157,6 +164,8 @@ namespace MWSound
         , mLastCell(nullptr)
         , mCurrentRegionSound(nullptr)
     {
+        mSpeechDirectory = speechDirectory;
+        mUserSpeechDirectory = userSpeechDirectory;
         if (!useSound)
         {
             Log(Debug::Info) << "Sound disabled.";
@@ -358,15 +367,265 @@ namespace MWSound
         advanceMusic(filename, fade);
     }
 
+    namespace
+    {
+        struct Speaker
+        {
+            std::string_view mId;
+            std::string_view mRace;
+            bool mFemale = false;
+        };
+
+        Speaker describeSpeaker(const MWWorld::ConstPtr& actor)
+        {
+            Speaker speaker;
+            if (actor.getType() == ESM::NPC::sRecordId)
+            {
+                const ESM::NPC& npc = *actor.get<ESM::NPC>()->mBase;
+                speaker.mFemale = !npc.isMale();
+                if (const ESM::StringRefId* const name = npc.mRace.getIf<ESM::StringRefId>())
+                    speaker.mRace = name->getValue();
+            }
+            const ESM::RefId refId = actor.getCellRef().getRefId();
+            if (const ESM::StringRefId* const name = refId.getIf<ESM::StringRefId>())
+                speaker.mId = name->getValue();
+            return speaker;
+        }
+    }
+
+    namespace
+    {
+        /// Whom the races of mods sound like as long as nobody has chosen a voice for them.
+        std::map<std::string, std::string, std::less<>> findRelatives(const MWWorld::ESMStore& store)
+        {
+            constexpr std::array<std::string_view, 10> known = { "argonian", "breton", "dark elf", "high elf",
+                "imperial", "khajiit", "nord", "orc", "redguard", "wood elf" };
+            const auto idOf = [](const ESM::RefId& id) {
+                const ESM::StringRefId* const name = id.getIf<ESM::StringRefId>();
+                return name == nullptr ? std::string() : Misc::StringUtils::lowerCase(name->getValue());
+            };
+
+            // How many of a kind have which name, and which kinds have somebody with a name.
+            std::map<std::string, std::map<std::string, int>> names;
+            std::map<std::string, std::set<std::string>> kinds;
+            for (const ESM::NPC& npc : store.get<ESM::NPC>())
+            {
+                const std::string race = idOf(npc.mRace);
+                if (race.empty())
+                    continue;
+                const std::string kind = race + (npc.isMale() ? " m" : " f");
+                ++names[kind][npc.mName];
+                kinds[npc.mName].insert(kind);
+            }
+
+            std::map<std::string, std::string, std::less<>> relatives;
+            for (const ESM::Race& race : store.get<ESM::Race>())
+            {
+                const std::string id = idOf(race.mId), name = Misc::StringUtils::lowerCase(race.mName);
+                if (id.empty() || std::find(known.begin(), known.end(), id) != known.end())
+                    continue;
+                // "Dark Elf", or "Malahk Orc"
+                const auto same = std::find_if(known.begin(), known.end(), [&](std::string_view one) {
+                    return name == one || name.ends_with(' ' + std::string(one));
+                });
+                for (const char* const sex : { " m", " f" })
+                {
+                    const std::string kind = id + sex;
+                    if (same != known.end())
+                    {
+                        relatives[kind] = std::string(*same) + sex;
+                        continue;
+                    }
+                    // Made for one person, who is also there with another race, at another age for instance.
+                    int all = 0;
+                    for (const auto& [person, count] : names[kind])
+                        all += count;
+                    for (const auto& [person, count] : names[kind])
+                        if (!person.empty() && count * 2 > all)
+                            for (const std::string& other : kinds[person])
+                                if (other != kind && other.ends_with(sex))
+                                    relatives.emplace(kind, other);
+                }
+            }
+            return relatives;
+        }
+    }
+
+    bool SoundManager::loadSpeech()
+    {
+        if (!std::exchange(mSpeechChecked, true) && Speech::isSupported(mSpeechDirectory))
+        {
+            mSpeech = std::make_unique<Speech>(mSpeechDirectory, mUserSpeechDirectory, *mVFS);
+            auto relatives = findRelatives(MWBase::Environment::get().getWorld()->getStore());
+            for (const auto& [kind, other] : relatives)
+                Log(Debug::Verbose) << "Spoken dialogue: " << kind << " sounds like " << other;
+            mSpeech->setRelatives(std::move(relatives));
+        }
+        return mSpeech != nullptr;
+    }
+
     void SoundManager::say(const MWWorld::ConstPtr& ptr, VFS::Path::NormalizedView filename)
     {
-        if (!mOutput->isInitialized())
+        if (!mOutput->isInitialized() || isSpeechPreferred(ptr, filename))
             return;
 
         DecoderPtr decoder = loadVoice(filename);
         if (!decoder)
             return;
 
+        onRecordedVoice(ptr);
+        stopRemarks(ptr.mRef);
+        startVoice(ptr, std::move(decoder));
+    }
+
+    void SoundManager::say(
+        const MWWorld::ConstPtr& ptr, VFS::Path::NormalizedView filename, std::string_view text)
+    {
+        // Somebody in a crowd should not wait for all the others.
+        constexpr std::size_t maxRemarks = 3;
+        if (mOutput->isInitialized() && Settings::sound().mSpokenDialogue && Settings::sound().mSpeakRecordedLines
+            && !ptr.isEmpty() && ptr != MWMechanics::getPlayer() && mRemarks.size() < maxRemarks
+            && !isSpeechPreferred(ptr, filename) && loadSpeech())
+        {
+            const auto [id, race, female] = describeSpeaker(ptr);
+            // Creatures mostly growl.
+            if (ptr.getType() == ESM::NPC::sRecordId || mSpeech->hasOwnVoice(id, true))
+            {
+                Speech::Voice voice = mSpeech->findVoice(id, race, female);
+                addMood(voice, ptr, text);
+                if (auto line = mSpeech->speak(voice, text, false))
+                {
+                    stopSay(ptr);
+                    SpokenDialogue& remark = mRemarks.emplace_back();
+                    remark.mActor = ptr;
+                    remark.mLine = std::move(line);
+                    remark.mStart = std::chrono::steady_clock::now();
+                    remark.mRecording = VFS::Path::Normalized(filename);
+                    return;
+                }
+            }
+        }
+        say(ptr, filename);
+    }
+
+    bool SoundManager::isSpeechPreferred(const MWWorld::ConstPtr& ptr, VFS::Path::NormalizedView filename)
+    {
+        if (!Settings::sound().mSpokenDialogue || !Settings::sound().mSpeakRecordedLines)
+            return false;
+        for (SpokenDialogue& remark : mRemarks)
+            if (!ptr.isEmpty() && remark.mActor == ptr)
+                return true;
+        if (mDialogue.mActor.isEmpty() || (!ptr.isEmpty() && ptr != mDialogue.mActor))
+            return false;
+        if (mDialogue.mLine != nullptr)
+        {
+            // Played after all if the line can't be made.
+            mDialogue.mRecording = VFS::Path::Normalized(filename);
+            return true;
+        }
+        if (mDialogue.mStream == nullptr)
+            return false;
+        for (const SaySoundMap* const sounds : { &mSaySoundsQueue, &mActiveSaySounds })
+        {
+            const auto found = sounds->find(mDialogue.mActor.mRef);
+            if (found != sounds->end() && found->second.mStream.get() == mDialogue.mStream)
+                return mOutput->isStreamPlaying(found->second.mStream.get());
+        }
+        return false;
+    }
+
+    void SoundManager::previewVoice(const SpeechVoice& voice, std::string_view text)
+    {
+        stopPreview();
+        if (Speech* const speech = getSpeech())
+        {
+            SpeechVoice spoken = voice;
+            addMood(spoken, {}, text);
+            mPreview = speech->speak(spoken, text, true);
+        }
+    }
+
+    void SoundManager::stopPreview()
+    {
+        if (mPreview != nullptr)
+            Speech::cancel(*std::exchange(mPreview, nullptr));
+        const Stream* const stream = std::exchange(mPreviewStream, nullptr);
+        const auto found = mActiveSaySounds.find(nullptr);
+        if (stream != nullptr && found != mActiveSaySounds.end() && found->second.mStream.get() == stream)
+            stopSay(MWWorld::ConstPtr());
+    }
+
+    void SoundManager::updatePreview()
+    {
+        if (mPreview == nullptr || !Speech::isReady(*mPreview))
+            return;
+        const std::shared_ptr<Speech::Line> line = std::exchange(mPreview, nullptr);
+        if (Speech::hasFailed(*line))
+            return;
+        stopSay(MWWorld::ConstPtr());
+        if (StreamPtr sound = playVoice(Speech::makeDecoder(line), osg::Vec3f(), true))
+        {
+            Log(Debug::Verbose) << "Voice preview starts";
+            mPreviewStream = sound.get();
+            mActiveSaySounds.insert_or_assign(nullptr, SaySound{ nullptr, std::move(sound) });
+        }
+    }
+
+    void SoundManager::addMood(SpeechVoice& voice, const MWWorld::ConstPtr& actor, std::string_view text) const
+    {
+        voice.mExact = voice.mExact || !Settings::sound().mEmotionalSpeech;
+        if (voice.mExact || voice.mMood)
+            return;
+        MoodClues clues;
+        if (!actor.isEmpty() && actor.getClass().isActor())
+        {
+            const MWWorld::Ptr ptr(const_cast<MWWorld::LiveCellRefBase*>(actor.mRef), const_cast<MWWorld::CellStore*>(actor.mCell));
+            const MWMechanics::CreatureStats& stats = ptr.getClass().getCreatureStats(ptr);
+            clues.mHostile = stats.getAiSequence().isInCombat();
+            clues.mHurt = stats.getHealth().getRatio() < 0.35f;
+            if (ptr.getClass().isNpc())
+                clues.mDisposition = MWBase::Environment::get().getMechanicsManager()->getDerivedDisposition(ptr);
+        }
+        voice.mMood = guessMood(text, clues);
+    }
+
+    void SoundManager::updateRemarks()
+    {
+        for (std::size_t i = 0; i < mRemarks.size();)
+        {
+            if (!Speech::isReady(*mRemarks[i].mLine))
+            {
+                ++i;
+                continue;
+            }
+            const SpokenDialogue remark = std::move(mRemarks[i]);
+            mRemarks.erase(mRemarks.begin() + i);
+            if (Speech::hasFailed(*remark.mLine))
+                say(remark.mActor, remark.mRecording);
+            else
+            {
+                Log(Debug::Verbose) << "Spoken remark: starts after "
+                                    << std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now() - remark.mStart)
+                                           .count()
+                                    << " ms";
+                startVoice(remark.mActor, Speech::makeDecoder(remark.mLine));
+            }
+        }
+    }
+
+    void SoundManager::stopRemarks(const MWWorld::LiveCellRefBase* ref)
+    {
+        std::erase_if(mRemarks, [&](const SpokenDialogue& remark) {
+            if (remark.mActor.mRef != ref)
+                return false;
+            Speech::cancel(*remark.mLine);
+            return true;
+        });
+    }
+
+    void SoundManager::startVoice(const MWWorld::ConstPtr& ptr, DecoderPtr decoder)
+    {
         MWBase::World* world = MWBase::Environment::get().getWorld();
         const osg::Vec3f pos = world->getActorHeadTransform(ptr).getTrans();
 
@@ -376,6 +635,94 @@ namespace MWSound
             return;
 
         mSaySoundsQueue.emplace(ptr.mRef, SaySound{ ptr.mCell, std::move(sound) });
+    }
+
+    void SoundManager::speakDialogue(const MWWorld::Ptr& actor, std::string_view text)
+    {
+        if (!actor.isEmpty())
+        {
+            const auto [id, race, female] = describeSpeaker(actor);
+            mLastSpeaker = { std::string(id), std::string(actor.getClass().getName(actor)),
+                race.empty() ? std::string() : std::string(race) + (female ? " f" : " m"), female };
+        }
+        if (!mOutput->isInitialized() || !Settings::sound().mSpokenDialogue || actor.isEmpty() || !loadSpeech())
+            return;
+
+        // Some answers come in several parts at once.
+        std::string all;
+        if (mDialogue.mLine != nullptr && mDialogue.mFrames == 0 && mDialogue.mActor == actor)
+            all = mDialogue.mText + "\n";
+        all += text;
+
+        stopDialogue();
+        stopRemarks(actor.mRef);
+
+        const auto [id, race, female] = describeSpeaker(actor);
+        // Made at once, so that it is there when it is clear that nothing else speaks.
+        Speech::Voice voice = mSpeech->findVoice(id, race, female);
+        addMood(voice, actor, all);
+        mDialogue.mLine = mSpeech->speak(voice, all, true);
+        mDialogue.mActor = actor;
+        mDialogue.mText = std::move(all);
+        mDialogue.mStart = std::chrono::steady_clock::now();
+    }
+
+    void SoundManager::stopDialogue()
+    {
+        const SpokenDialogue dialogue = std::exchange(mDialogue, {});
+        if (dialogue.mLine != nullptr)
+            Speech::cancel(*dialogue.mLine);
+        if (dialogue.mStream == nullptr)
+            return;
+        for (const SaySoundMap* const sounds : { &mSaySoundsQueue, &mActiveSaySounds })
+        {
+            const auto found = sounds->find(dialogue.mActor.mRef);
+            if (found != sounds->end() && found->second.mStream.get() == dialogue.mStream)
+            {
+                stopSay(dialogue.mActor);
+                return;
+            }
+        }
+    }
+
+    void SoundManager::onRecordedVoice(const MWWorld::ConstPtr& ptr)
+    {
+        if (mDialogue.mActor.isEmpty() || (!ptr.isEmpty() && ptr != mDialogue.mActor))
+            return;
+        Log(Debug::Verbose) << "Spoken dialogue: gives way to a recording";
+        stopDialogue();
+    }
+
+    void SoundManager::updateDialogue()
+    {
+        if (mDialogue.mLine == nullptr)
+            return;
+        // Mods that play recordings hear of the answer through Lua, which takes them a few frames.
+        constexpr int patienceFrames = 6;
+        constexpr std::chrono::milliseconds patience(150);
+        if (++mDialogue.mFrames < patienceFrames || std::chrono::steady_clock::now() - mDialogue.mStart < patience
+            || !Speech::isReady(*mDialogue.mLine))
+            return;
+
+        const std::shared_ptr<Speech::Line> line = std::exchange(mDialogue.mLine, nullptr);
+        if (Speech::hasFailed(*line))
+        {
+            if (!mDialogue.mRecording.empty())
+                say(mDialogue.mActor, mDialogue.mRecording);
+            return;
+        }
+        // Also ends what was said before the answer.
+        stopSay(MWWorld::ConstPtr());
+        startVoice(mDialogue.mActor, Speech::makeDecoder(line));
+        const auto started = mSaySoundsQueue.find(mDialogue.mActor.mRef);
+        if (started != mSaySoundsQueue.end())
+            mDialogue.mStream = started->second.mStream.get();
+        Log(Debug::Verbose) << "Spoken dialogue: " << (mDialogue.mStream != nullptr ? "starts" : "could not start")
+                            << " after "
+                            << std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - mDialogue.mStart)
+                                   .count()
+                            << " ms";
     }
 
     float SoundManager::getSaySoundLoudness(const MWWorld::ConstPtr& ptr) const
@@ -399,6 +746,9 @@ namespace MWSound
         if (!decoder)
             return;
 
+        if (isSpeechPreferred(MWWorld::ConstPtr(), filename))
+            return;
+        onRecordedVoice(MWWorld::ConstPtr());
         stopSay(MWWorld::ConstPtr());
         StreamPtr sound = playVoice(std::move(decoder), osg::Vec3f(), true);
         if (!sound)
@@ -409,6 +759,8 @@ namespace MWSound
 
     bool SoundManager::sayDone(const MWWorld::ConstPtr& ptr) const
     {
+        if (std::ranges::any_of(mRemarks, [&](const SpokenDialogue& remark) { return remark.mActor.mRef == ptr.mRef; }))
+            return false;
         SaySoundMap::const_iterator snditer = mActiveSaySounds.find(ptr.mRef);
         if (snditer != mActiveSaySounds.end())
         {
@@ -421,6 +773,8 @@ namespace MWSound
 
     bool SoundManager::sayActive(const MWWorld::ConstPtr& ptr) const
     {
+        if (std::ranges::any_of(mRemarks, [&](const SpokenDialogue& remark) { return remark.mActor.mRef == ptr.mRef; }))
+            return true;
         SaySoundMap::const_iterator snditer = mSaySoundsQueue.find(ptr.mRef);
         if (snditer != mSaySoundsQueue.end())
         {
@@ -731,6 +1085,7 @@ namespace MWSound
             for (SoundBufferRefPair& snd : snditer->second.mList)
                 mOutput->finishSound(snd.first.get());
         }
+        stopRemarks(ptr.mRef);
         SaySoundMap::iterator sayiter = mSaySoundsQueue.find(ptr.mRef);
         if (sayiter != mSaySoundsQueue.end())
             mOutput->finishStream(sayiter->second.mStream.get());
@@ -741,6 +1096,15 @@ namespace MWSound
 
     void SoundManager::stopSound(const MWWorld::CellStore* cell)
     {
+        if (!mDialogue.mActor.isEmpty() && mDialogue.mActor.mCell == cell)
+            stopDialogue();
+        std::erase_if(mRemarks, [&](const SpokenDialogue& remark) {
+            if (remark.mActor.mCell != cell)
+                return false;
+            Speech::cancel(*remark.mLine);
+            return true;
+        });
+
         for (auto& [ref, sound] : mActiveSounds)
         {
             if (ref != nullptr && ref != MWMechanics::getPlayer().mRef && sound.mCell == cell)
@@ -1073,6 +1437,10 @@ namespace MWSound
 
     void SoundManager::updateSounds(float duration)
     {
+        updateDialogue();
+        updateRemarks();
+        updatePreview();
+
         // We update active say sounds map for specific actors here
         // because for vanilla compatibility we can't do it immediately.
         SaySoundMap::iterator queuesayiter = mSaySoundsQueue.begin();
@@ -1314,6 +1682,12 @@ namespace MWSound
 
     void SoundManager::updatePtr(const MWWorld::ConstPtr& old, const MWWorld::ConstPtr& updated)
     {
+        if (!mDialogue.mActor.isEmpty() && mDialogue.mActor.mRef == old.mRef)
+            mDialogue.mActor = updated;
+        for (SpokenDialogue& remark : mRemarks)
+            if (remark.mActor.mRef == old.mRef)
+                remark.mActor = updated;
+
         SoundMap::iterator snditer = mActiveSounds.find(old.mRef);
         if (snditer != mActiveSounds.end())
             snditer->second.mCell = updated.mCell;
@@ -1415,6 +1789,12 @@ namespace MWSound
 
     void SoundManager::clear()
     {
+        stopPreview();
+        mLastSpeaker = {};
+        stopDialogue();
+        for (const SpokenDialogue& remark : mRemarks)
+            Speech::cancel(*remark.mLine);
+        mRemarks.clear();
         stopMusic();
         mMusicType = MusicType::Normal;
 

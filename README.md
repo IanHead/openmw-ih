@@ -190,6 +190,23 @@ for the caustics came from there too. The ripples follow OpenMW's own simulation
 - **Water on the lens** when you come up for air, and a blurred, swaying view under the surface.
 - **Reflections** combine what is on screen with a cheaper second drawing of the scene.
 
+### Spoken dialogue
+
+The text in the dialogue window can be read aloud, by voices made on your own computer while you play. It is **off by
+default**: turn on *Spoken Dialogue* under Audio. It works with either renderer and without a connection, only speaks
+English, and needs a processor with AVX2. **All of this speech is machine made.** None of the voices belongs to an actor
+of the game.
+
+- One voice for each race and sex, and others for gods, daedra and some characters. Races and main characters that mods
+  add are found by themselves.
+- The *Voices* window says who speaks with which voice, and changes its pitch, formants and vocal fry.
+- The *Pronunciation* window holds the names the voices would get wrong. Change them or add your own.
+- With *Emotional Speech*, a line sounds friendly, angry, sad or afraid, by its words and by how much the speaker likes
+  you. It is a simple guess.
+- *Also Recorded Lines* uses the made voices for lines that have a recording too. Otherwise recordings are left alone.
+- You can add voices from recordings, with [Kyutai's tool](extern/speech/addvoice.py), which has to be set up
+  separately. Only use the voice of somebody who has agreed to it.
+
 ### Feel
 
 These work with either renderer, apart from motion blur. All but the travelling can be switched off in the settings.
@@ -253,6 +270,9 @@ the in-game settings window under Video, with sky, weather and light on the Effe
 ./enhanced/scripts/build-appimage-host.sh   # .build/native/dist/OpenMW-Enhanced-x86_64.AppImage
 ```
 
+The spoken dialogue also needs [Rust](https://rustup.rs) and downloads about 100 MB while building. Without Rust it is left
+out, as with `-DOPENMW_SPEECH=OFF`.
+
 This AppImage needs the glibc of the machine it was built on, or newer.
 [`enhanced/README.md`](enhanced/README.md) covers portable and Arch Linux builds.
 
@@ -289,6 +309,10 @@ Where things are:
   [West Gash trees](https://www.nexusmods.com/morrowind/mods/44173) by Melchior Dahrk, and
   [grass](https://www.nexusmods.com/morrowind/mods/46377) by Aesthesia. None of them come with this fork.
 - Jorge Jimenez, whose published work on Call of Duty's post-processing the bloom follows.
+- [Kyutai](https://github.com/kyutai-labs/pocket-tts), for Pocket TTS, the model behind the spoken dialogue, and for its
+  collection of voices: speakers of the VCTK corpus, people who gave theirs to the Unmute project, and LibriVox readers.
+  The Dark Elf men speak with IanHead's voice. [Dwemer Dynamics](https://github.com/Dwemer-Dynamics/LORKHAN), for part of
+  the pronunciations and the voice effects of LORKHAN ([full list](extern/speech/CREDITS.md)).
 - AMD, for [FidelityFX](extern/fidelityfx/PATCHES.md), and Arseny Kapoulkine, for meshoptimizer.
 
 Much of this fork's code was written with Claude, an AI assistant.
@@ -297,6 +321,8 @@ Much of this fork's code was written with Claude, an AI assistant.
 
 GPLv3, like OpenMW; see [LICENSE](LICENSE). Some files carry their own compatible licences:
 
+- `extern/speech/`: MIT, apart from the lists; its model and voices are CC BY 4.0 and CC0
+  ([credits](extern/speech/CREDITS.md)).
 - `extern/fidelityfx/` and `extern/meshoptimizer/`: MIT.
 - `files/data/textures/omw/sky/cloud_sprites.png`: CC BY-SA 4.0
   ([credits](files/data/textures/omw/sky/CREDITS.md)).

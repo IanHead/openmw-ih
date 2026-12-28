@@ -40,6 +40,7 @@
 #include "../mwlua/luamanagerimp.hpp"
 
 #include "confirmationdialog.hpp"
+#include "voiceswindow.hpp"
 #include "weightedsearch.hpp"
 
 namespace
@@ -394,6 +395,8 @@ namespace MWGui
 
         getWidget(mSettingsTab, "SettingsTab");
         getWidget(mOkButton, "OkButton");
+        getWidget(mVoicesButton, "VoicesButton");
+        mVoicesButton->eventMouseButtonClick += MyGUI::newDelegate(this, &SettingsWindow::onVoicesButtonClicked);
         getWidget(mResolutionList, "ResolutionList");
         getWidget(mWindowModeList, "WindowModeList");
         getWidget(mVSyncModeList, "VSyncModeList");
@@ -622,6 +625,20 @@ namespace MWGui
     void SettingsWindow::onTabChanged(MyGUI::TabControl* /*sender*/, size_t /*index*/)
     {
         resetScrollbars();
+    }
+
+    SettingsWindow::~SettingsWindow() = default;
+
+    void SettingsWindow::onVoicesButtonClicked(MyGUI::Widget* /*sender*/)
+    {
+        if (MWBase::Environment::get().getSoundManager()->getSpeech() == nullptr)
+        {
+            MWBase::Environment::get().getWindowManager()->messageBox("#{OMWEngine:VoicesUnavailable}");
+            return;
+        }
+        if (mVoicesWindow == nullptr)
+            mVoicesWindow = std::make_unique<VoicesWindow>();
+        mVoicesWindow->setVisible(true);
     }
 
     void SettingsWindow::onOkButtonClicked(MyGUI::Widget* /*sender*/)

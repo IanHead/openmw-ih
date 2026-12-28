@@ -1,0 +1,25 @@
+[package]
+name = "openmw-speech"
+version = "1.0.0"
+edition = "2024"
+description = "Text to speech for OpenMW's dialogue: Kyutai's Pocket TTS behind a small C interface"
+license = "MIT"
+publish = false
+
+[lib]
+name = "openmw_speech"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+# The model, without its optional network and audio file parts. The same commit as Pocket TTS 4.0.1.
+ptts = { git = "https://github.com/gabrieldemarmiesse/xn-ptts", rev = "7efa26973f81bba42cf2ace8da2c1eb9b605d54d", default-features = false }
+xn = "0.2.11"
+anyhow = "1"
+half = "2"
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng"] }
+rand_distr = "0.5"
+serde_json = "1"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
