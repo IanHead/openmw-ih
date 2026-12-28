@@ -1,9 +1,11 @@
 //! The C interface of `openmw_speech.h`.
 
+mod clone;
 mod model;
 mod text;
 pub mod tokens;
 
+pub use clone::make_voice;
 pub use model::Speaker;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -104,6 +106,33 @@ pub unsafe extern "C" fn openmw_speech_say(
             let user = &user;
             sink(user.0, sound.as_ptr(), sound.len()) != 0
         })
+    })
+    .is_some() as c_int
+}
+
+/// # Safety
+/// `directory` and `weights` are closed strings, `samples` has `count` values, `loudness` takes one, `error` has room
+/// for `size` bytes, and `sink` is called with `user` before this returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn openmw_speech_make_voice(
+    directory: *const c_char,
+    weights: *const c_char,
+    samples: *const f32,
+    count: usize,
+    rate: c_int,
+    sink: extern "C" fn(*mut c_void, *const u8, usize),
+    user: *mut c_void,
+    loudness: *mut f32,
+    error: *mut c_char,
+    size: usize,
+) -> c_int {
+    guard(error, size, || {
+        let (directory, weights) = unsafe { (string(directory)?, string(weights)?) };
+        let samples = unsafe { std::slice::from_raw_parts(samples, count) };
+        let (voice, loud) = make_voice(directory.as_ref(), weights.as_ref(), samples, rate.max(0) as usize)?;
+        unsafe { *loudness = loud };
+        sink(user, voice.as_ptr(), voice.len());
+        Ok(())
     })
     .is_some() as c_int
 }

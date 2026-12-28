@@ -129,6 +129,7 @@ namespace MWSound
         size_t readAVAudioData(void* data, size_t length);
 
         void open(VFS::Path::NormalizedView fname) override;
+        void openData(VFS::Path::NormalizedView fname, bool record);
         void close() override;
 
         std::string getName() override;
@@ -145,6 +146,9 @@ namespace MWSound
         explicit FFmpegDecoder(const VFS::Manager* vfs, HeadCache* headCache, bool recordHead);
 
         virtual ~FFmpegDecoder();
+
+        /// Reads a file that is not one of the game's. The name tells what kind it is.
+        void open(Files::IStreamPtr stream, VFS::Path::NormalizedView name);
 
         friend class SoundManager;
         friend class WarmQueue;

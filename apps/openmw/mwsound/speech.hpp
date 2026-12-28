@@ -114,7 +114,15 @@ namespace MWSound
         std::vector<VoiceInfo> getVoices() const;
         /// Whether an id fits a name from the lists, in which a star stands for anything.
         static bool fits(std::string_view pattern, std::string_view id);
+        const std::filesystem::path& getDirectory() const { return mDirectory; }
         const std::filesystem::path& getUserDirectory() const { return mUserDirectory; }
+
+        /// Makes a voice of the player from a recording of somebody, which takes some seconds. Can run on any thread.
+        /// \param weights Kyutai's model file, which has the part that copies voices
+        /// \return what went wrong, or nothing
+        static std::string makeVoice(const std::filesystem::path& directory,
+            const std::filesystem::path& userDirectory, const std::filesystem::path& recording,
+            const std::filesystem::path& weights, const std::string& name);
 
         /// Starts to make a line. Null if there is nothing to say.
         /// \param urgent goes before the lines that wait, and has the current one given up

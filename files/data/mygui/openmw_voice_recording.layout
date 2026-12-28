@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
 <MyGUI type="Layout">
-    <Widget type="Window" skin="MW_DialogNoTransp" layer="Modal" position="0 0 560 480" align="Center" name="_Main">
+    <Widget type="Window" skin="MW_DialogNoTransp" layer="Modal" position="0 0 560 516" align="Center" name="_Main">
         <Property key="Visible" value="false"/>
 
         <Widget type="TextBox" skin="NormalText" position="14 12 524 18" align="Left Top">
@@ -27,6 +27,9 @@
             <Widget type="AutoSizedButton" skin="MW_Button" name="RefreshButton">
                 <Property key="Caption" value="#{OMWEngine:VoicesRefresh}"/>
             </Widget>
+            <Widget type="AutoSizedButton" skin="MW_Button" name="GetButton">
+                <Property key="Caption" value="#{OMWEngine:VoicesGet}"/>
+            </Widget>
         </Widget>
 
         <Widget type="TextBox" skin="SandText" position="14 316 60 18" align="Left Top">
@@ -39,7 +42,7 @@
             <Property key="Caption" value="#{OMWEngine:VoicesPermission}"/>
         </Widget>
 
-        <Widget type="EditBox" skin="MW_TextEditClient" position="14 378 524 50" align="Left Top" name="Status">
+        <Widget type="EditBox" skin="MW_TextEditClient" position="14 378 524 84" align="Left Top" name="Status">
             <Property key="FontName" value="Default"/>
             <Property key="TextAlign" value="Left Top"/>
             <Property key="Static" value="true"/>
@@ -48,7 +51,7 @@
             <Property key="NeedKey" value="false"/>
         </Widget>
 
-        <Widget type="HBox" position="14 430 524 28" align="Left Top">
+        <Widget type="HBox" position="14 466 524 28" align="Left Top">
             <Property key="Spacing" value="8"/>
             <Widget type="Spacer"/>
             <Widget type="AutoSizedButton" skin="MW_Button" name="MakeButton">

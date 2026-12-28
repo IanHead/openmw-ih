@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <format>
 #include <map>
@@ -21,17 +22,6 @@
 #include <MyGUI_TextIterator.h>
 
 #include <SDL_misc.h>
-
-#ifdef _WIN32
-#include <components/misc/windows.hpp>
-#include <process.h>
-#else
-#include <fcntl.h>
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
-extern char** environ;
-#endif
 
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/loaddial.hpp>
@@ -122,6 +112,12 @@ namespace MWGui
             return name == nullptr ? std::string() : Misc::StringUtils::lowerCase(name->getValue());
         }
 
+        void openUrl(const std::string& url)
+        {
+            if (SDL_OpenURL(url.c_str()) != 0)
+                Log(Debug::Warning) << "Cannot open " << url << ": " << SDL_GetError();
+        }
+
         /// A name for a voice, with nothing in it that the lists would trip over.
         std::string toVoiceName(std::string_view text)
         {
@@ -148,6 +144,7 @@ namespace MWGui
         getWidget(mName, "NameEdit");
         getWidget(mPermissionButton, "PermissionButton");
         getWidget(mStatus, "Status");
+        getWidget(mGetButton, "GetButton");
         getWidget(mMakeButton, "MakeButton");
         MyGUI::Button *folder, *refresh, *close;
         getWidget(folder, "FolderButton");
@@ -160,6 +157,7 @@ namespace MWGui
             += MyGUI::newDelegate(this, &VoiceRecordingDialog::onPermissionClicked);
         folder->eventMouseButtonClick += MyGUI::newDelegate(this, &VoiceRecordingDialog::onFolderClicked);
         refresh->eventMouseButtonClick += MyGUI::newDelegate(this, &VoiceRecordingDialog::onRefreshClicked);
+        mGetButton->eventMouseButtonClick += MyGUI::newDelegate(this, &VoiceRecordingDialog::onGetClicked);
         mMakeButton->eventMouseButtonClick += MyGUI::newDelegate(this, &VoiceRecordingDialog::onMakeClicked);
         close->eventMouseButtonClick += MyGUI::newDelegate(this, &VoiceRecordingDialog::onCloseClicked);
     }
@@ -176,21 +174,27 @@ namespace MWGui
         lookForRecordings();
     }
 
-    std::filesystem::path VoiceRecordingDialog::getTool() const
+    std::filesystem::path VoiceRecordingDialog::findWeights() const
     {
-#ifdef _WIN32
-        constexpr std::array names = { "addvoice.exe", "addvoice.bat" };
-#else
-        constexpr std::array names = { "addvoice" };
-#endif
-        // Only from the player's own directory: mods must not bring programs.
-        for (const char* const name : names)
+        std::filesystem::path result;
+        std::uintmax_t most = 1 << 20;
+        for (const std::filesystem::path& directory : { mDirectory / "samples", mDirectory })
         {
             std::error_code error;
-            if (std::filesystem::is_regular_file(mDirectory / name, error))
-                return mDirectory / name;
+            for (std::filesystem::directory_iterator i(directory, error), end; !error && i != end; i.increment(error))
+            {
+                // A browser may have changed the name.
+                std::error_code unreadable;
+                const std::uintmax_t size
+                    = i->path().extension() == ".safetensors" ? i->file_size(unreadable) : 0;
+                if (!unreadable && size > most)
+                {
+                    result = i->path();
+                    most = size;
+                }
+            }
         }
-        return {};
+        return result;
     }
 
     void VoiceRecordingDialog::lookForRecordings()
@@ -218,18 +222,20 @@ namespace MWGui
         mList->setIndexSelected(MyGUI::ITEM_NONE);
         mName->setCaption({});
         mPermission = false;
-        if (mProcess == 0)
-            mStatus->setCaptionWithReplacing(getTool().empty() ? "#{OMWEngine:VoicesNoTool}"
-                    : mRecordings.empty()                      ? "#{OMWEngine:VoicesNothing}"
-                                                               : "");
+        const bool ready = !findWeights().empty();
+        mGetButton->setVisible(!ready);
+        if (!mMaking.valid())
+            mStatus->setCaptionWithReplacing(!ready ? "#{OMWEngine:VoicesNoModel}"
+                    : mRecordings.empty()           ? "#{OMWEngine:VoicesNothing}"
+                                                    : "");
         update();
     }
 
     void VoiceRecordingDialog::update()
     {
         showOn(mPermissionButton, mPermission);
-        mMakeButton->setEnabled(mProcess == 0 && mPermission && mList->getIndexSelected() < mRecordings.size()
-            && !toVoiceName(getText(mName)).empty() && !getTool().empty());
+        mMakeButton->setEnabled(!mMaking.valid() && mPermission && mList->getIndexSelected() < mRecordings.size()
+            && !toVoiceName(getText(mName)).empty() && !findWeights().empty());
     }
 
     void VoiceRecordingDialog::onRecordingSelected(MyGUI::ListBox* /*sender*/, size_t index)
@@ -268,13 +274,18 @@ namespace MWGui
             else
                 url += c;
         }
-        if (SDL_OpenURL(url.c_str()) != 0)
-            Log(Debug::Warning) << "Cannot open " << url << ": " << SDL_GetError();
+        openUrl(url);
     }
 
     void VoiceRecordingDialog::onRefreshClicked(MyGUI::Widget* /*sender*/)
     {
         lookForRecordings();
+    }
+
+    void VoiceRecordingDialog::onGetClicked(MyGUI::Widget* /*sender*/)
+    {
+        openUrl("https://huggingface.co/kyutai/pocket-tts/blob/db04f0e653473e5c7333c69686ac92b7460b0c1d/languages/"
+                "english_18m_refl_2026-10/model.safetensors");
     }
 
     void VoiceRecordingDialog::onCloseClicked(MyGUI::Widget* /*sender*/)
@@ -285,8 +296,8 @@ namespace MWGui
     void VoiceRecordingDialog::onMakeClicked(MyGUI::Widget* /*sender*/)
     {
         const std::size_t index = mList->getIndexSelected();
-        const std::filesystem::path tool = getTool();
-        if (mProcess != 0 || !mPermission || index >= mRecordings.size() || tool.empty())
+        const std::filesystem::path weights = findWeights();
+        if (mMaking.valid() || !mPermission || index >= mRecordings.size() || weights.empty())
             return;
 
         // Never in the place of a voice that is there.
@@ -297,68 +308,34 @@ namespace MWGui
         for (int i = 2; std::ranges::any_of(voices, [&](const auto& voice) { return voice.mName == mVoice; }); ++i)
             mVoice = wanted + "_" + std::to_string(i);
 
-        const std::filesystem::path log = mDirectory / "addvoice.log";
-        const std::string recording = Files::pathToUnicodeString(mRecordings[index]);
-#ifdef _WIN32
-        const std::wstring program = tool.wstring(), quoted = L'"' + program + L'"',
-                           file = L'"' + mRecordings[index].wstring() + L'"',
-                           name(mVoice.begin(), mVoice.end());
-        const wchar_t* const arguments[] = { quoted.c_str(), L"add", L"--agreed", file.c_str(), name.c_str(), nullptr };
-        const std::intptr_t process = _wspawnv(_P_NOWAIT, program.c_str(), arguments);
-        mProcess = process == -1 ? 0 : process;
-#else
-        std::string program = Files::pathToUnicodeString(tool), command = "add", agreed = "--agreed", file = recording;
-        char* const arguments[]
-            = { program.data(), command.data(), agreed.data(), file.data(), mVoice.data(), nullptr };
-        posix_spawn_file_actions_t actions;
-        posix_spawn_file_actions_init(&actions);
-        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
-        pid_t process = 0;
-        const int failure = posix_spawn(&process, program.c_str(), &actions, nullptr, arguments, environ);
-        posix_spawn_file_actions_destroy(&actions);
-        mProcess = failure == 0 ? process : 0;
-#endif
-        Log(Debug::Info) << "Making the voice " << mVoice << " from " << recording;
-        mStatus->setCaptionWithReplacing(
-            mProcess == 0 ? "#{OMWEngine:VoicesFailed}" : "#{OMWEngine:VoicesMaking}");
+        Log(Debug::Info) << "Making the voice " << mVoice << " from " << mRecordings[index];
+        mMaking = std::async(std::launch::async, &MWSound::Speech::makeVoice,
+            MWBase::Environment::get().getSoundManager()->getSpeech()->getDirectory(), mDirectory, mRecordings[index],
+            weights, mVoice);
+        mStatus->setCaptionWithReplacing("#{OMWEngine:VoicesMaking}");
         update();
-    }
-
-    std::optional<bool> VoiceRecordingDialog::takeResult()
-    {
-        if (mProcess == 0)
-            return {};
-#ifdef _WIN32
-        const HANDLE process = reinterpret_cast<HANDLE>(mProcess);
-        DWORD code = 1;
-        if (WaitForSingleObject(process, 0) == WAIT_TIMEOUT)
-            return {};
-        GetExitCodeProcess(process, &code);
-        CloseHandle(process);
-        mProcess = 0;
-        return code == 0;
-#else
-        int status = 0;
-        const pid_t ended = waitpid(static_cast<pid_t>(mProcess), &status, WNOHANG);
-        if (ended == 0)
-            return {};
-        mProcess = 0;
-        return ended > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
-#endif
     }
 
     void VoiceRecordingDialog::onFrame(float /*duration*/)
     {
-        const std::optional<bool> made = takeResult();
-        if (!made.has_value())
+        if (!mMaking.valid() || mMaking.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
             return;
-        Log(*made ? Debug::Info : Debug::Error) << "Making the voice " << mVoice << (*made ? " is done" : " failed");
-        mStatus->setCaptionWithReplacing(*made ? "#{OMWEngine:VoicesMade}" : "#{OMWEngine:VoicesFailed}");
+        const std::string error = mMaking.get();
+        if (error.empty())
+        {
+            Log(Debug::Info) << "Making the voice " << mVoice << " is done";
+            mStatus->setCaptionWithReplacing("#{OMWEngine:VoicesMade}");
+        }
+        else
+        {
+            Log(Debug::Error) << "Making the voice " << mVoice << " failed: " << error;
+            // What comes after the first colon is for the log.
+            mStatus->setCaption(MyGUI::TextIterator::toTagsString(
+                translate("#{OMWEngine:VoicesFailed}") + " " + error.substr(0, error.find(": ")) + "."));
+        }
         mPermission = false;
         update();
-        if (*made)
+        if (error.empty())
             eventVoiceMade();
     }
 

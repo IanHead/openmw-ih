@@ -204,8 +204,9 @@ of the game.
 - With *Emotional Speech*, a line sounds friendly, angry, sad or afraid, by its words and by how much the speaker likes
   you. It is a simple guess.
 - *Also Recorded Lines* uses the made voices for lines that have a recording too. Otherwise recordings are left alone.
-- You can add voices from recordings, with [Kyutai's tool](extern/speech/addvoice.py), which has to be set up
-  separately. Only use the voice of somebody who has agreed to it.
+- *Add Recording* makes a voice from 10 to 30 seconds of somebody speaking, on your own computer. It needs one more file,
+  which you get from Kyutai after accepting their terms; the window says how. Only use the voice of somebody who has
+  agreed to it.
 
 ### Feel
 

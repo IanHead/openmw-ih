@@ -16,6 +16,7 @@
 #include <set>
 #include <span>
 #include <sstream>
+#include <stdexcept>
 #include <utility>
 
 #ifdef _MSC_VER
@@ -30,6 +31,7 @@
 #include <components/vfs/recursivedirectoryiterator.hpp>
 #include <components/vfs/pathutil.hpp>
 
+#include "ffmpegdecoder.hpp"
 #include "sounddecoder.hpp"
 
 #ifdef OPENMW_HAS_SPEECH
@@ -1127,6 +1129,117 @@ namespace MWSound
     void Speech::cancel(Line& line)
     {
         line.mCancelled = true;
+    }
+
+    namespace
+    {
+        /// One channel of a recording, as much of it as a voice can need.
+        std::vector<float> readRecording(const std::filesystem::path& path, int& rate)
+        {
+            constexpr std::size_t mostSeconds = 120;
+            auto stream = std::make_unique<std::ifstream>(path, std::ios::binary);
+            if (!*stream)
+                throw std::runtime_error("Cannot open the file");
+            FFmpegDecoder ffmpeg(nullptr, nullptr, false);
+            ffmpeg.open(std::move(stream),
+                VFS::Path::Normalized("recording" + Files::pathToUnicodeString(path.extension())));
+            SoundDecoder& decoder = ffmpeg;
+            ChannelConfig config;
+            SampleType type;
+            decoder.getInfo(&rate, &config, &type);
+            if (rate <= 0)
+                throw std::runtime_error("No sample rate");
+            const std::size_t channels = framesToBytes(1, config, SampleType_UInt8);
+            const std::size_t size = framesToBytes(1, config, type);
+
+            std::vector<float> result;
+            std::vector<char> data(4096 * size);
+            while (result.size() < mostSeconds * rate)
+            {
+                const std::size_t frames = decoder.read(data.data(), data.size()) / size;
+                if (frames == 0)
+                    break;
+                for (std::size_t i = 0; i < frames; ++i)
+                {
+                    float sum = 0;
+                    for (std::size_t channel = 0; channel < channels; ++channel)
+                    {
+                        const std::size_t at = i * channels + channel;
+                        if (type == SampleType_UInt8)
+                            sum += (static_cast<float>(static_cast<unsigned char>(data[at])) - 128) / 128;
+                        else if (type == SampleType_Int16)
+                        {
+                            std::int16_t value;
+                            std::memcpy(&value, data.data() + at * sizeof(value), sizeof(value));
+                            sum += static_cast<float>(value) / 32768;
+                        }
+                        else
+                        {
+                            float value;
+                            std::memcpy(&value, data.data() + at * sizeof(value), sizeof(value));
+                            sum += value;
+                        }
+                    }
+                    result.push_back(sum / static_cast<float>(channels));
+                }
+            }
+            return result;
+        }
+    }
+
+    std::string Speech::makeVoice([[maybe_unused]] const std::filesystem::path& directory,
+        [[maybe_unused]] const std::filesystem::path& userDirectory,
+        [[maybe_unused]] const std::filesystem::path& recording,
+        [[maybe_unused]] const std::filesystem::path& weights, [[maybe_unused]] const std::string& name)
+    {
+#ifdef OPENMW_HAS_SPEECH
+        std::vector<float> samples;
+        int rate = 0;
+        try
+        {
+            samples = readRecording(recording, rate);
+        }
+        catch (const std::exception& e)
+        {
+            return std::string("the recording cannot be read: ") + e.what();
+        }
+
+        std::array<char, 1024> error{};
+        std::vector<char> voice;
+        float loudness = 0;
+        const auto sink = [](void* user, const std::uint8_t* data, std::size_t length) {
+            static_cast<std::vector<char>*>(user)->assign(data, data + length);
+        };
+        if (openmw_speech_make_voice(Files::pathToUnicodeString(directory).c_str(),
+                Files::pathToUnicodeString(weights).c_str(), samples.data(), samples.size(), rate, sink, &voice,
+                &loudness, error.data(), error.size())
+            == 0)
+            return error.data();
+
+        // Under its name only when all of it is there.
+        const std::filesystem::path path
+            = userDirectory / "voices" / Files::pathFromUnicodeString(name + ".voice");
+        std::filesystem::path part = path;
+        part += ".part";
+        std::error_code failure;
+        std::filesystem::create_directories(path.parent_path(), failure);
+        {
+            std::ofstream stream(part, std::ios::binary);
+            stream.write(voice.data(), static_cast<std::streamsize>(voice.size()));
+            stream.close();
+            if (!stream)
+                return "the voice cannot be saved";
+        }
+        std::filesystem::rename(part, path, failure);
+        if (failure)
+            return "the voice cannot be saved: " + failure.message();
+        // The last line for a voice counts.
+        std::ofstream list(userDirectory / "loudness.txt", std::ios::app);
+        list << name << ' ' << std::lround(loudness) << '\n';
+        return {};
+#else
+        return "the game was built without speech";
+#endif
     }
 
     std::shared_ptr<SoundDecoder> Speech::makeDecoder(std::shared_ptr<Line> line)

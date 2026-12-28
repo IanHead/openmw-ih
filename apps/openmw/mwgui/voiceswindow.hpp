@@ -1,8 +1,8 @@
 #ifndef MWGUI_VOICESWINDOW_H
 #define MWGUI_VOICESWINDOW_H
 
-#include <cstdint>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -15,7 +15,8 @@
 
 namespace MWGui
 {
-    /// Makes a voice from a recording, with a tool that the player has set up.
+    /// Makes a voice from a recording. The part of the model that copies voices is a file that the player gets from
+    /// Kyutai, who ask everybody to accept their terms for it.
     class VoiceRecordingDialog : public WindowModal
     {
     public:
@@ -31,7 +32,7 @@ namespace MWGui
         std::filesystem::path mDirectory;
         std::vector<std::filesystem::path> mRecordings;
         std::string mVoice; // being made
-        std::intptr_t mProcess = 0;
+        std::future<std::string> mMaking; // gives what went wrong
         bool mPermission = false;
 
         MyGUI::TextBox* mFolder;
@@ -39,19 +40,20 @@ namespace MWGui
         MyGUI::EditBox* mName;
         MyGUI::Button* mPermissionButton;
         MyGUI::EditBox* mStatus;
+        MyGUI::Button* mGetButton;
         MyGUI::Button* mMakeButton;
 
-        std::filesystem::path getTool() const;
+        /// Kyutai's file, or nothing.
+        std::filesystem::path findWeights() const;
         void lookForRecordings();
         void update();
-        /// The result of the tool, when it has ended.
-        std::optional<bool> takeResult();
 
         void onRecordingSelected(MyGUI::ListBox* sender, size_t index);
         void onNameChanged(MyGUI::EditBox* sender);
         void onPermissionClicked(MyGUI::Widget* sender);
         void onFolderClicked(MyGUI::Widget* sender);
         void onRefreshClicked(MyGUI::Widget* sender);
+        void onGetClicked(MyGUI::Widget* sender);
         void onMakeClicked(MyGUI::Widget* sender);
         void onCloseClicked(MyGUI::Widget* sender);
     };

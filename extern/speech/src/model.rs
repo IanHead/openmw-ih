@@ -6,7 +6,7 @@ use crate::tokens::Tokens;
 use anyhow::{Context, Result, bail};
 use ptts::flow_lm::{FlowLMState, StepInput};
 use ptts::transformer::{LayerAttentionState, StreamingMHAState, StreamingTransformerState};
-use ptts::tts_model::{TTSModel, TTSState};
+use ptts::tts_model::{TTSConfig, TTSModel, TTSState};
 use rand::SeedableRng;
 use rand_distr::{Distribution, Normal};
 use std::collections::HashMap;
@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 
-type Cpu = xn::Unquantized<f32, xn::CpuDevice>;
-type Tensor = xn::Tensor<f32, xn::CpuDevice>;
+pub type Cpu = xn::Unquantized<f32, xn::CpuDevice>;
+pub type Tensor = xn::Tensor<f32, xn::CpuDevice>;
 type Voice = StreamingTransformerState<f32, xn::CpuDevice>;
 
 /// Where the audio goes. False stops the speech.
@@ -56,7 +56,7 @@ impl ptts::Tokenizer for SharedTokens {
 
 pub struct Speaker {
     dir: PathBuf,
-    model: TTSModel<Cpu>,
+    pub(crate) model: TTSModel<Cpu>,
     tokens: Arc<Tokens>,
     sample_rate: usize,
     frame_rate: f64,
@@ -65,6 +65,11 @@ pub struct Speaker {
 
 impl Speaker {
     pub fn open(dir: &Path) -> Result<Self> {
+        Ok(Self::load(dir, &dir.join("model.safetensors"))?.0)
+    }
+
+    /// With the weights of another file, which come back for what the speaker does not need.
+    pub(crate) fn load(dir: &Path, path: &Path) -> Result<(Self, xn::nn::Path<xn::CpuDevice>, TTSConfig)> {
         let read = |name: &str| {
             let path = dir.join(name);
             std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))
@@ -76,31 +81,32 @@ impl Speaker {
                 let _ = std::thread::Builder::new().name("speech".into()).spawn(job);
             },
         );
-        let config: ptts::tts_model::TTSConfig = serde_json::from_str(&read("config.json")?)?;
+        let config: TTSConfig = serde_json::from_str(&read("config.json")?)?;
         let tokens = Arc::new(Tokens::parse(&read("tokens.txt")?)?);
         if tokens.len() != config.flow_lm.n_bins {
             bail!("the token list has {} entries instead of {}", tokens.len(), config.flow_lm.n_bins)
         }
-        let path = dir.join("model.safetensors");
-        let weights = xn::nn::VB::load_with_key_map(&[&path], xn::CPU, |name: &str| {
+        let weights = xn::nn::VB::load_with_key_map(&[path], xn::CPU, |name: &str| {
             let name = ptts::loader::remap_key(name)?;
             Some(if name == "flow_lm.bos_before_voice" { SPEAKER_SINK.to_string() } else { name })
         })
         .with_context(|| format!("cannot load {}", path.display()))?;
+        let weights = weights.root();
         let model = TTSModel::<Cpu>::load(
-            &weights.root(),
+            &weights,
             Box::new(SharedTokens(tokens.clone())),
             &config,
             &HashMap::new(),
         )?;
-        Ok(Self {
+        let speaker = Self {
             dir: dir.to_path_buf(),
             model,
             tokens,
             sample_rate: config.mimi.sample_rate,
             frame_rate: config.mimi.frame_rate,
             voices: Mutex::default(),
-        })
+        };
+        Ok((speaker, weights, config))
     }
 
     pub fn sample_rate(&self) -> usize {
@@ -252,7 +258,7 @@ impl Speaker {
 }
 
 /// A voice is the model's state after hearing a few seconds of it: four u32 (layers, positions, heads, width), then
-/// per layer the keys and the values as half floats. Written by `getmodel.py`.
+/// per layer the keys and the values as half floats. Written by `getmodel.py` and `clone.rs`.
 fn read_voice(bytes: &[u8], device: &xn::CpuDevice) -> Result<Voice> {
     let (head, data) = bytes.split_at_checked(16).context("too short")?;
     let size = |i: usize| u32::from_le_bytes(head[i * 4..i * 4 + 4].try_into().unwrap()) as usize;

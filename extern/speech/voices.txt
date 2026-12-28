@@ -9,7 +9,7 @@
 # mood: plain, friendly, angry, sad or afraid. Without it, it is guessed from what they say and how they like the player.
 # Effects: warm, deep, ethereal, sinister, haunted, automaton (after LORKHAN's), rasp and hiss.
 # Mods and players can add to this list with speech/voices.txt in a data directory, and bring voices of their own as
-# speech/voices/<name>.voice. addvoice.py makes those from recordings.
+# speech/voices/<name>.voice. The game's Voices window makes those from recordings.
 # v_ voices are speakers of the VCTK corpus, d_ voices were donated to Kyutai's Unmute project.
 
 default m = george

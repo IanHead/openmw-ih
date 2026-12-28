@@ -409,6 +409,18 @@ namespace MWSound
             mDataStream = makeRecordingStream(mResourceMgr->get(fname));
         else
             mDataStream = mResourceMgr->get(fname);
+        openData(fname, record);
+    }
+
+    void FFmpegDecoder::open(Files::IStreamPtr stream, VFS::Path::NormalizedView name)
+    {
+        close();
+        mDataStream = std::move(stream);
+        openData(name, false);
+    }
+
+    void FFmpegDecoder::openData(VFS::Path::NormalizedView fname, bool record)
+    {
         applyArtShims();
 
         AVIOContextPtr ioCtx;
