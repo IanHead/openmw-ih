@@ -18,6 +18,9 @@
 #include <sstream>
 #include <utility>
 
+#ifdef _MSC_VER
+#include <intrin.h> // SDL defines some of it again if it comes first, which clang refuses
+#endif
 #include <SDL_cpuinfo.h>
 
 #include <components/debug/debuglog.hpp>

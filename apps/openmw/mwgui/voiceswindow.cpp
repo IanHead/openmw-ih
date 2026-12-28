@@ -23,7 +23,7 @@
 #include <SDL_misc.h>
 
 #ifdef _WIN32
-#include <components/windows.hpp>
+#include <components/misc/windows.hpp>
 #include <process.h>
 #else
 #include <fcntl.h>
