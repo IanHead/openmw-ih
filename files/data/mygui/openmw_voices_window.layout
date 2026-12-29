@@ -35,30 +35,10 @@
         <Widget type="TextBox" skin="SandText" position="14 164 604 18" align="Left Top">
             <Property key="Caption" value="#{OMWEngine:VoicesHint}"/>
         </Widget>
-        <Widget type="Widget" skin="MW_Box" position="14 186 604 270" align="Left VStretch">
-            <Widget type="ScrollView" skin="MW_ScrollView" position="4 4 596 262" align="Stretch" name="VoiceList">
+        <Widget type="Widget" skin="MW_Box" position="14 186 604 322" align="Left VStretch">
+            <Widget type="ScrollView" skin="MW_ScrollView" position="4 4 596 314" align="Stretch" name="VoiceList">
                 <Property key="CanvasAlign" value="Left Top"/>
             </Widget>
-        </Widget>
-
-        <Widget type="TextBox" skin="NormalText" position="14 466 190 18" align="Left Bottom" name="FryLabel"/>
-        <Widget type="ScrollBar" skin="MW_HScroll" position="14 488 190 18" align="Left Bottom" name="FrySlider">
-            <Property key="Range" value="301"/>
-            <Property key="Page" value="10"/>
-            <Property key="WheelPage" value="10"/>
-        </Widget>
-        <Widget type="TextBox" skin="NormalText" position="221 466 190 18" align="Left Bottom" name="PitchLabel"/>
-        <Widget type="ScrollBar" skin="MW_HScroll" position="221 488 190 18" align="Left Bottom" name="PitchSlider">
-            <Property key="Range" value="71"/>
-            <Property key="Page" value="1"/>
-            <Property key="WheelPage" value="1"/>
-        </Widget>
-
-        <Widget type="TextBox" skin="NormalText" position="428 466 190 18" align="Left Bottom" name="FormantLabel"/>
-        <Widget type="ScrollBar" skin="MW_HScroll" position="428 488 190 18" align="Left Bottom" name="FormantSlider">
-            <Property key="Range" value="61"/>
-            <Property key="Page" value="1"/>
-            <Property key="WheelPage" value="1"/>
         </Widget>
 
         <Widget type="TextBox" skin="SandText" position="14 518 604 18" align="Left Bottom" name="OffText">

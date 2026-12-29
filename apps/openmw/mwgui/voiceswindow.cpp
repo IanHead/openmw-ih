@@ -45,8 +45,6 @@ namespace MWGui
 {
     namespace
     {
-        constexpr float sMostFry = 1.5f, sLowestPitch = 0.7f, sHighestPitch = 1.4f, sLowestFormant = 0.75f,
-                        sHighestFormant = 1.35f;
         constexpr int sRowHeight = 28;
         // Somebody with that many lines of their own is a main character of a mod. Others have far fewer.
         constexpr int sManyLines = 300;
@@ -503,12 +501,6 @@ namespace MWGui
         getWidget(mWhoList, "WhoList");
         getWidget(mText, "TextEdit");
         getWidget(mList, "VoiceList");
-        getWidget(mFryLabel, "FryLabel");
-        getWidget(mFry, "FrySlider");
-        getWidget(mPitchLabel, "PitchLabel");
-        getWidget(mPitch, "PitchSlider");
-        getWidget(mFormantLabel, "FormantLabel");
-        getWidget(mFormant, "FormantSlider");
         getWidget(mOff, "OffText");
         MyGUI::Button *newLineButton, *preview, *reset, *add, *words, *close;
         getWidget(newLineButton, "NewLineButton");
@@ -520,9 +512,6 @@ namespace MWGui
 
         mGroupList->eventComboChangePosition += MyGUI::newDelegate(this, &VoicesWindow::onGroupSelected);
         mWhoList->eventComboChangePosition += MyGUI::newDelegate(this, &VoicesWindow::onWhoSelected);
-        mFry->eventScrollChangePosition += MyGUI::newDelegate(this, &VoicesWindow::onFryMoved);
-        mPitch->eventScrollChangePosition += MyGUI::newDelegate(this, &VoicesWindow::onPitchMoved);
-        mFormant->eventScrollChangePosition += MyGUI::newDelegate(this, &VoicesWindow::onFormantMoved);
         preview->eventMouseButtonClick += MyGUI::newDelegate(this, &VoicesWindow::onPreviewClicked);
         newLineButton->eventMouseButtonClick += MyGUI::newDelegate(this, &VoicesWindow::onNewLineClicked);
         reset->eventMouseButtonClick += MyGUI::newDelegate(this, &VoicesWindow::onResetClicked);
@@ -721,7 +710,6 @@ namespace MWGui
         mChoice = MWBase::Environment::get().getSoundManager()->getSpeech()->getChoice(
             who.mKey, who.mKind, who.mFemale);
         showVoices();
-        updateSliders();
         newLine();
     }
 
@@ -774,23 +762,6 @@ namespace MWGui
             row.mUse->setCaptionWithReplacing(used ? "#{OMWEngine:VoicesUsed}" : "#{OMWEngine:VoicesUse}");
             row.mUse->setStateSelected(used);
         }
-    }
-
-    void VoicesWindow::updateSliders()
-    {
-        const auto place = [](MyGUI::ScrollBar* bar, float part) {
-            bar->setScrollPosition(
-                static_cast<std::size_t>(std::lround(std::clamp(part, 0.f, 1.f) * (bar->getScrollRange() - 1))));
-        };
-        place(mFry, mChoice.mThroat.mFry / sMostFry);
-        place(mPitch, (mChoice.mThroat.mPitch - sLowestPitch) / (sHighestPitch - sLowestPitch));
-        place(mFormant, (mChoice.mThroat.mFormant - sLowestFormant) / (sHighestFormant - sLowestFormant));
-        mFryLabel->setCaption(
-            std::format("{}: {:.0f} %", translate("#{OMWEngine:VoicesFry}"), mChoice.mThroat.mFry * 100));
-        mPitchLabel->setCaption(
-            std::format("{}: {:.0f} %", translate("#{OMWEngine:VoicesPitch}"), mChoice.mThroat.mPitch * 100));
-        mFormantLabel->setCaption(
-            std::format("{}: {:.0f} %", translate("#{OMWEngine:VoicesFormant}"), mChoice.mThroat.mFormant * 100));
     }
 
     void VoicesWindow::keep()
@@ -880,7 +851,6 @@ namespace MWGui
         mChanged = true;
         keep();
         updateRows();
-        updateSliders();
     }
 
     void VoicesWindow::onPreviewClicked(MyGUI::Widget* /*sender*/)
@@ -890,32 +860,7 @@ namespace MWGui
 
     MWSound::SpeechVoice VoicesWindow::getVoice() const
     {
-        return { mChoice.mVoice, 1.f, mChoice.mThroat, mChoice.mEffect, mChoice.mExact, mChoice.mMood };
-    }
-
-    void VoicesWindow::onFryMoved(MyGUI::ScrollBar* sender, size_t position)
-    {
-        // In steps of 5 percent.
-        mChoice.mThroat.mFry = std::round(position * sMostFry / (sender->getScrollRange() - 1) * 20) / 20;
-        mChanged = true;
-        updateSliders();
-    }
-
-    void VoicesWindow::onPitchMoved(MyGUI::ScrollBar* sender, size_t position)
-    {
-        const float pitch = sLowestPitch + position * (sHighestPitch - sLowestPitch) / (sender->getScrollRange() - 1);
-        mChoice.mThroat.mPitch = std::round(pitch * 100) / 100;
-        mChanged = true;
-        updateSliders();
-    }
-
-    void VoicesWindow::onFormantMoved(MyGUI::ScrollBar* sender, size_t position)
-    {
-        const float formant
-            = sLowestFormant + position * (sHighestFormant - sLowestFormant) / (sender->getScrollRange() - 1);
-        mChoice.mThroat.mFormant = std::round(formant * 100) / 100;
-        mChanged = true;
-        updateSliders();
+        return { mChoice.mVoice, 1.f, mChoice.mEffect, mChoice.mExact, mChoice.mMood };
     }
 
     void VoicesWindow::onResetClicked(MyGUI::Widget* /*sender*/)

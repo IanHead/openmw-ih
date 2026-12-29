@@ -11,8 +11,6 @@ namespace MWSound
     {
         constexpr float sPi = std::numbers::pi_v<float>;
         constexpr float sLowest = 60, sHighest = 420;
-        // What a creaking voice does in a second.
-        constexpr float sFryRate = 55;
         // A throat that tightens for a higher note is shorter too.
         constexpr float sFollow = 0.2f;
         // Hops on both sides that the pitch is smoothed over.
@@ -26,12 +24,6 @@ namespace MWSound
         , mWindow(static_cast<std::size_t>(rate / 25))
         , mUsual(usual)
     {
-    }
-
-    float Throat::noise()
-    {
-        mNoise = mNoise * 1664525u + 1013904223u;
-        return static_cast<float>(static_cast<std::int32_t>(mNoise)) / 2147483648.f;
     }
 
     void Throat::add(std::span<const float> in, std::vector<float>& out)
@@ -171,7 +163,7 @@ namespace MWSound
     float Throat::changeOf(float smooth) const
     {
         if (mSettings.mMelody == 1)
-            return mSettings.mPitch * mSettings.mLift;
+            return mSettings.mLift;
         // Away from the usual pitch. Low voices are the flat ones.
         const float times = mSettings.mMelody <= 1
             ? mSettings.mMelody
@@ -179,19 +171,7 @@ namespace MWSound
         // Not more than about 8 semitones, however wrong a pitch was heard.
         constexpr float most = 0.65f;
         const float away = smooth - std::log2(mUsual);
-        return mSettings.mPitch * mSettings.mLift * std::exp2(most * std::tanh(times * away / most) - away);
-    }
-
-    double Throat::sourceAt(double out) const
-    {
-        const auto next = std::lower_bound(
-            mMap.begin(), mMap.end(), out, [](const Point& point, double value) { return point.mOut < value; });
-        if (next == mMap.end())
-            return mSource + (out - mNextBase) * mSettings.mSpeed;
-        if (next == mMap.begin())
-            return next->mIn;
-        const Point& before = *(next - 1);
-        return before.mIn + (next->mIn - before.mIn) * (out - before.mOut) / std::max(next->mOut - before.mOut, 1e-6);
+        return mSettings.mLift * std::exp2(most * std::tanh(times * away / most) - away);
     }
 
     float Throat::stressAt(double at) const
@@ -388,8 +368,7 @@ namespace MWSound
                 --i;
             return i;
         };
-        const auto place = [&](std::vector<float>& to, double at, std::size_t mark, float formant, float gain,
-                               float left, float right, float flat) {
+        const auto place = [&](double at, std::size_t mark, float formant, float left, float right, float gain) {
             const auto middle = static_cast<double>(mMarks[mark].mAt);
             const double begin = std::ceil(at - left), end = at + right;
             for (double i = std::max(begin, static_cast<double>(mFirst)); i < end; ++i)
@@ -397,11 +376,11 @@ namespace MWSound
                 const auto away = static_cast<float>(i - at);
                 const float width = away < 0 ? left : right;
                 const float in = std::abs(away) / width;
-                const float shape = in <= flat ? 1.f : 0.5f + 0.5f * std::cos(sPi * (in - flat) / (1 - flat));
+                const float shape = 0.5f + 0.5f * std::cos(sPi * std::min(in, 1.f));
                 const std::size_t index = static_cast<std::size_t>(i) - mFirst;
-                if (index >= to.size())
-                    to.resize(index + 1, 0.f);
-                to[index] += sampleAt(middle + static_cast<double>(away) * formant) * gain * shape;
+                if (index >= mBase.size())
+                    mBase.resize(index + 1, 0.f);
+                mBase[index] += sampleAt(middle + static_cast<double>(away) * formant) * gain * shape;
             }
         };
 
@@ -411,7 +390,7 @@ namespace MWSound
             const Mark& mark = mMarks[i];
             const auto left = static_cast<float>(mark.mAt - mMarks[i - 1].mAt);
             const auto right = static_cast<float>(mMarks[i + 1].mAt - mark.mAt);
-            float change = 1, formant = mSettings.mFormant, stress = 0;
+            float change = 1, formant = 1, stress = 0;
             if (mark.mVoiced)
             {
                 change = changeOf(smoothAt(static_cast<double>(mark.mAt)));
@@ -420,44 +399,20 @@ namespace MWSound
                     stress = mSettings.mEmphasis * stressAt(static_cast<double>(mark.mAt));
                     change *= std::exp2(stress * 1.5f / 12);
                 }
-                formant *= std::pow(change / mSettings.mPitch, sFollow);
+                formant = std::pow(change, sFollow);
             }
             // A pulse that is played faster has higher resonances. It must not reach into the pulses beside it then.
             const float narrow = 1 / std::max(1.f, formant);
-            float gain = std::sqrt(1 / change);
-            if (mark.mVoiced)
-            {
-                if (mWeak)
-                    gain *= 1 - mSettings.mGrowl * (0.85f + 0.15f * noise());
-                gain *= 1 + 0.25f * stress;
-            }
+            const float gain = std::sqrt(1 / change) * (1 + 0.25f * stress);
             // Pulses nearer to each other than they were overlap more than they should.
             const float reach = narrow * std::clamp(1.15f / change, 0.7f, 1.f);
             const float leftWidth = change > 1 ? left * reach : left * narrow;
             const float rightWidth = change > 1 ? right * reach : right * narrow;
-            place(mBase, mNextBase, i, formant, gain, leftWidth, rightWidth, 0);
-            const double step = right / change * (1 + 0.03f * mSettings.mGrowl * noise());
-            mMap.push_back({ mNextBase, mSource });
+            place(mNextBase, i, formant, leftWidth, rightWidth, gain);
+            const double step = right / change;
             mNextBase += step;
             // A stressed syllable is longer too.
             mSource += step * speed * (1 - 0.18 * stress);
-        }
-        for (; mSettings.mFry > 0 && mNextFry < mNextBase;)
-        {
-            const std::size_t i = nearest(sourceAt(mNextFry));
-            const Mark& mark = mMarks[i];
-            if (!mark.mVoiced)
-            {
-                mNextFry += static_cast<double>(mHop);
-                continue;
-            }
-            const auto period = static_cast<float>(mMarks[i + 1].mAt - mark.mAt);
-            const float change = changeOf(smoothAt(static_cast<double>(mark.mAt)));
-            const float formant = mSettings.mFormant * std::pow(change / mSettings.mPitch, sFollow);
-            const float length = period / std::max(1.f, formant);
-            place(mCreak, mNextFry, i, formant, 1 + 0.2f * noise(), 0.3f * length, 0.95f * length, 0.4f);
-            const float times = std::max(2.f, std::round(mRate / period * change / sFryRate));
-            mNextFry += times * period / change * (1 + 0.2f * noise());
         }
     }
 
@@ -494,9 +449,7 @@ namespace MWSound
 
         // What no later pulse reaches back to.
         const double reach = mRate / sLowest * 1.5;
-        double ready = mNextBase - reach;
-        if (mSettings.mFry > 0)
-            ready = std::min(ready, mNextFry - reach);
+        const double ready = mNextBase - reach;
         std::size_t end = ready > 0 ? static_cast<std::size_t>(ready) : 0;
         if (last)
             end = static_cast<std::size_t>(
@@ -506,37 +459,9 @@ namespace MWSound
         const std::size_t count = end - mFirst;
         if (mBase.size() < count)
             mBase.resize(count, 0.f);
-        if (mCreak.size() < count)
-            mCreak.resize(count, 0.f);
 
-        const float fry = mSettings.mFry <= 0
-            ? 0.f
-            : std::clamp(mSettings.mFry * std::clamp(0.5f + (mUsual - 79) / 40 * 0.25f, 0.4f, 0.8f), 0.f, 0.95f);
-        const float follow = 1 - std::exp(-1 / (0.02f * mRate));
-        for (std::size_t i = 0; i < count; ++i)
-        {
-            float value = mBase[i];
-            if (fry > 0)
-            {
-                const float creak = mCreak[i];
-                mPowerBase += (value * value - mPowerBase) * follow;
-                mPowerFry += (creak * creak - mPowerFry) * follow;
-                // Only as much creak as there is voice.
-                const double hop = std::min(sourceAt(static_cast<double>(mFirst + i)) / static_cast<double>(mHop),
-                    static_cast<double>(mPitch.size() - 1));
-                float voiced = 0;
-                for (int k = -2; k <= 2; ++k)
-                {
-                    const double at = std::clamp(hop + k, 0.0, static_cast<double>(mPitch.size() - 1));
-                    voiced += mPitch[static_cast<std::size_t>(at)] > 0 ? 0.2f : 0.f;
-                }
-                const float level = std::min(std::sqrt((mPowerBase + 1e-9f) / (mPowerFry + 1e-9f)), 2.2f);
-                value += (creak * level - value) * fry * voiced;
-            }
-            out.push_back(value);
-        }
+        out.insert(out.end(), mBase.begin(), mBase.begin() + static_cast<std::ptrdiff_t>(count));
         mBase.erase(mBase.begin(), mBase.begin() + static_cast<std::ptrdiff_t>(count));
-        mCreak.erase(mCreak.begin(), mCreak.begin() + static_cast<std::ptrdiff_t>(count));
         mFirst = end;
     }
 }

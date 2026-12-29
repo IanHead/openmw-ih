@@ -1,15 +1,12 @@
-# Who speaks with which voice: <who> = <voice>; fry <amount>; pitch <number>; formant <number>; effect <name>
+# Who speaks with which voice: <who> = <voice>; mood <name>; effect <name>; exact
 # <who> is a race with m or f, or the id of a person or creature. A * stands for anything, in races and in the ids of
 # creatures. There is one voice for each.
-# fry: the creak of a low, serious voice. 1 is the usual amount, which grows with the pitch of the voice.
-# growl: every second pulse of the voice is weaker, 0 to 1.
-# pitch: of the vocal cords alone, 0.7 to 1.4. The size of the speaker stays.
-# formant: the size of the speaker, 0.75 (big) to 1.35 (small). The pitch stays.
 # exact: the voice as it was recorded, without moods. Others who share a voice speak up to 1.5 % faster or slower.
 # mood: plain, friendly, angry, sad or afraid. Without it, it is guessed from what they say and how they like the player.
 # Effects: warm, deep, ethereal, sinister, haunted, automaton (after LORKHAN's), rasp and hiss.
 # Mods and players can add to this list with speech/voices.txt in a data directory, and bring voices of their own as
 # speech/voices/<name>.voice. The game's Voices window makes those from recordings.
+# _low and _high voices were made from the same recordings with another pitch.
 # v_ voices are speakers of the VCTK corpus, d_ voices were donated to Kyutai's Unmute project.
 
 default m = george
@@ -29,8 +26,8 @@ high elf f = v_p299
 wood elf m = d_oldnerd2
 wood elf f = jane
 # American, deep
-orc m = d_butter; pitch 0.85
-orc f = v_p299; pitch 0.8
+orc m = d_butter_low
+orc f = v_p299_low
 redguard m = d_victor_garcia
 redguard f = v_p318
 # Deep, gruff
@@ -39,7 +36,7 @@ nord f = eve
 # Spanish
 khajiit m = d_enrique
 khajiit f = d_andrea__spanish_
-argonian m = d_enrique; pitch 0.7
+argonian m = d_enrique_low
 argonian f = d_andrea__spanish_
 
 # Races of mods sound like the usual race with the same name. Only those without such a name need a line.
@@ -61,8 +58,8 @@ dagoth_ur* = d_stein; effect sinister
 ash_* = charles; effect haunted
 
 # Others
-yagrum bagarn = bill_boerst; fry 0.8
-divayth fyr = d_stein; fry 0.8
+yagrum bagarn = bill_boerst
+divayth fyr = d_stein
 caius cosades = bill_boerst
 barenziah = caro_davy
 king hlaalu helseth = v_p243
@@ -70,8 +67,8 @@ king hlaalu helseth = v_p243
 *seducer* = v_p230; effect ethereal
 *twilight* = caro_davy; effect ethereal
 *wingedt* = caro_davy; effect ethereal
-*scamp* = d_oldnerd3; pitch 1.1
-*riekling* = d_efeb; pitch 1.2
+*scamp* = d_oldnerd3_high
+*riekling* = d_efeb_high
 *dremora* = charles; effect sinister
 *drem_* = charles; effect sinister
 *daedroth* = d_f9cf; effect sinister

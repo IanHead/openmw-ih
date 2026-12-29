@@ -144,12 +144,6 @@ namespace MWGui
         MyGUI::ComboBox* mWhoList;
         MyGUI::EditBox* mText;
         MyGUI::ScrollView* mList;
-        MyGUI::TextBox* mFryLabel;
-        MyGUI::ScrollBar* mFry;
-        MyGUI::TextBox* mPitchLabel;
-        MyGUI::ScrollBar* mPitch;
-        MyGUI::TextBox* mFormantLabel;
-        MyGUI::ScrollBar* mFormant;
         MyGUI::TextBox* mOff;
 
         void fillGroups();
@@ -157,7 +151,6 @@ namespace MWGui
         void select(std::size_t index);
         void showVoices();
         void updateRows();
-        void updateSliders();
         void keep();
         void newLine();
         MWSound::SpeechVoice getVoice() const;
@@ -167,9 +160,6 @@ namespace MWGui
         void onNewLineClicked(MyGUI::Widget* sender);
         void onUseClicked(MyGUI::Widget* sender);
         void onPreviewClicked(MyGUI::Widget* sender);
-        void onFryMoved(MyGUI::ScrollBar* sender, size_t position);
-        void onPitchMoved(MyGUI::ScrollBar* sender, size_t position);
-        void onFormantMoved(MyGUI::ScrollBar* sender, size_t position);
         void onResetClicked(MyGUI::Widget* sender);
         void onAddClicked(MyGUI::Widget* sender);
         void onWordsClicked(MyGUI::Widget* sender);

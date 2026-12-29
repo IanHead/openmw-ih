@@ -31,7 +31,6 @@ namespace MWSound
     {
         std::string mName;
         float mPitch = 1.f; // with the size of the speaker
-        ThroatSettings mThroat;
         std::string mEffect;
         bool mExact = false; // spoken without feeling
         std::optional<Mood> mMood = {};
@@ -49,7 +48,6 @@ namespace MWSound
         {
             std::string mVoice;
             bool mExact = false; // the voice as it was recorded, no faster or slower for anybody
-            ThroatSettings mThroat;
             std::optional<Mood> mMood; // always the same
             std::string mEffect;
         };

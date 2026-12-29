@@ -199,7 +199,7 @@ of the game.
 
 - One voice for each race and sex, and others for gods, daedra and some characters. Races and main characters that mods
   add are found by themselves.
-- The *Voices* window says who speaks with which voice, and changes its pitch, formants and vocal fry.
+- The *Voices* window says who speaks with which voice, and makes new ones from recordings.
 - The *Pronunciation* window holds the names the voices would get wrong. Change them or add your own.
 - With *Emotional Speech*, a line sounds friendly, angry, sad or afraid, by its words and by how much the speaker likes
   you. It is a simple guess.

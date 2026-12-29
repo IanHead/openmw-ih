@@ -523,14 +523,6 @@ namespace MWSound
                 text << "; exact";
             if (choice->mMood)
                 text << "; mood " << getMoodName(*choice->mMood);
-            if (choice->mThroat.mFry > 0)
-                text << "; fry " << choice->mThroat.mFry;
-            if (choice->mThroat.mPitch != 1)
-                text << "; pitch " << choice->mThroat.mPitch;
-            if (choice->mThroat.mFormant != 1)
-                text << "; formant " << choice->mThroat.mFormant;
-            if (choice->mThroat.mGrowl > 0)
-                text << "; growl " << choice->mThroat.mGrowl;
             if (!choice->mEffect.empty())
                 text << "; effect " << choice->mEffect;
             line = text.str();
@@ -805,21 +797,7 @@ namespace MWSound
                 }
                 std::string value;
                 words >> word >> value;
-                const auto number = [&](float least, float most, float& target) {
-                    float read = 0;
-                    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), read);
-                    if (error == std::errc() && std::isfinite(read))
-                        target = std::clamp(read, least, most);
-                };
-                if (word == "pitch")
-                    number(0.7f, 1.4f, choice.mThroat.mPitch);
-                else if (word == "formant")
-                    number(0.75f, 1.35f, choice.mThroat.mFormant);
-                else if (word == "fry")
-                    number(0.f, 1.5f, choice.mThroat.mFry);
-                else if (word == "growl")
-                    number(0.f, 1.f, choice.mThroat.mGrowl);
-                else if (word == "effect")
+                if (word == "effect")
                     choice.mEffect = value;
                 else if (word == "mood")
                 {
@@ -941,7 +919,7 @@ namespace MWSound
         if (choice == nullptr)
             return { female ? "mary" : "george", 1.f, {}, {} };
 
-        Voice voice{ choice->mVoice, 1.f, choice->mThroat, choice->mEffect, choice->mExact, choice->mMood };
+        Voice voice{ choice->mVoice, 1.f, choice->mEffect, choice->mExact, choice->mMood };
         // People who share a voice still differ a little.
         if (!own && !choice->mExact)
             voice.mPitch = 0.985f + 0.03f * static_cast<float>((hash(person) >> 16) % 1000) / 999;
@@ -1200,7 +1178,7 @@ namespace MWSound
                 float usual = 0;
                 for (const Sentence& sentence : sentences)
                 {
-                    ThroatSettings throat = line->mVoice.mThroat;
+                    ThroatSettings throat;
                     std::string voice = line->mVoice.mName;
                     // A recording of somebody who feels that way is better than anything done to a plain one.
                     bool acted = false;

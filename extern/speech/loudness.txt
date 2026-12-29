@@ -29,3 +29,8 @@ v_p274 2825 man, English (Essex)
 v_p276 3173 woman, English (Oxford)
 v_p299 3046 woman, American (California)
 v_p318 3290 woman, American (Napa)
+d_butter_low 1754 man, American, deep, lowered
+v_p299_low 2274 woman, American (California), lowered
+d_enrique_low 2392 man, Spanish, lowered
+d_oldnerd3_high 1190 man, American, raised
+d_efeb_high 2465 man, American, raised
