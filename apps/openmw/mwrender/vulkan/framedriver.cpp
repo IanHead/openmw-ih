@@ -9352,6 +9352,13 @@ namespace MWRender
                 auto& draw = mist.emplace_back(base);
                 draw.mMesh = mAshPlumeMesh->mHandle;
                 draw.mOpacity = mAshPlumeAmount;
+                // It goes into the fog where the mountain does.
+                for (const auto& other : view.mDraws)
+                    if (other.mFogEnd > draw.mFogEnd)
+                    {
+                        draw.mFogStart = other.mFogStart;
+                        draw.mFogEnd = other.mFogEnd;
+                    }
             }
             if (amount[1] > 0 && mMistMeshes[2] && MWBase::Environment::get().getWorld()->isCellExterior())
                 mist.emplace_back(base).mMesh = mMistMeshes[2]->mHandle;

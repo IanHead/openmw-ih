@@ -33,6 +33,20 @@ float ashWide(float way)
 }
 
 #ifdef RAIN_VERTEX
+// How far the mountain has gone into the fog at the end of the view distance, as basic.frag does it.
+float ashGone(vec3 foot)
+{
+    return fog.range.y > 0.0 ? smoothstep(0.8 * fog.range.y, fog.range.y, length(foot)) : 0.0;
+}
+
+// The haze before it. Near the mountain it stands out a little; from far away, where the mountain is faint, it is no
+// clearer than the mountain is.
+float ashHaze(vec3 foot, vec3 place, float near)
+{
+    float share = mix(near, 1.0, smoothstep(60000.0, 130000.0, length(foot)));
+    return max(share * mistHaze(place), ashGone(foot));
+}
+
 const float AshPuffs = 96.0;
 // Those above this number rise out of the crater.
 const float AshRisers = 30.0;
@@ -85,7 +99,7 @@ void ashPuffVertex(InstanceData data, vec2 wind, vec3 foot, float unit)
     float shape = mix(0.62, 1.0, smoothstep(0.3, 0.9, abs(towards.z)));
     vec3 relative = centre + (right * corner.x + up * corner.y * shape) * (size * unit);
 
-    float amount = data.parameters.z * shows * mix(0.75, 1.0, more.x);
+    float amount = data.parameters.z * shows * mix(0.75, 1.0, more.x) * (1.0 - smoothstep(0.4, 1.0, ashGone(foot)));
     // Not one that fills the view.
     amount *= smoothstep(0.35, 0.9, length(centre) / (size * unit));
     gl_Position = amount > 0.004 ? data.clipFromModel * vec4(relative, 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
@@ -94,7 +108,7 @@ void ashPuffVertex(InstanceData data, vec2 wind, vec3 foot, float unit)
     uv = corner;
     maskUV = vec2(9.0, shape);
     uv2 = vec2(7.0 * more.y + 0.31 * number, -max(age, 0.001));
-    color = vec4(amount, length(way), mix(0.85, 0.55, min(pointShadows.skyClouds2.w, 1.0)) * mistHaze(centre), inPosition.z);
+    color = vec4(amount, length(way), ashHaze(foot, centre, mix(0.85, 0.55, min(pointShadows.skyClouds2.w, 1.0))), inPosition.z);
     viewPosition = (data.viewFromModel * vec4(relative, 1.0)).xyz;
     viewNormal = vec3(0.0, 0.0, 1.0);
     clipDistance = 1.0;
@@ -121,7 +135,8 @@ void ashVertex(InstanceData data)
     vec3 towards = vec3(foot.xy / max(range, 1.0), 0.0);
     vec3 right = vec3(towards.y, -towards.x, 0.0);
     vec3 relative;
-    float amount = data.parameters.z;
+    // What is left of it in the fog would hide the sky and the clouds behind it.
+    float amount = data.parameters.z * (1.0 - smoothstep(0.4, 1.0, ashGone(foot)));
     float drift = 0.0, nearer = 0.0;
     if (inMaskUV.y > 0.0)
     {
@@ -165,8 +180,7 @@ void ashVertex(InstanceData data)
         gl_Position.z = (data.lighting.z & 8u) != 0u ? max(gl_Position.z, 1e-6 * gl_Position.w) : min(gl_Position.z, 0.999999 * gl_Position.w);
     maskUV = vec2(9.0, unit);
     uv2 = vec2(drift, disc);
-    // It stands out from the haze a little more than the mountain does.
-    color = vec4(amount, nearer, mix(0.8, 0.5, min(pointShadows.skyClouds2.w, 1.0)) * mistHaze(foot + vec3(0.0, 0.0, 0.3 * unit)), inPosition.z);
+    color = vec4(amount, nearer, ashHaze(foot, foot + vec3(0.0, 0.0, 0.3 * unit), mix(0.8, 0.5, min(pointShadows.skyClouds2.w, 1.0))), inPosition.z);
     viewPosition = viewPos;
     viewNormal = vec3(0.0, 0.0, 1.0);
     clipDistance = 1.0;
