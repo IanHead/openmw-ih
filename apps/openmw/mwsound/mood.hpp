@@ -26,6 +26,11 @@ namespace MWSound
     Mood guessMood(std::string_view text, const MoodClues& clues);
 
     std::string_view getMoodName(Mood mood);
+
+    /// A cry, a grunt or a yawn, or the name of one, and no word besides. Made voices cannot do them.
+    bool isOnlySounds(std::string_view text);
+    /// Somebody screams or drawls a word, as in "Noooo!".
+    bool hasDrawnOutWord(std::string_view text);
 }
 
 #endif

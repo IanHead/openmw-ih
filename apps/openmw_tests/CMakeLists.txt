@@ -25,6 +25,7 @@ file(GLOB UNITTEST_SRC_FILES
     mwscript/testscripts.cpp
 
     mwsound/testheadcache.cpp
+    mwsound/testmood.cpp
     mwsound/testwarmqueue.cpp
 )
 

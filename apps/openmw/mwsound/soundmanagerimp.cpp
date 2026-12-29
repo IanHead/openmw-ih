@@ -478,6 +478,21 @@ namespace MWSound
         startVoice(ptr, std::move(decoder));
     }
 
+    namespace
+    {
+        const MWMechanics::CreatureStats& getStats(const MWWorld::ConstPtr& actor)
+        {
+            const MWWorld::Ptr ptr(
+                const_cast<MWWorld::LiveCellRefBase*>(actor.mRef), const_cast<MWWorld::CellStore*>(actor.mCell));
+            return ptr.getClass().getCreatureStats(ptr);
+        }
+
+        bool isFighting(const MWWorld::ConstPtr& ptr)
+        {
+            return ptr.getClass().isActor() && getStats(ptr).getAiSequence().isInCombat();
+        }
+    }
+
     void SoundManager::say(
         const MWWorld::ConstPtr& ptr, VFS::Path::NormalizedView filename, std::string_view text)
     {
@@ -485,7 +500,8 @@ namespace MWSound
         constexpr std::size_t maxRemarks = 3;
         if (mOutput->isInitialized() && Settings::sound().mSpokenDialogue && Settings::sound().mSpeakRecordedLines
             && !ptr.isEmpty() && ptr != MWMechanics::getPlayer() && mRemarks.size() < maxRemarks
-            && !isSpeechPreferred(ptr, filename) && loadSpeech())
+            && !isSpeechPreferred(ptr, filename) && !isOnlySounds(text) && !hasDrawnOutWord(text) && !isFighting(ptr)
+            && loadSpeech())
         {
             const auto [id, race, female] = describeSpeaker(ptr);
             // Creatures mostly growl.
@@ -585,12 +601,13 @@ namespace MWSound
         MoodClues clues;
         if (!actor.isEmpty() && actor.getClass().isActor())
         {
-            const MWWorld::Ptr ptr(const_cast<MWWorld::LiveCellRefBase*>(actor.mRef), const_cast<MWWorld::CellStore*>(actor.mCell));
-            const MWMechanics::CreatureStats& stats = ptr.getClass().getCreatureStats(ptr);
+            const MWMechanics::CreatureStats& stats = getStats(actor);
             clues.mHostile = stats.getAiSequence().isInCombat();
             clues.mHurt = stats.getHealth().getRatio() < 0.35f;
-            if (ptr.getClass().isNpc())
-                clues.mDisposition = MWBase::Environment::get().getMechanicsManager()->getDerivedDisposition(ptr);
+            if (actor.getClass().isNpc())
+                clues.mDisposition = MWBase::Environment::get().getMechanicsManager()->getDerivedDisposition(
+                    MWWorld::Ptr(const_cast<MWWorld::LiveCellRefBase*>(actor.mRef),
+                        const_cast<MWWorld::CellStore*>(actor.mCell)));
         }
         voice.mMood = guessMood(text, clues);
     }
@@ -667,7 +684,8 @@ namespace MWSound
         // Made at once, so that it is there when it is clear that nothing else speaks.
         Speech::Voice voice = mSpeech->findVoice(id, race, female);
         addMood(voice, actor, all);
-        mDialogue.mLine = mSpeech->speak(voice, all, true);
+        if (!isOnlySounds(all))
+            mDialogue.mLine = mSpeech->speak(voice, all, true);
         mDialogue.mActor = actor;
         mDialogue.mText = std::move(all);
         mDialogue.mStart = std::chrono::steady_clock::now();

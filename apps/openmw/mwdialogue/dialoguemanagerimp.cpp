@@ -658,8 +658,9 @@ namespace MWDialogue
             {
                 const VFS::Path::Normalized sound
                     = Misc::ResourceHelpers::correctSoundPath(VFS::Path::Normalized(info->mSound));
-                // Cries of pain are no speech.
-                if (topic == "hit")
+                // Those are shouted or cries of pain, which only the recordings can do.
+                if (topic == "hit" || topic == "attack" || topic == "flee" || topic == "thief" || topic == "intruder"
+                    || topic == "alarm")
                     sndMgr->say(actor, sound);
                 else
                     sndMgr->say(actor, sound, info->mResponse);

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <string>
+#include <vector>
 
 namespace MWSound
 {
@@ -81,6 +82,92 @@ namespace MWSound
             return std::ranges::any_of(
                 words, [&](std::string_view word) { return before.find(word) != std::string_view::npos; });
         }
+    }
+
+    namespace
+    {
+        // Upper case makes no difference, and what stands in brackets or between stars is not said.
+        std::vector<std::string> findWords(std::string_view text)
+        {
+            std::vector<std::string> words;
+            bool inside = false;
+            for (std::size_t i = 0; i < text.size(); ++i)
+            {
+                char c = text[i];
+                if (c == '[' || c == '<' || c == '*')
+                {
+                    const char closing = c == '[' ? ']' : c == '<' ? '>' : '*';
+                    const auto end = text.find(closing, i + 1);
+                    if (end != std::string_view::npos)
+                        i = end;
+                    inside = false;
+                    continue;
+                }
+                if (c >= 'A' && c <= 'Z')
+                    c += 'a' - 'A';
+                const bool part = isPart(c) || (c >= '0' && c <= '9');
+                if (part && !inside)
+                    words.emplace_back();
+                if (part)
+                    words.back() += c;
+                inside = part;
+            }
+            return words;
+        }
+
+        bool isDrawnOut(std::string_view word)
+        {
+            for (std::size_t i = 2; i < word.size(); ++i)
+                if (word[i] >= 'a' && word[i] <= 'z' && word[i] == word[i - 1] && word[i] == word[i - 2])
+                    return true;
+            return false;
+        }
+
+        bool isSound(std::string_view word)
+        {
+            constexpr std::string_view sounds[] = { "belch", "burp", "chuckle", "cough", "cry", "gasp", "giggle", "groan",
+                "growl", "growwl", "grunt", "gulp", "hiccough", "hiccup", "hiss", "howl", "humm", "laugh", "laughter",
+                "moan", "pant", "purr", "roar", "scream", "sigh", "snarl", "sneeze", "sniff", "sniffle", "snore",
+                "snort", "sob", "squeak", "wheeze", "whimper", "whistle", "whistling", "yawn", "yell", "yelp" };
+            constexpr std::string_view cries[] = { "ack", "ah", "aha", "ahh", "aw", "bah", "boo", "eek", "eh", "er", "ha",
+                "hah", "haha", "hahaha", "hahahaha", "hee", "heh", "hehe", "hm", "ho", "hoo", "hooah", "huh",
+                "huhh", "huhhah", "hughah", "hughahh", "hunh", "oh", "oho", "oi", "ooh", "ooph", "oof", "ouch", "ow",
+                "pah", "phew", "rar", "ugh", "uh", "um", "umm", "whoa", "woo" };
+            if (word.starts_with('\''))
+                word.remove_prefix(1);
+            if (word.empty() || isDrawnOut(word) || std::ranges::find(cries, word) != std::end(cries))
+                return true;
+            for (const std::string_view ending : { "", "s", "es" })
+                if (word.ends_with(ending)
+                    && std::ranges::find(sounds, word.substr(0, word.size() - ending.size())) != std::end(sounds))
+                    return true;
+            // Not a number, a letter by itself or a word of another language.
+            if (std::ranges::any_of(word, [](char c) { return c < 'a' || c > 'z'; }))
+                return false;
+            if (word.find_first_of("aeiouy") == std::string_view::npos)
+                return true;
+            // Letters that no word has together, except for a few that were taken from elsewhere.
+            constexpr std::string_view grunts[] = { "rgh", "rrh", "ggh", "ngh", "ghn", "gnh", "ghp", "ghh", "ggah", "rgah",
+                "grrf", "wggh", "awwgh", "rarh", "hrar", "rragah" };
+            constexpr std::string_view others[] = { "burgh", "igh", "ough", "ngho", "orrh", "yrrh" };
+            const auto isIn = [&](std::string_view part) { return word.find(part) != std::string_view::npos; };
+            if (std::ranges::any_of(others, isIn))
+                return false;
+            if (word.ends_with("agh") || std::ranges::any_of(grunts, isIn))
+                return true;
+            return word.size() <= 7 && word != "triumph" && word != "nymph"
+                && (word.ends_with("mph") || word.ends_with("mphf") || word.ends_with("mpfh") || word.ends_with("lph"));
+        }
+    }
+
+    bool isOnlySounds(std::string_view text)
+    {
+        return std::ranges::all_of(findWords(text), isSound);
+    }
+
+    bool hasDrawnOutWord(std::string_view text)
+    {
+        return std::ranges::any_of(findWords(text), isDrawnOut);
     }
 
     Mood guessMood(std::string_view text, const MoodClues& clues)
