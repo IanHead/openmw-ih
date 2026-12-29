@@ -232,6 +232,8 @@ namespace MWSound
                     mBrightness = Filter::peak(mRate, 3000, 0.6f, bright);
             }
 
+            void setGain(float gain) { mGain = gain; }
+
             /// How long it goes on after the voice.
             std::size_t getTail() const { return mEchoes.empty() ? 0 : mEchoes.back().mDelay; }
 
@@ -290,7 +292,7 @@ namespace MWSound
     public:
         Voice mVoice;
         std::string mText;
-        float mGain = 1;
+        std::array<float, 6> mGains{ 1, 1, 1, 1, 1, 1 }; // by Mood, whose recordings are not equally loud
 
         std::atomic<bool> mCancelled = false;
         std::mutex mMutex;
@@ -1074,7 +1076,13 @@ namespace MWSound
         auto line = std::make_shared<Line>();
         line->mVoice = voice;
         if (const auto loudness = mLoudness.find(voice.mName); loudness != mLoudness.end())
-            line->mGain = sLoudness * 32768 / loudness->second;
+            line->mGains.fill(sLoudness * 32768 / loudness->second);
+        for (std::size_t i = 1; i < line->mGains.size(); ++i)
+        {
+            const std::string acted = voice.mName + "_" + std::string(getMoodName(static_cast<Mood>(i)));
+            if (const auto loudness = mLoudness.find(acted); loudness != mLoudness.end())
+                line->mGains[i] = sLoudness * 32768 / loudness->second;
+        }
         line->mText = toSpoken(text);
         if (line->mText.empty())
             return nullptr;
@@ -1161,7 +1169,7 @@ namespace MWSound
                     return added[voice] = there;
                 };
                 load(line->mVoice.mName);
-                line->mEffect = std::make_unique<Effect>(line->mVoice.mEffect, line->mGain, static_cast<float>(rate));
+                line->mEffect = std::make_unique<Effect>(line->mVoice.mEffect, line->mGains[0], static_cast<float>(rate));
                 {
                     const std::lock_guard lineLock(line->mMutex);
                     line->mRate = rate;
@@ -1194,6 +1202,7 @@ namespace MWSound
                             voice = std::move(other);
                         }
                     }
+                    line->mEffect->setGain(line->mGains[acted ? static_cast<std::size_t>(sentence.mMood) : 0]);
                     if (!line->mVoice.mExact)
                     {
                         Delivery delivery = sentence.mDelivery;
