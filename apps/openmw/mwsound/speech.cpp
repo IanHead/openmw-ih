@@ -138,6 +138,11 @@ namespace MWSound
             float mLoudness = 1;
             std::optional<Filter> mBreathFilter, mBrightness;
             std::uint32_t mNoise = 1;
+            // The last few milliseconds, and how much they are turned down.
+            std::vector<float> mAhead, mGainsAhead;
+            std::size_t mAheadAt = 0;
+            double mGainSum = 0;
+            float mPeak = 0, mRelease = 0;
 
             float noise()
             {
@@ -154,6 +159,10 @@ namespace MWSound
             Effect(std::string_view name, float gain, float rate)
                 : mRate(rate)
                 , mGain(gain)
+                , mAhead(static_cast<std::size_t>(rate * 0.005f), 0.f)
+                , mGainsAhead(mAhead.size(), 1.f)
+                , mGainSum(static_cast<double>(mAhead.size()))
+                , mRelease(std::exp(-1 / (0.08f * rate)))
             {
                 const auto high = [&](float f) { mFilters.push_back(Filter::highPass(rate, f)); };
                 const auto low = [&](float f) { mFilters.push_back(Filter::lowPass(rate, f)); };
@@ -235,7 +244,7 @@ namespace MWSound
             void setGain(float gain) { mGain = gain; }
 
             /// How long it goes on after the voice.
-            std::size_t getTail() const { return mEchoes.empty() ? 0 : mEchoes.back().mDelay; }
+            std::size_t getTail() const { return mAhead.size() + (mEchoes.empty() ? 0 : mEchoes.back().mDelay); }
 
             float run(float value)
             {
@@ -278,10 +287,20 @@ namespace MWSound
                         value += mPast[(mAt + mPast.size() - echo.mDelay) % mPast.size()] * echo.mGain;
                     mAt = (mAt + 1) % mPast.size();
                 }
-                // Loud peaks are bent instead of cut.
+                // Loud syllables are turned down as a whole, from just before they come. Bending only their peaks can
+                // be heard as a rattle.
+                constexpr float highest = 0.8f;
+                const std::size_t ahead = mAhead.size();
+                mPeak = std::max(std::abs(value), mPeak * mRelease);
+                const float gain = highest / std::max(highest, mPeak);
+                mGainSum += gain - mGainsAhead[mAheadAt];
+                mGainsAhead[mAheadAt] = gain;
+                std::swap(value, mAhead[mAheadAt]);
+                mAheadAt = (mAheadAt + 1) % ahead;
+                value *= static_cast<float>(mGainSum / static_cast<double>(ahead));
                 const float size = std::abs(value);
-                if (size > 0.7f)
-                    value = std::copysign(0.7f + 0.3f * std::tanh((size - 0.7f) / 0.3f), value);
+                if (size > 0.9f)
+                    value = std::copysign(0.9f + 0.1f * std::tanh((size - 0.9f) / 0.1f), value);
                 return value;
             }
         };
@@ -292,7 +311,7 @@ namespace MWSound
     public:
         Voice mVoice;
         std::string mText;
-        std::array<float, 6> mGains{ 1, 1, 1, 1, 1, 1 }; // by Mood, whose recordings are not equally loud
+        std::array<float, 5> mGains{ 1, 1, 1, 1, 1 }; // by Mood, whose recordings are not equally loud
 
         std::atomic<bool> mCancelled = false;
         std::mutex mMutex;
