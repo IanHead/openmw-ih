@@ -675,6 +675,7 @@ namespace MWSound
             { 1.6f, 1.12f, 1.17f, 0.5f, 5.f, 0.f, 1.f },
             { 1.1f, 1.07f, 0.88f, 0.15f, -3.f, -2.f, 0.f },
             { 1.6f, 1.2f, 1.2f, 0.4f, 2.f, -1.f, 0.f },
+            { 1.35f, 0.97f, 0.94f, 0.3f, 0.f, 0.f, 0.f },
         };
 
         struct Sentence
@@ -801,7 +802,8 @@ namespace MWSound
                     choice.mEffect = value;
                 else if (word == "mood")
                 {
-                    for (const Mood mood : { Mood::Plain, Mood::Friendly, Mood::Angry, Mood::Sad, Mood::Afraid })
+                    for (const Mood mood :
+                        { Mood::Plain, Mood::Friendly, Mood::Angry, Mood::Sad, Mood::Afraid, Mood::Scornful })
                         if (getMoodName(mood) == value)
                             choice.mMood = mood;
                 }

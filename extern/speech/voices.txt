@@ -2,7 +2,7 @@
 # <who> is a race with m or f, or the id of a person or creature. A * stands for anything, in races and in the ids of
 # creatures. There is one voice for each.
 # exact: the voice as it was recorded, without moods. Others who share a voice speak up to 1.5 % faster or slower.
-# mood: plain, friendly, angry, sad or afraid. Without it, it is guessed from what they say and how they like the player.
+# mood: plain, friendly, angry, scornful, sad or afraid. Without it, it is guessed from what they say and how they like the player.
 # Effects: warm, deep, ethereal, sinister, haunted, automaton (after LORKHAN's), rasp and hiss.
 # Mods and players can add to this list with speech/voices.txt in a data directory, and bring voices of their own as
 # speech/voices/<name>.voice. The game's Voices window makes those from recordings.

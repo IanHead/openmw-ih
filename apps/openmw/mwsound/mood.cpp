@@ -178,7 +178,7 @@ namespace MWSound
                 c += 'a' - 'A';
         const std::string_view all = lower;
 
-        std::array<float, 5> scores{};
+        std::array<float, 5> scores{}; // scorn is what is left when somebody dislikes the player
         const auto add = [&](Mood mood, float weight) { scores[static_cast<std::size_t>(mood)] += weight; };
         for (const Sign& sign : sSigns)
         {
@@ -216,14 +216,16 @@ namespace MWSound
                 second = std::max(second, *i);
         // A long explanation has some of these words by chance.
         const float needed = 1.5f + std::min(static_cast<float>(all.size()) / 600, 1.5f) - (loud ? 0.5f : 0.f);
-        if (*best < needed || *best < second + 0.5f)
-            return Mood::Plain;
-        return static_cast<Mood>(best - scores.begin());
+        if (*best >= needed && *best >= second + 0.5f)
+            return static_cast<Mood>(best - scores.begin());
+        const float kind = std::max({ scores[static_cast<std::size_t>(Mood::Friendly)],
+            scores[static_cast<std::size_t>(Mood::Sad)], scores[static_cast<std::size_t>(Mood::Afraid)] });
+        return clues.mDisposition <= 30 && !clues.mHostile && kind < 1 ? Mood::Scornful : Mood::Plain;
     }
 
     std::string_view getMoodName(Mood mood)
     {
-        constexpr std::string_view names[] = { "plain", "friendly", "angry", "sad", "afraid" };
+        constexpr std::string_view names[] = { "plain", "friendly", "angry", "sad", "afraid", "scornful" };
         return names[static_cast<std::size_t>(mood)];
     }
 }
