@@ -13,7 +13,6 @@ namespace MWSound
         Angry,
         Sad,
         Afraid,
-        Scornful, // cold, and never loud
     };
 
     struct MoodClues

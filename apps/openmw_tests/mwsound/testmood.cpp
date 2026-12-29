@@ -25,16 +25,6 @@ namespace MWSound
                 EXPECT_FALSE(isOnlySounds(text)) << text;
         }
 
-        TEST(MWSoundMoodTest, whoDislikesThePlayerIsScornful)
-        {
-            constexpr std::string_view way = "The road to Balmora follows the river.";
-            EXPECT_EQ(guessMood(way, { .mDisposition = 20 }), Mood::Scornful);
-            EXPECT_EQ(guessMood(way, { .mDisposition = 50 }), Mood::Plain);
-            EXPECT_EQ(guessMood("Get out of my sight, you filthy n'wah!", { .mDisposition = 20 }), Mood::Angry);
-            EXPECT_EQ(guessMood("Alas, my poor brother died.", { .mDisposition = 20 }), Mood::Sad);
-            EXPECT_EQ(guessMood("Thank you, my friend!", { .mDisposition = 20 }), Mood::Friendly);
-        }
-
         TEST(MWSoundMoodTest, drawnOutWordsAreFound)
         {
             EXPECT_TRUE(hasDrawnOutWord("Ummm... pudding!"));

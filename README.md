@@ -201,7 +201,7 @@ of the game.
   add are found by themselves.
 - The *Voices* window says who speaks with which voice, and makes new ones from recordings.
 - The *Pronunciation* window holds the names the voices would get wrong. Change them or add your own.
-- With *Emotional Speech*, a line sounds friendly, angry, scornful, sad or afraid, by its words and by how much the speaker likes
+- With *Emotional Speech*, a line sounds friendly, angry, sad or afraid, by its words and by how much the speaker likes
   you. It is a simple guess.
   *Speech Expressiveness* sets how strongly it is heard. A voice can also have recordings of its own for each mood.
 - *Also Recorded Lines* uses the made voices for lines that have a recording too. Otherwise recordings are left alone.
