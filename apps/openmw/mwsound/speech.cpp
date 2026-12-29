@@ -135,8 +135,8 @@ namespace MWSound
             float mCrush = 0;
             float mStress = 0, mRough = 0, mNow = 0;
             float mUsual = 0.75f * sLoudness; // so that the first word is not taken for a loud one
-            float mLoudness = 1, mMoodBreath = 0;
-            std::optional<Filter> mBreathFilter, mBrightness, mMoodBreathFilter;
+            float mLoudness = 1;
+            std::optional<Filter> mBreathFilter, mBrightness;
             std::uint32_t mNoise = 1;
 
             float noise()
@@ -223,16 +223,13 @@ namespace MWSound
 
             /// \param stress how much louder the loud words get
             /// \param bright of a tense voice, in dB, below zero for a weak one
-            void feel(float stress, float bright, float gain, float breath)
+            void feel(float stress, float bright, float gain)
             {
                 mStress = stress;
                 mLoudness = std::pow(10.f, gain / 20);
                 mBrightness.reset();
                 if (bright != 0)
                     mBrightness = Filter::peak(mRate, 3000, 0.6f, bright);
-                mMoodBreath = breath;
-                if (breath > 0)
-                    mMoodBreathFilter = Filter::highPass(mRate, 3000);
             }
 
             /// How long it goes on after the voice.
@@ -265,13 +262,10 @@ namespace MWSound
                     mPhase -= std::floor(mPhase);
                     value *= 1 - mRasp * (0.5f + 0.5f * std::cos(2 * sPi * mPhase));
                 }
-                if (mBreath > 0 || mMoodBreath > 0)
+                if (mBreath > 0)
                 {
                     mEnvelope += (std::abs(value) - mEnvelope) * 0.004f;
-                    if (mBreath > 0)
-                        value += mBreathFilter->run(noise()) * mEnvelope * mBreath;
-                    if (mMoodBreath > 0)
-                        value += mMoodBreathFilter->run(noise()) * mEnvelope * mMoodBreath;
+                    value += mBreathFilter->run(noise()) * mEnvelope * mBreath;
                 }
                 if (mCrush > 0)
                     value += (std::round(value * 64) / 64 - value) * mCrush;
@@ -679,14 +673,17 @@ namespace MWSound
             float mStress; // how much louder the loud words get
             float mBright, mGain; // in dB
             float mBreath;
+            float mHarsh; // growl of the stressed syllables
         };
         // By Mood. Many voices were recorded reading books, so that even the plain one is livelier than they are.
+        // The directions are those of Scherer (2003), Vocal communication of emotion. Sad is grief, which is high, and
+        // not the low and flat voice of somebody who has given up (Xu 2023, Phonetics of emotion).
         constexpr Delivery sDeliveries[] = {
-            { 1.45f, 1.f, 1.03f, 0.3f, 0.5f, 0.f, 0.f },
-            { 1.8f, 1.12f, 1.08f, 0.35f, 2.f, 0.f, 0.f },
-            { 1.6f, 1.12f, 1.17f, 0.5f, 5.f, 0.f, 0.f },
-            { 0.7f, 0.92f, 0.84f, 0.1f, -4.f, -2.5f, 0.07f },
-            { 1.6f, 1.2f, 1.2f, 0.4f, 2.f, -1.f, 0.14f },
+            { 1.45f, 1.f, 1.03f, 0.3f, 0.5f, 0.f, 0.f, 0.f },
+            { 1.8f, 1.12f, 1.08f, 0.35f, 2.f, 0.f, 0.f, 0.f },
+            { 1.6f, 1.12f, 1.17f, 0.5f, 5.f, 0.f, 0.f, 0.6f },
+            { 1.1f, 1.07f, 0.88f, 0.15f, -3.f, -2.f, 0.9f, 0.f },
+            { 1.6f, 1.2f, 1.2f, 0.4f, 2.f, -1.f, 0.5f, 0.f },
         };
 
         struct Sentence
@@ -745,6 +742,8 @@ namespace MWSound
                     delivery.mStress += 0.1f;
                     delivery.mGain += sad ? 0.3f : 0.8f;
                     delivery.mBright += sad ? 0.f : 1.f;
+                    if (sentence.mMood == Mood::Angry)
+                        delivery.mHarsh += 0.1f;
                 }
                 else if (end.find('?') != std::string_view::npos)
                 {
@@ -774,12 +773,13 @@ namespace MWSound
 
                 const auto change = [&](float value) { return std::pow(value, strength); };
                 delivery.mMelody = std::clamp(change(delivery.mMelody), 0.4f, 2.6f);
-                delivery.mPitch = std::clamp(change(delivery.mPitch), 0.75f, 1.45f);
-                delivery.mSpeed = std::clamp(change(delivery.mSpeed), 0.7f, 1.35f);
-                delivery.mStress = std::min(delivery.mStress * strength, 0.9f);
-                delivery.mBright = std::clamp(delivery.mBright * strength, -7.f, 8.f);
+                delivery.mPitch = std::clamp(change(delivery.mPitch), 0.78f, 1.3f);
+                delivery.mSpeed = std::clamp(change(delivery.mSpeed), 0.75f, 1.28f);
+                delivery.mStress = std::min(delivery.mStress * strength, 0.7f);
+                delivery.mBright = std::clamp(delivery.mBright * strength, -6.f, 6.f);
                 delivery.mGain = std::clamp(delivery.mGain * strength, -4.f, 3.f);
-                delivery.mBreath = std::min(delivery.mBreath * strength, 0.4f);
+                delivery.mBreath = std::min(delivery.mBreath * strength, 1.5f);
+                delivery.mHarsh = std::min(delivery.mHarsh * strength, 0.9f);
                 sentence.mDelivery = delivery;
             }
             return result;
@@ -1222,11 +1222,13 @@ namespace MWSound
                     {
                         Delivery delivery = sentence.mDelivery;
                         if (acted)
-                            delivery = { 1.15f, 1.f, 1.f, 0.2f, 0.f, 0.f, 0.f };
+                            delivery = { 1.15f, 1.f, 1.f, 0.2f, 0.f, 0.f, 0.f, 0.f };
                         throat.mMelody = delivery.mMelody;
                         throat.mLift = delivery.mPitch;
                         throat.mSpeed = delivery.mSpeed;
-                        line->mEffect->feel(delivery.mStress, delivery.mBright, delivery.mGain, delivery.mBreath);
+                        throat.mHarsh = delivery.mHarsh;
+                        throat.mAir = delivery.mBreath;
+                        line->mEffect->feel(delivery.mStress, delivery.mBright, delivery.mGain);
                     }
                     line->mThroat.reset();
                     if (!throat.isPlain())

@@ -175,11 +175,148 @@ namespace MWSound
         // Away from the usual pitch. Low voices are the flat ones.
         const float times = mSettings.mMelody <= 1
             ? mSettings.mMelody
-            : 1 + (mSettings.mMelody - 1) * std::clamp(1 + (170 - mUsual) / 110, 1.f, 1.85f);
+            : std::min(1 + (mSettings.mMelody - 1) * std::clamp(1 + (170 - mUsual) / 110, 1.f, 1.85f), 2.9f);
         // Not more than about 8 semitones, however wrong a pitch was heard.
         constexpr float most = 0.65f;
         const float away = smooth - std::log2(mUsual);
         return mSettings.mPitch * mSettings.mLift * std::exp2(most * std::tanh(times * away / most) - away);
+    }
+
+    double Throat::sourceAt(double out) const
+    {
+        const auto next = std::lower_bound(
+            mMap.begin(), mMap.end(), out, [](const Point& point, double value) { return point.mOut < value; });
+        if (next == mMap.end())
+            return mSource + (out - mNextBase) * mSettings.mSpeed;
+        if (next == mMap.begin())
+            return next->mIn;
+        const Point& before = *(next - 1);
+        return before.mIn + (next->mIn - before.mIn) * (out - before.mOut) / std::max(next->mOut - before.mOut, 1e-6);
+    }
+
+    float Throat::weaknessOf(const Mark& mark, float period)
+    {
+        const auto half = static_cast<std::size_t>(period);
+        const std::size_t end = std::min(mark.mAt + half, mLow.size());
+        float sum = 0;
+        std::size_t count = 0;
+        for (std::size_t i = mark.mAt > half ? mark.mAt - half : 0; i < end; ++i, ++count)
+            sum += mLow[i] * mLow[i];
+        const float force = std::sqrt(sum / static_cast<float>(std::max<std::size_t>(count, 1)));
+        const float time = period / mRate;
+        if (mUsualForce == 0)
+            mUsualForce = force;
+        mForce += (force - mForce) * std::min(time / 0.03f, 1.f);
+        mUsualForce += (force - mUsualForce) * std::min(time / 0.6f, 1.f);
+        return std::clamp(1.6f - 0.8f * mForce / std::max(mUsualForce, 1e-4f), 0.4f, 1.4f);
+    }
+
+    float Throat::stressAt(double at) const
+    {
+        float result = 0;
+        for (const Stress& stress : mStresses)
+        {
+            const double away = std::abs(at - stress.mAt) / stress.mWidth;
+            if (away < 1)
+                result = std::max(result, stress.mStrength * (0.5f + 0.5f * std::cos(sPi * static_cast<float>(away))));
+        }
+        return result;
+    }
+
+    void Throat::findStresses(std::size_t begin, std::size_t end)
+    {
+        // Loud and high, for as long as a syllable.
+        const auto smooth = [&](std::size_t at) {
+            float sum = 0, weight = 0;
+            for (int k = -7; k <= 7; ++k)
+            {
+                const auto i = static_cast<std::ptrdiff_t>(at) + k;
+                if (i < static_cast<std::ptrdiff_t>(begin) || i >= static_cast<std::ptrdiff_t>(end))
+                    continue;
+                const float w = 8.f - static_cast<float>(std::abs(k));
+                sum += mLoud[i] * w;
+                weight += w;
+            }
+            return sum / std::max(weight, 1.f);
+        };
+        std::vector<float> loud;
+        for (std::size_t i = begin; i < end; ++i)
+            loud.push_back(smooth(i));
+        struct Peak
+        {
+            std::size_t mAt;
+            float mScore;
+        };
+        std::vector<Peak> peaks;
+        for (std::size_t i = 1; i + 1 < loud.size(); ++i)
+        {
+            const std::size_t hop = begin + i;
+            if (loud[i] < loud[i - 1] || loud[i] <= loud[i + 1] || mPitch[hop] <= 0 || hop >= mSmooth.size())
+                continue;
+            const float height = 12 * (mSmooth[hop] - std::log2(mUsual));
+            peaks.push_back({ i, 20 * std::log10(std::max(loud[i], 1e-5f)) + std::clamp(height, -6.f, 6.f) });
+        }
+        if (peaks.empty())
+            return;
+        const auto add = [&](const Peak& peak, float strength) {
+            std::size_t first = peak.mAt, last = peak.mAt;
+            while (first > 0 && loud[first - 1] > 0.45f * loud[peak.mAt])
+                --first;
+            while (last + 1 < loud.size() && loud[last + 1] > 0.45f * loud[peak.mAt])
+                ++last;
+            const double width = std::clamp(0.6 * static_cast<double>(last - first), 16.0, 32.0); // 80 to 160 ms
+            mStresses.push_back({ static_cast<double>((begin + peak.mAt) * mHop), width * static_cast<double>(mHop), strength });
+        };
+        const Peak best = *std::max_element(
+            peaks.begin(), peaks.end(), [](const Peak& a, const Peak& b) { return a.mScore < b.mScore; });
+        add(best, 1);
+        // Another one that is nearly as strong, in a long phrase.
+        const Peak* second = nullptr;
+        for (const Peak& peak : peaks)
+        {
+            const std::size_t away = peak.mAt > best.mAt ? peak.mAt - best.mAt : best.mAt - peak.mAt;
+            if (away > 140 && peak.mScore > best.mScore - 2 && (second == nullptr || peak.mScore > second->mScore))
+                second = &peak;
+        }
+        if (second != nullptr)
+            add(*second, 0.8f);
+    }
+
+    void Throat::planStresses(bool last)
+    {
+        constexpr std::size_t pause = 20, longest = 500;
+        const std::size_t size = std::min(mSmooth.size(), last ? mSmooth.size() : mLow.size() / mHop);
+        while (mLoud.size() < size)
+        {
+            const std::size_t middle = mLoud.size() * mHop;
+            float sum = 0;
+            for (std::size_t i = middle > 2 * mHop ? middle - 2 * mHop : 0; i < std::min(middle + 2 * mHop, mLow.size()); ++i)
+                sum += mLow[i] * mLow[i];
+            mLoud.push_back(std::sqrt(sum / static_cast<float>(4 * mHop)));
+        }
+        // Up to the next pause.
+        float loudest = 0;
+        std::size_t quiet = 0, spoken = 0;
+        for (std::size_t i = mPlanned; i < mLoud.size(); ++i)
+        {
+            loudest = std::max(loudest, mLoud[i]);
+            const bool silent = mLoud[i] < std::max(0.1f * loudest, 0.004f);
+            quiet = silent ? quiet + 1 : 0;
+            spoken += silent ? 0 : 1;
+            if ((quiet >= pause && spoken > 30) || i - mPlanned >= longest)
+            {
+                findStresses(mPlanned, i + 1);
+                mPlanned = i + 1;
+                loudest = 0;
+                quiet = spoken = 0;
+            }
+        }
+        if (last)
+        {
+            if (spoken > 15)
+                findStresses(mPlanned, mLoud.size());
+            mPlanned = mLoud.size();
+        }
     }
 
     void Throat::findMarks(std::size_t end)
@@ -254,9 +391,10 @@ namespace MWSound
         if (mMarks.size() < 3)
             return;
         const double speed = mSettings.mSpeed;
-        const double limit = std::min(static_cast<double>(mMarks[mMarks.size() - 2].mAt),
-                                 static_cast<double>((mSmooth.size() - 1) * mHop))
-            / speed;
+        double known = std::min(
+            static_cast<double>(mMarks[mMarks.size() - 2].mAt), static_cast<double>((mSmooth.size() - 1) * mHop));
+        if (mSettings.mHarsh > 0)
+            known = std::min(known, static_cast<double>(mPlanned * mHop));
         const auto nearest = [&](double at) {
             const auto next = std::lower_bound(mMarks.begin() + 1, mMarks.end() - 1, at,
                 [](const Mark& mark, double value) { return static_cast<double>(mark.mAt) < value; });
@@ -284,16 +422,21 @@ namespace MWSound
             }
         };
 
-        for (; mNextBase < limit;)
+        while (mSource < known)
         {
-            const std::size_t i = nearest(mNextBase * speed);
+            const std::size_t i = nearest(mSource);
             const Mark& mark = mMarks[i];
             const auto left = static_cast<float>(mark.mAt - mMarks[i - 1].mAt);
             const auto right = static_cast<float>(mMarks[i + 1].mAt - mark.mAt);
-            float change = 1, formant = mSettings.mFormant;
+            float change = 1, formant = mSettings.mFormant, stress = 0, rough = 0;
             if (mark.mVoiced)
             {
                 change = changeOf(smoothAt(static_cast<double>(mark.mAt)));
+                if (mSettings.mHarsh > 0)
+                {
+                    stress = stressAt(static_cast<double>(mark.mAt));
+                    change *= std::exp2(stress * 1.5f / 12);
+                }
                 formant *= std::pow(change / mSettings.mPitch, sFollow);
             }
             // A pulse that is played faster has higher resonances. It must not reach into the pulses beside it then.
@@ -303,17 +446,43 @@ namespace MWSound
             {
                 if (mWeak)
                     gain *= 1 - mSettings.mGrowl * (0.85f + 0.15f * noise());
+                if (mSettings.mHarsh > 0)
+                {
+                    gain *= 1 + 0.25f * stress;
+                    // Every second to fifth pulse is stronger, as in a rough voice (ANGUS, Gentilucci et al. 2018).
+                    const int every = std::clamp(static_cast<int>(std::lround(mRate / right * change / 60)), 2, 5);
+                    ++mPulse;
+                    const float turn = static_cast<float>(mPulse % every) / static_cast<float>(every);
+                    rough = gain * mSettings.mHarsh * stress * (std::cos(2 * sPi * turn) + 0.15f * noise());
+                }
                 mWeak = !mWeak;
             }
             // Pulses nearer to each other than they were overlap more than they should.
             const float reach = narrow * std::clamp(1.15f / change, 0.7f, 1.f);
-            place(mBase, mNextBase, i, formant, gain, change > 1 ? left * reach : left * narrow,
-                change > 1 ? right * reach : right * narrow, 0);
-            mNextBase += right / change * (1 + 0.03f * mSettings.mGrowl * noise());
+            const float leftWidth = change > 1 ? left * reach : left * narrow;
+            const float rightWidth = change > 1 ? right * reach : right * narrow;
+            place(mBase, mNextBase, i, formant, gain, leftWidth, rightWidth, 0);
+            if (rough != 0)
+                place(mRough, mNextBase, i, formant, rough, leftWidth, rightWidth, 0);
+            if (mSettings.mAir > 0 && mark.mVoiced)
+            {
+                // The same pulse again and again, either way up, is a whisper of the same sound. It comes in puffs with
+                // the pulses: steady noise is heard as something beside the voice (Hermes 1991).
+                constexpr int count = 5;
+                const float air = mSettings.mAir * weaknessOf(mark, right) / std::sqrt(count * 0.5f);
+                for (int k = 0; k < count; ++k)
+                    place(mWhisper, mNextBase + 0.22 * noise() * right / change, i, formant,
+                        noise() < 0 ? -air : air, 0.35f * left * narrow, 0.35f * right * narrow, 0);
+            }
+            const double step = right / change * (1 + 0.03f * mSettings.mGrowl * noise());
+            mMap.push_back({ mNextBase, mSource });
+            mNextBase += step;
+            // A stressed syllable is longer too.
+            mSource += step * speed * (1 - 0.18 * stress);
         }
-        for (; mSettings.mFry > 0 && mNextFry < limit;)
+        for (; mSettings.mFry > 0 && mNextFry < mNextBase;)
         {
-            const std::size_t i = nearest(mNextFry * speed);
+            const std::size_t i = nearest(sourceAt(mNextFry));
             const Mark& mark = mMarks[i];
             if (!mark.mVoiced)
             {
@@ -357,6 +526,8 @@ namespace MWSound
         if (mSmooth.size() < 2)
             return;
         findMarks(last ? mIn.size() + mWindow : (mSmooth.size() - 1) * mHop);
+        if (mSettings.mHarsh > 0)
+            planStresses(last);
         placeGrains();
 
         // What no later pulse reaches back to.
@@ -366,7 +537,8 @@ namespace MWSound
             ready = std::min(ready, mNextFry - reach);
         std::size_t end = ready > 0 ? static_cast<std::size_t>(ready) : 0;
         if (last)
-            end = static_cast<std::size_t>(static_cast<double>(length) / mSettings.mSpeed);
+            end = static_cast<std::size_t>(
+                std::max(mNextBase + (static_cast<double>(length) - mSource) / mSettings.mSpeed, 0.0));
         if (end <= mFirst)
             return;
         const std::size_t count = end - mFirst;
@@ -374,6 +546,13 @@ namespace MWSound
             mBase.resize(count, 0.f);
         if (mCreak.size() < count)
             mCreak.resize(count, 0.f);
+        if (mWhisper.size() < count)
+            mWhisper.resize(count, 0.f);
+        if (mRough.size() < count)
+            mRough.resize(count, 0.f);
+        // Roughness leaves the lowest harmonics as they are.
+        const float clean = 1 - std::exp(-2 * sPi * 4 * mUsual / mRate);
+        const float high = 1 - std::exp(-2 * sPi * 1200 / mRate);
 
         const float fry = mSettings.mFry <= 0
             ? 0.f
@@ -388,7 +567,7 @@ namespace MWSound
                 mPowerBase += (value * value - mPowerBase) * follow;
                 mPowerFry += (creak * creak - mPowerFry) * follow;
                 // Only as much creak as there is voice.
-                const double hop = std::min(static_cast<double>(mFirst + i) * mSettings.mSpeed / static_cast<double>(mHop),
+                const double hop = std::min(sourceAt(static_cast<double>(mFirst + i)) / static_cast<double>(mHop),
                     static_cast<double>(mPitch.size() - 1));
                 float voiced = 0;
                 for (int k = -2; k <= 2; ++k)
@@ -399,9 +578,26 @@ namespace MWSound
                 const float level = std::min(std::sqrt((mPowerBase + 1e-9f) / (mPowerFry + 1e-9f)), 2.2f);
                 value += (creak * level - value) * fry * voiced;
             }
+            if (mSettings.mHarsh > 0)
+            {
+                mRough1 += (mRough[i] - mRough1) * clean;
+                const float above = mRough[i] - mRough1;
+                mRough2 += (above - mRough2) * clean;
+                value += above - mRough2;
+            }
+            if (mSettings.mAir > 0)
+            {
+                // Its low part would only be a rumble.
+                mHigh1 += (mWhisper[i] - mHigh1) * high;
+                const float above = mWhisper[i] - mHigh1;
+                mHigh2 += (above - mHigh2) * high;
+                value += above - mHigh2;
+            }
             out.push_back(value);
         }
         mBase.erase(mBase.begin(), mBase.begin() + static_cast<std::ptrdiff_t>(count));
+        mRough.erase(mRough.begin(), mRough.begin() + static_cast<std::ptrdiff_t>(count));
+        mWhisper.erase(mWhisper.begin(), mWhisper.begin() + static_cast<std::ptrdiff_t>(count));
         mCreak.erase(mCreak.begin(), mCreak.begin() + static_cast<std::ptrdiff_t>(count));
         mFirst = end;
     }
