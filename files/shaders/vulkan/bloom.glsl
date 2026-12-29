@@ -101,6 +101,9 @@ vec4 bloomSource()
         texel.rgb *= sampleLegacyMap(1u).rgb * 2.0;
     float alpha = clamp(texel.a * color.a, 0.0, 1.0);
     vec3 light = legacyMapPresent(3u) ? sampleLegacyMap(3u).rgb * step(0.1, alpha) : texel.rgb * color.rgb * alpha;
+    // Faint glow maps only keep something from going black, such as eyes: no lamps, and no light around them.
+    if (legacyMapPresent(3u))
+        light *= smoothstep(0.08, 0.3, max(light.r, max(light.g, light.b)));
     if (max(light.r, max(light.g, light.b)) <= 0.004)
         return vec4(0.0);
     float range = length(viewPosition);
