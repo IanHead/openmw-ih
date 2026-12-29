@@ -15,52 +15,65 @@ namespace MWSound
         float mFormant = 1; // the resonances: lower for a bigger speaker, higher for a smaller one
         float mMelody = 1; // how far the pitch goes up and down
         float mFry = 0; // creak: slow uneven pulses. 1 is the usual amount for the voice, more for high ones.
+        float mLift = 1; // also of the pitch, but of a voice that acts: its resonances go along a little
         float mGrowl = 0; // every second pulse is weaker, 0 to 1
+        float mSpeed = 1; // of the speech, which changes nothing else
 
-        bool isPlain() const { return !isShifted() && mFry <= 0; }
-        bool isShifted() const { return mPitch != 1 || mFormant != 1 || mMelody != 1 || mGrowl > 0; }
+        bool isPlain() const
+        {
+            return mPitch == 1 && mLift == 1 && mFormant == 1 && mMelody == 1 && mSpeed == 1 && mGrowl <= 0 && mFry <= 0;
+        }
     };
 
     /// Takes a voice apart into its single pulses and puts them together with other distances, as it is made.
+    /// Sounds without a pulse, such as an s, are cut into short pieces and go the same way.
     class Throat
     {
     public:
-        /// \param usual the pitch of what was said before, or 0
+        /// \param usual the pitch of what the voice said before, or 0
         Throat(const ThroatSettings& settings, float rate, float usual = 0);
 
-        /// The pitch around which the voice goes up and down, or 0.
-        float getUsual() const { return mPitchCount == 0 ? 0 : static_cast<float>(mPitchSum / mPitchCount); }
-
-        /// Adds what is finished to \a out, some 80 ms less than was given.
+        /// Adds what is finished to \a out. The first half second is kept until there is enough to know the pitch.
         void add(std::span<const float> in, std::vector<float>& out);
         /// The rest of it.
         void finish(std::vector<float>& out);
 
+        /// The pitch around which the voice goes up and down, or 0.
+        float getUsual() const { return mHeard > 0 ? mHeard : mUsual; }
+
     private:
+        struct Mark
+        {
+            std::size_t mAt;
+            bool mVoiced;
+        };
+
         ThroatSettings mSettings;
         float mRate;
         std::size_t mHop, mWindow;
         std::vector<float> mIn, mLow; // the line so far, and its lower part
         float mLow1 = 0, mLow2 = 0;
-        std::vector<float> mPitch, mVoiced; // for every hop
-        float mLastPitch = 110;
-        double mPitchSum = 0;
-        std::size_t mPitchCount = 0;
-        std::vector<std::size_t> mPulses;
-        std::vector<float> mBase, mFryOut;
+        std::vector<float> mPitch; // for every hop, 0 without one
+        std::vector<float> mSmooth; // the logarithm of it, without gaps and corners
+        float mLastPitch = 0;
+        float mUsual = 0, mHeard = 0;
+        bool mStarted = false;
+        std::vector<Mark> mMarks;
+        std::vector<float> mBase, mCreak; // what comes out, from mFirst on
+        std::size_t mFirst = 0;
         double mNextBase = 0, mNextFry = 0;
         bool mWeak = false;
-        std::size_t mDone = 0;
-        float mPowerIn = 0, mPowerBase = 0, mPowerFry = 0;
+        float mPowerBase = 0, mPowerFry = 0;
         std::uint32_t mNoise = 1;
 
         float noise();
-        float pitchAt(double at) const;
         float sampleAt(double at) const;
-        float changeOf(float pitch) const;
-        void listen();
-        void findPulses(std::size_t end);
-        void placePulses(std::size_t end);
+        float changeOf(float smooth) const;
+        float smoothAt(double at) const;
+        void listen(bool last);
+        void smooth(bool last);
+        void findMarks(std::size_t end);
+        void placeGrains();
         void process(std::vector<float>& out, bool last);
     };
 }

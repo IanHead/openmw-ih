@@ -133,7 +133,7 @@ namespace MWSound
             float mRasp = 0, mPhase = 0, mWander = 0;
             float mBreath = 0, mEnvelope = 0;
             float mCrush = 0;
-            float mStress = 0, mNow = 0;
+            float mStress = 0, mRough = 0, mNow = 0;
             float mUsual = 0.75f * sLoudness; // so that the first word is not taken for a loud one
             float mLoudness = 1, mMoodBreath = 0;
             std::optional<Filter> mBreathFilter, mBrightness, mMoodBreathFilter;
@@ -248,7 +248,9 @@ namespace MWSound
                 if (mStress > 0)
                 {
                     // Against the last second, without the pauses.
-                    mNow += (std::abs(value) - mNow) / (0.05f * mRate);
+                    // Twice as smooth, or the single pulses would be heard as a flutter.
+                    mRough += (std::abs(value) - mRough) / (0.035f * mRate);
+                    mNow += (mRough - mNow) / (0.035f * mRate);
                     if (mNow > 0.01f)
                         mUsual += (mNow - mUsual) / ((mUsual < 0.01f ? 0.1f : 1.f) * mRate);
                     if (mUsual > 0.005f)
@@ -289,39 +291,6 @@ namespace MWSound
         };
     }
 
-    namespace
-    {
-        /// Makes sound shorter or longer, which also makes it higher or lower. The throat takes that back.
-        class Pace
-        {
-            double mStep;
-            double mAt = 1;
-            std::vector<float> mIn = { 0.f }; // one before the first
-
-        public:
-            explicit Pace(float speed)
-                : mStep(speed)
-            {
-            }
-
-            void add(std::span<const float> in, std::vector<float>& out)
-            {
-                mIn.insert(mIn.end(), in.begin(), in.end());
-                for (; mAt + 2 < static_cast<double>(mIn.size()); mAt += mStep)
-                {
-                    const auto i = static_cast<std::size_t>(mAt);
-                    const auto part = static_cast<float>(mAt - static_cast<double>(i));
-                    const float a = mIn[i - 1], b = mIn[i], c = mIn[i + 1], d = mIn[i + 2];
-                    out.push_back(
-                        b + 0.5f * part * (c - a + part * (2 * a - 5 * b + 4 * c - d + part * (3 * (b - c) + d - a))));
-                }
-                const std::size_t gone = std::min(static_cast<std::size_t>(mAt) - 1, mIn.size());
-                mIn.erase(mIn.begin(), mIn.begin() + static_cast<std::ptrdiff_t>(gone));
-                mAt -= static_cast<double>(gone);
-            }
-        };
-    }
-
     class Speech::Line
     {
     public:
@@ -338,24 +307,16 @@ namespace MWSound
 
         std::unique_ptr<Effect> mEffect;
         std::unique_ptr<Throat> mThroat;
-        std::optional<Pace> mPace;
-        std::vector<float> mPaced, mPart;
+        std::vector<float> mPart;
 
         bool add(const float* samples, std::size_t count)
         {
             if (mCancelled)
                 return false;
-            std::span<const float> sound(samples, count);
-            if (mPace)
-            {
-                mPaced.clear();
-                mPace->add(sound, mPaced);
-                sound = mPaced;
-            }
             if (mThroat == nullptr)
-                return put(sound);
+                return put({ samples, count });
             mPart.clear();
-            mThroat->add(sound, mPart);
+            mThroat->add({ samples, count }, mPart);
             return put(mPart);
         }
 
@@ -724,8 +685,8 @@ namespace MWSound
             { 1.45f, 1.f, 1.03f, 0.3f, 0.5f, 0.f, 0.f },
             { 1.8f, 1.12f, 1.08f, 0.35f, 2.f, 0.f, 0.f },
             { 1.6f, 1.12f, 1.17f, 0.5f, 5.f, 0.f, 0.f },
-            { 0.7f, 0.92f, 0.84f, 0.1f, -4.f, -2.5f, 0.12f },
-            { 1.6f, 1.2f, 1.2f, 0.4f, 2.f, -1.f, 0.25f },
+            { 0.7f, 0.92f, 0.84f, 0.1f, -4.f, -2.5f, 0.07f },
+            { 1.6f, 1.2f, 1.2f, 0.4f, 2.f, -1.f, 0.14f },
         };
 
         struct Sentence
@@ -1257,23 +1218,19 @@ namespace MWSound
                             voice = std::move(other);
                         }
                     }
-                    line->mPace.reset();
-                    float speed = 1;
                     if (!line->mVoice.mExact)
                     {
                         Delivery delivery = sentence.mDelivery;
                         if (acted)
                             delivery = { 1.15f, 1.f, 1.f, 0.2f, 0.f, 0.f, 0.f };
-                        speed = delivery.mSpeed;
-                        line->mPace.emplace(speed);
                         throat.mMelody = delivery.mMelody;
-                        throat.mPitch *= delivery.mPitch / speed;
-                        throat.mFormant /= speed;
+                        throat.mLift = delivery.mPitch;
+                        throat.mSpeed = delivery.mSpeed;
                         line->mEffect->feel(delivery.mStress, delivery.mBright, delivery.mGain, delivery.mBreath);
                     }
                     line->mThroat.reset();
                     if (!throat.isPlain())
-                        line->mThroat = std::make_unique<Throat>(throat, static_cast<float>(rate), usual * speed);
+                        line->mThroat = std::make_unique<Throat>(throat, static_cast<float>(rate), usual);
                     made = openmw_speech_say(model, voice.c_str(), sentence.mText.c_str(), hash(sentence.mText), sink,
                                line.get(), error.data(), error.size())
                         != 0;
@@ -1281,7 +1238,7 @@ namespace MWSound
                         break;
                     line->endSentence();
                     if (line->mThroat != nullptr && !acted)
-                        usual = line->mThroat->getUsual() / speed;
+                        usual = line->mThroat->getUsual();
                 }
                 if (!made)
                     Log(Debug::Error) << "Failed to speak as " << line->mVoice.mName << ": " << error.data();
