@@ -724,6 +724,7 @@ namespace MWRender::Vulkan
             std::array<std::uint32_t, 4> mLegacySlots{};
             bool mTerrainBlend = false;
             bool mSoftParticles = false;
+            bool mFreshSoftDepth = false;
             // PBR material (also with bindless maps, where mPbrDescriptor is null).
             bool mPbr = false;
             // Geometry bindings resolved once per frame: page buffers bound at
@@ -8444,6 +8445,7 @@ namespace MWRender::Vulkan
                         || (isPbr(material) && material != MaterialShader::PbrBake) || material == MaterialShader::Rain;
                     mPrepared.back().mSoftParticles = draw.mSoftParticles && surfaceMaterial
                         && !draw.mEffectDepthReplay && (!destination || destination->mDepth);
+                    mPrepared.back().mFreshSoftDepth = mPrepared.back().mSoftParticles && draw.mFreshSoftDepth;
                     if (mPrepared.back().mSoftParticles)
                         mPreparedPasses[drawPass].mSoftParticles = true;
                 }
@@ -9386,8 +9388,9 @@ namespace MWRender::Vulkan
                         }
                         bloomDepth = handDepth;
                     }
-                    if (view.mSoftParticles && view.mSoftDepth && !savedSoftDepth
-                        && (draw.mSoftParticles || draw.mClearDepthBefore))
+                    if (view.mSoftParticles && view.mSoftDepth
+                        && (draw.mFreshSoftDepth
+                            || (!savedSoftDepth && (draw.mSoftParticles || draw.mClearDepthBefore))))
                     {
                         // Opaque scene depth before blended/particle draws, for
                         // soft particle intersection fades (OpenGL opaqueDepthTex).

@@ -9594,9 +9594,16 @@ namespace MWRender
                 1.f, Settings::shaders().mVulkanLightGlowShadows ? 1.f : 0.f };
             draw.mEmission = mSunColor;
             draw.mDiffuse = { mFrameUnderwater ? 0.f : Settings::shaders().mVulkanSunGlare.get(), 0, 0, 0 };
+            // Hair and other surfaces that blend with what is behind them are not in the depth, and lamps would glow
+            // through them. All else that reads it has been drawn by now.
+            std::vector<Render::Draw> last;
+            if (Settings::postProcessing().mTransparentPostpass)
+                last.swap(view.mDepthReplay);
+            draw.mFreshSoftDepth = !last.empty();
+            last.push_back(std::move(draw));
             const auto hands = std::find_if(view.mDraws.begin(), view.mDraws.end(),
                 [](const Render::Draw& other) { return other.mClearDepthBefore; });
-            view.mDraws.insert(hands, std::move(draw));
+            view.mDraws.insert(hands, std::make_move_iterator(last.begin()), std::make_move_iterator(last.end()));
         }
 
         struct GpuRainMesh

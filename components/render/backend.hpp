@@ -614,6 +614,9 @@ namespace Render
         // Depth-only replay of alpha-blended/masked geometry for post-processing
         // depth (the Vulkan equivalent of OpenGL's transparent depth postpass).
         bool mEffectDepthReplay = false;
+        // With soft particles: reads the depth as it is at this draw, with the replays before it, and not the one
+        // that was saved for the pass before its first soft particle.
+        bool mFreshSoftDepth = false;
         float mDepthBiasConstant = 0;
         float mDepthBiasSlope = 0;
         std::shared_ptr<const ShadowSet> mShadows;
