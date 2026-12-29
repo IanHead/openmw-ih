@@ -680,9 +680,6 @@ namespace MWSound
             { 1.35f, 0.97f, 0.94f, 0.3f, 0.f, 0.f, 0.f },
         };
 
-        // With a recording of the mood. The model copies the voice better than its melody.
-        constexpr float sActedMelody = 1.5f;
-
         struct Sentence
         {
             std::string mText;
@@ -1210,18 +1207,7 @@ namespace MWSound
                     {
                         Delivery delivery = sentence.mDelivery;
                         if (acted)
-                        {
-                            // The feeling is in the recording already, but no two sentences are alike here either.
-                            const Delivery& usually = sDeliveries[static_cast<std::size_t>(sentence.mMood)];
-                            const float strength = line->mVoice.mFeeling;
-                            const auto change = [&](float value, float from) { return value / std::pow(from, strength); };
-                            delivery.mMelody = std::clamp(
-                                std::pow(sActedMelody, strength) * change(delivery.mMelody, usually.mMelody), 0.6f, 2.6f);
-                            delivery.mPitch = std::clamp(change(delivery.mPitch, usually.mPitch), 0.85f, 1.15f);
-                            delivery.mSpeed = std::clamp(change(delivery.mSpeed, usually.mSpeed), 0.85f, 1.15f);
-                            delivery.mStress = std::min(0.3f * strength, 0.6f);
-                            delivery.mBright = delivery.mGain = delivery.mEmphasis = 0;
-                        }
+                            delivery = { 1.15f, 1.f, 1.f, 0.2f, 0.f, 0.f, 0.f };
                         throat.mMelody = delivery.mMelody;
                         throat.mLift = delivery.mPitch;
                         throat.mSpeed = delivery.mSpeed;
