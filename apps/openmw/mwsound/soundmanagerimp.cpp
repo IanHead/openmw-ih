@@ -573,8 +573,14 @@ namespace MWSound
 
     void SoundManager::addMood(SpeechVoice& voice, const MWWorld::ConstPtr& actor, std::string_view text) const
     {
-        voice.mExact = voice.mExact || !Settings::sound().mEmotionalSpeech;
-        if (voice.mExact || voice.mMood)
+        if (!Settings::sound().mEmotionalSpeech)
+        {
+            voice.mExact = true;
+            voice.mMood.reset();
+            return;
+        }
+        voice.mFeeling = Settings::sound().mSpeechExpressiveness;
+        if (voice.mMood)
             return;
         MoodClues clues;
         if (!actor.isEmpty() && actor.getClass().isActor())

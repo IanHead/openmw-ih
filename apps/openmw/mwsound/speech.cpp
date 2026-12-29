@@ -13,7 +13,6 @@
 #include <iterator>
 #include <numbers>
 #include <optional>
-#include <set>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -134,8 +133,10 @@ namespace MWSound
             float mRasp = 0, mPhase = 0, mWander = 0;
             float mBreath = 0, mEnvelope = 0;
             float mCrush = 0;
-            float mStress = 0, mNow = 0, mUsual = 0;
-            std::optional<Filter> mBreathFilter;
+            float mStress = 0, mNow = 0;
+            float mUsual = 0.75f * sLoudness; // so that the first word is not taken for a loud one
+            float mLoudness = 1, mMoodBreath = 0;
+            std::optional<Filter> mBreathFilter, mBrightness, mMoodBreathFilter;
             std::uint32_t mNoise = 1;
 
             float noise()
@@ -225,14 +226,13 @@ namespace MWSound
             void feel(float stress, float bright, float gain, float breath)
             {
                 mStress = stress;
-                mGain *= std::pow(10.f, gain / 20);
+                mLoudness = std::pow(10.f, gain / 20);
+                mBrightness.reset();
                 if (bright != 0)
-                    mFilters.push_back(Filter::peak(mRate, 3000, 0.6f, bright));
-                if (breath > mBreath)
-                {
-                    mBreath = breath;
-                    mBreathFilter = Filter::highPass(mRate, 3000);
-                }
+                    mBrightness = Filter::peak(mRate, 3000, 0.6f, bright);
+                mMoodBreath = breath;
+                if (breath > 0)
+                    mMoodBreathFilter = Filter::highPass(mRate, 3000);
             }
 
             /// How long it goes on after the voice.
@@ -240,9 +240,11 @@ namespace MWSound
 
             float run(float value)
             {
-                value *= mGain;
+                value *= mGain * mLoudness;
                 for (Filter& filter : mFilters)
                     value = filter.run(value);
+                if (mBrightness)
+                    value = mBrightness->run(value);
                 if (mStress > 0)
                 {
                     // Against the last second, without the pauses.
@@ -250,7 +252,8 @@ namespace MWSound
                     if (mNow > 0.01f)
                         mUsual += (mNow - mUsual) / ((mUsual < 0.01f ? 0.1f : 1.f) * mRate);
                     if (mUsual > 0.005f)
-                        value *= std::clamp(std::pow(std::max(mNow, 0.001f) / mUsual, mStress), 0.6f, 1.4f);
+                        value *= std::clamp(std::pow(std::max(mNow, 0.001f) / mUsual, mStress), 0.5f, 1.5f)
+                            * (1 - 0.3f * mStress); // as loud as before on the whole
                 }
                 if (mRasp > 0)
                 {
@@ -260,10 +263,13 @@ namespace MWSound
                     mPhase -= std::floor(mPhase);
                     value *= 1 - mRasp * (0.5f + 0.5f * std::cos(2 * sPi * mPhase));
                 }
-                if (mBreath > 0)
+                if (mBreath > 0 || mMoodBreath > 0)
                 {
                     mEnvelope += (std::abs(value) - mEnvelope) * 0.004f;
-                    value += mBreathFilter->run(noise()) * mEnvelope * mBreath;
+                    if (mBreath > 0)
+                        value += mBreathFilter->run(noise()) * mEnvelope * mBreath;
+                    if (mMoodBreath > 0)
+                        value += mMoodBreathFilter->run(noise()) * mEnvelope * mMoodBreath;
                 }
                 if (mCrush > 0)
                     value += (std::round(value * 64) / 64 - value) * mCrush;
@@ -279,6 +285,39 @@ namespace MWSound
                 if (size > 0.7f)
                     value = std::copysign(0.7f + 0.3f * std::tanh((size - 0.7f) / 0.3f), value);
                 return value;
+            }
+        };
+    }
+
+    namespace
+    {
+        /// Makes sound shorter or longer, which also makes it higher or lower. The throat takes that back.
+        class Pace
+        {
+            double mStep;
+            double mAt = 1;
+            std::vector<float> mIn = { 0.f }; // one before the first
+
+        public:
+            explicit Pace(float speed)
+                : mStep(speed)
+            {
+            }
+
+            void add(std::span<const float> in, std::vector<float>& out)
+            {
+                mIn.insert(mIn.end(), in.begin(), in.end());
+                for (; mAt + 2 < static_cast<double>(mIn.size()); mAt += mStep)
+                {
+                    const auto i = static_cast<std::size_t>(mAt);
+                    const auto part = static_cast<float>(mAt - static_cast<double>(i));
+                    const float a = mIn[i - 1], b = mIn[i], c = mIn[i + 1], d = mIn[i + 2];
+                    out.push_back(
+                        b + 0.5f * part * (c - a + part * (2 * a - 5 * b + 4 * c - d + part * (3 * (b - c) + d - a))));
+                }
+                const std::size_t gone = std::min(static_cast<std::size_t>(mAt) - 1, mIn.size());
+                mIn.erase(mIn.begin(), mIn.begin() + static_cast<std::ptrdiff_t>(gone));
+                mAt -= static_cast<double>(gone);
             }
         };
     }
@@ -299,25 +338,41 @@ namespace MWSound
 
         std::unique_ptr<Effect> mEffect;
         std::unique_ptr<Throat> mThroat;
-        std::vector<float> mPart;
+        std::optional<Pace> mPace;
+        std::vector<float> mPaced, mPart;
 
         bool add(const float* samples, std::size_t count)
         {
             if (mCancelled)
                 return false;
+            std::span<const float> sound(samples, count);
+            if (mPace)
+            {
+                mPaced.clear();
+                mPace->add(sound, mPaced);
+                sound = mPaced;
+            }
             if (mThroat == nullptr)
-                return put({ samples, count });
+                return put(sound);
             mPart.clear();
-            mThroat->add({ samples, count }, mPart);
+            mThroat->add(sound, mPart);
             return put(mPart);
         }
 
-        /// What the throat and the echo still hold.
+        /// What the throat still holds of a sentence.
+        void endSentence()
+        {
+            if (mThroat == nullptr)
+                return;
+            mPart.clear();
+            mThroat->finish(mPart);
+            put(mPart);
+        }
+
+        /// What the echo still holds.
         void close()
         {
             mPart.clear();
-            if (mThroat != nullptr)
-                mThroat->finish(mPart);
             mPart.resize(mPart.size() + mEffect->getTail(), 0.f);
             put(mPart);
         }
@@ -666,12 +721,108 @@ namespace MWSound
         };
         // By Mood. Many voices were recorded reading books, so that even the plain one is livelier than they are.
         constexpr Delivery sDeliveries[] = {
-            { 1.25f, 1.f, 1.03f, 0.15f, 0.f, 0.f, 0.f },
-            { 1.6f, 1.1f, 1.07f, 0.25f, 1.5f, 0.f, 0.f },
-            { 1.45f, 1.1f, 1.18f, 0.45f, 5.f, 1.f, 0.f },
-            { 0.6f, 0.92f, 0.84f, 0.f, -4.f, -2.5f, 0.1f },
-            { 1.5f, 1.2f, 1.2f, 0.3f, 2.f, -1.f, 0.25f },
+            { 1.45f, 1.f, 1.03f, 0.3f, 0.5f, 0.f, 0.f },
+            { 1.8f, 1.12f, 1.08f, 0.35f, 2.f, 0.f, 0.f },
+            { 1.6f, 1.12f, 1.17f, 0.5f, 5.f, 0.f, 0.f },
+            { 0.7f, 0.92f, 0.84f, 0.1f, -4.f, -2.5f, 0.12f },
+            { 1.6f, 1.2f, 1.2f, 0.4f, 2.f, -1.f, 0.25f },
         };
+
+        struct Sentence
+        {
+            std::string mText;
+            Mood mMood = Mood::Plain;
+            Delivery mDelivery{};
+        };
+
+        std::vector<std::string> splitSentences(std::string_view text)
+        {
+            // Shorter ones go with the next: the model needs a few words.
+            constexpr std::size_t least = 12;
+            std::vector<std::string> result;
+            std::size_t begin = 0;
+            for (std::size_t i = 0; i < text.size(); ++i)
+            {
+                if (std::string_view(".!?").find(text[i]) == std::string_view::npos)
+                    continue;
+                while (i + 1 < text.size() && std::string_view(".!?\"')").find(text[i + 1]) != std::string_view::npos)
+                    ++i;
+                std::size_t next = i + 1;
+                while (next < text.size() && (text[next] == ' ' || text[next] == '\n'))
+                    ++next;
+                // Not after an abbreviation or three dots in the middle.
+                if (next == i + 1 || next >= text.size() || (text[next] >= 'a' && text[next] <= 'z')
+                    || i + 1 - begin < least || text.size() - next < least)
+                    continue;
+                result.emplace_back(trim(text.substr(begin, next - begin)));
+                begin = next;
+            }
+            if (const std::string_view rest = trim(text.substr(begin)); !rest.empty())
+                result.emplace_back(rest);
+            return result;
+        }
+
+        /// How each sentence is said. Nobody says all of them alike.
+        std::vector<Sentence> planSentences(std::string_view text, Mood mood, float strength)
+        {
+            std::vector<Sentence> result;
+            std::vector<std::string> texts = splitSentences(text);
+            for (std::size_t i = 0; i < texts.size(); ++i)
+            {
+                Sentence& sentence = result.emplace_back();
+                sentence.mText = std::move(texts[i]);
+                const std::string_view said = sentence.mText;
+                sentence.mMood = mood == Mood::Plain && texts.size() > 1 ? guessMood(said, {}) : mood;
+                Delivery delivery = sDeliveries[static_cast<std::size_t>(sentence.mMood)];
+                const bool sad = sentence.mMood == Mood::Sad;
+
+                const std::string_view end = said.substr(said.size() - std::min<std::size_t>(said.size(), 4));
+                if (end.find('!') != std::string_view::npos)
+                {
+                    delivery.mMelody += 0.2f;
+                    delivery.mPitch *= sad ? 1.02f : 1.06f;
+                    delivery.mStress += 0.1f;
+                    delivery.mGain += sad ? 0.3f : 0.8f;
+                    delivery.mBright += sad ? 0.f : 1.f;
+                }
+                else if (end.find('?') != std::string_view::npos)
+                {
+                    delivery.mMelody += 0.25f;
+                    delivery.mPitch *= 1.04f;
+                }
+                else if (end.find("...") != std::string_view::npos)
+                {
+                    delivery.mSpeed *= 0.92f;
+                    delivery.mPitch *= 0.97f;
+                    delivery.mGain -= 1;
+                }
+
+                // A speech begins high and ends low and slow. In between no two sentences are alike.
+                if (texts.size() > 1)
+                {
+                    const float at = static_cast<float>(i) / static_cast<float>(texts.size() - 1);
+                    delivery.mPitch *= 1.04f - 0.07f * at;
+                    delivery.mSpeed *= 1.02f - 0.05f * at;
+                    const std::uint64_t dice = hash(said);
+                    const auto roll = [&](int shift) { return static_cast<float>((dice >> shift) & 255) / 127.5f - 1; };
+                    delivery.mPitch *= 1 + 0.035f * roll(8);
+                    delivery.mSpeed *= 1 + 0.05f * roll(20);
+                    delivery.mMelody *= 1 + 0.12f * roll(32);
+                    delivery.mGain += 0.8f * roll(44);
+                }
+
+                const auto change = [&](float value) { return std::pow(value, strength); };
+                delivery.mMelody = std::clamp(change(delivery.mMelody), 0.4f, 2.6f);
+                delivery.mPitch = std::clamp(change(delivery.mPitch), 0.75f, 1.45f);
+                delivery.mSpeed = std::clamp(change(delivery.mSpeed), 0.7f, 1.35f);
+                delivery.mStress = std::min(delivery.mStress * strength, 0.9f);
+                delivery.mBright = std::clamp(delivery.mBright * strength, -7.f, 8.f);
+                delivery.mGain = std::clamp(delivery.mGain * strength, -4.f, 3.f);
+                delivery.mBreath = std::min(delivery.mBreath * strength, 0.4f);
+                sentence.mDelivery = delivery;
+            }
+            return result;
+        }
     }
 
     void Speech::readVoices(std::istream& stream)
@@ -985,22 +1136,13 @@ namespace MWSound
     {
         auto line = std::make_shared<Line>();
         line->mVoice = voice;
-        if (!voice.mExact)
-        {
-            const Delivery& delivery = sDeliveries[static_cast<std::size_t>(voice.mMood.value_or(Mood::Plain))];
-            line->mVoice.mThroat.mMelody = delivery.mMelody;
-            // Played faster, which the throat makes up for in all but the time.
-            line->mVoice.mPitch *= delivery.mSpeed;
-            line->mVoice.mThroat.mPitch *= delivery.mPitch / delivery.mSpeed;
-            line->mVoice.mThroat.mFormant /= delivery.mSpeed;
-        }
         if (const auto loudness = mLoudness.find(voice.mName); loudness != mLoudness.end())
             line->mGain = sLoudness * 32768 / loudness->second;
         line->mText = toSpoken(text);
         if (line->mText.empty())
             return nullptr;
-        Log(Debug::Verbose) << "Speaking as " << voice.mName << (voice.mExact ? "" : ", ")
-                            << (voice.mExact ? "" : getMoodName(voice.mMood.value_or(Mood::Plain))) << ": " << line->mText;
+        Log(Debug::Verbose) << "Speaking as " << voice.mName << ", " << getMoodName(voice.mMood.value_or(Mood::Plain))
+                            << (voice.mExact ? ", exact: " : ": ") << line->mText;
         {
             const std::lock_guard lock(mMutex);
             if (urgent)
@@ -1021,7 +1163,7 @@ namespace MWSound
 #ifdef OPENMW_HAS_SPEECH
         std::array<char, 512> error{};
         openmw_speech* model = nullptr;
-        std::set<std::string, std::less<>> added;
+        std::map<std::string, bool, std::less<>> added;
         bool failed = false;
         std::shared_ptr<Line> line;
         std::unique_lock lock(mMutex);
@@ -1056,10 +1198,10 @@ namespace MWSound
             else
             {
                 const int rate = openmw_speech_sample_rate(model);
-                // Voices of mods and players.
-                const std::string& voice = line->mVoice.mName;
-                if (added.insert(voice).second)
-                {
+                // Voices of mods and players. False if there is none with that name.
+                const auto load = [&](const std::string& voice) {
+                    if (const auto found = added.find(voice); found != added.end())
+                        return found->second;
                     Files::IStreamPtr stream;
                     if (auto own = std::make_unique<std::ifstream>(
                             mUserDirectory / "voices" / Files::pathFromUnicodeString(voice + ".voice"),
@@ -1068,25 +1210,21 @@ namespace MWSound
                         stream = std::move(own);
                     else
                         stream = mVFS.find(VFS::Path::Normalized("speech/voices/" + voice + ".voice"));
+                    bool there = false;
                     if (stream != nullptr)
                     {
                         const std::string data{ std::istreambuf_iterator<char>(*stream), {} };
-                        if (openmw_speech_add_voice(model, voice.c_str(),
-                                reinterpret_cast<const std::uint8_t*>(data.data()), data.size(), error.data(),
-                                error.size())
-                            == 0)
+                        there = openmw_speech_add_voice(model, voice.c_str(),
+                                    reinterpret_cast<const std::uint8_t*>(data.data()), data.size(), error.data(),
+                                    error.size())
+                            != 0;
+                        if (!there)
                             Log(Debug::Error) << "Spoken dialogue: " << error.data();
                     }
-                }
-                if (!line->mVoice.mThroat.isPlain())
-                    line->mThroat = std::make_unique<Throat>(line->mVoice.mThroat, static_cast<float>(rate));
+                    return added[voice] = there;
+                };
+                load(line->mVoice.mName);
                 line->mEffect = std::make_unique<Effect>(line->mVoice.mEffect, line->mGain, static_cast<float>(rate));
-                if (!line->mVoice.mExact)
-                {
-                    const Delivery& delivery
-                        = sDeliveries[static_cast<std::size_t>(line->mVoice.mMood.value_or(Mood::Plain))];
-                    line->mEffect->feel(delivery.mStress, delivery.mBright, delivery.mGain, delivery.mBreath);
-                }
                 {
                     const std::lock_guard lineLock(line->mMutex);
                     line->mRate = rate;
@@ -1094,9 +1232,57 @@ namespace MWSound
                 const auto sink = [](void* user, const float* samples, std::size_t count) -> int {
                     return static_cast<Line*>(user)->add(samples, count);
                 };
-                const bool made = openmw_speech_say(model, voice.c_str(), line->mText.c_str(),
-                                      hash(line->mText), sink, line.get(), error.data(), error.size())
-                    != 0;
+
+                const Mood mood = line->mVoice.mMood.value_or(Mood::Plain);
+                std::vector<Sentence> sentences;
+                if (line->mVoice.mExact)
+                    sentences.push_back({ line->mText, mood });
+                else
+                    sentences = planSentences(line->mText, mood, line->mVoice.mFeeling);
+                bool made = true;
+                float usual = 0;
+                for (const Sentence& sentence : sentences)
+                {
+                    ThroatSettings throat = line->mVoice.mThroat;
+                    std::string voice = line->mVoice.mName;
+                    // A recording of somebody who feels that way is better than anything done to a plain one.
+                    bool acted = false;
+                    if (sentence.mMood != Mood::Plain)
+                    {
+                        std::string other = voice + "_" + std::string(getMoodName(sentence.mMood));
+                        if (load(other))
+                        {
+                            acted = true;
+                            usual = 0;
+                            voice = std::move(other);
+                        }
+                    }
+                    line->mPace.reset();
+                    float speed = 1;
+                    if (!line->mVoice.mExact)
+                    {
+                        Delivery delivery = sentence.mDelivery;
+                        if (acted)
+                            delivery = { 1.15f, 1.f, 1.f, 0.2f, 0.f, 0.f, 0.f };
+                        speed = delivery.mSpeed;
+                        line->mPace.emplace(speed);
+                        throat.mMelody = delivery.mMelody;
+                        throat.mPitch *= delivery.mPitch / speed;
+                        throat.mFormant /= speed;
+                        line->mEffect->feel(delivery.mStress, delivery.mBright, delivery.mGain, delivery.mBreath);
+                    }
+                    line->mThroat.reset();
+                    if (!throat.isPlain())
+                        line->mThroat = std::make_unique<Throat>(throat, static_cast<float>(rate), usual * speed);
+                    made = openmw_speech_say(model, voice.c_str(), sentence.mText.c_str(), hash(sentence.mText), sink,
+                               line.get(), error.data(), error.size())
+                        != 0;
+                    if (!made || line->mCancelled)
+                        break;
+                    line->endSentence();
+                    if (line->mThroat != nullptr && !acted)
+                        usual = line->mThroat->getUsual() / speed;
+                }
                 if (!made)
                     Log(Debug::Error) << "Failed to speak as " << line->mVoice.mName << ": " << error.data();
                 if (made)

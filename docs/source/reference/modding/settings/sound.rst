@@ -187,3 +187,12 @@ Sound Settings
    :location: :bdg-info:`In Game > Options > Audio`
 
    Made voices sound friendly, angry, sad or afraid, by what they say and how much the speaker likes the player.
+
+.. omw-setting::
+   :title: speech expressiveness
+   :type: float32
+   :range: 0 to 2
+   :default: 1.0
+   :location: :bdg-info:`In Game > Options > Audio`
+
+   How strongly made voices act what they say. Needs emotional speech.

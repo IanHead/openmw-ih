@@ -35,6 +35,7 @@ namespace MWSound
         std::string mEffect;
         bool mExact = false; // spoken without feeling
         std::optional<Mood> mMood = {};
+        float mFeeling = 1; // how strongly it is heard
     };
 
     /// Makes speech from text with a small neural network, on a thread of its own.

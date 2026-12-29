@@ -15,12 +15,18 @@ namespace MWSound
         constexpr float sFryRate = 55;
     }
 
-    Throat::Throat(const ThroatSettings& settings, float rate)
+    Throat::Throat(const ThroatSettings& settings, float rate, float usual)
         : mSettings(settings)
         , mRate(rate)
         , mHop(static_cast<std::size_t>(rate / 100))
         , mWindow(static_cast<std::size_t>(rate / 20))
     {
+        if (usual > 0)
+        {
+            mPitchCount = 50;
+            mPitchSum = usual * mPitchCount;
+            mLastPitch = usual;
+        }
     }
 
     float Throat::noise()

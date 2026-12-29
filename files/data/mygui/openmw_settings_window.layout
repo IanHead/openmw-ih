@@ -427,6 +427,24 @@
                         <UserString key="Caption_Text" value="#{OMWEngine:AudioEmotionalSpeechTooltip}"/>
                     </Widget>
                 </Widget>
+                <Widget type="AutoSizedTextBox" skin="NormalText" position="4 398 352 18" align="Left Top" name="ExpressivenessText">
+                    <UserString key="ToolTipType" value="Layout"/>
+                    <UserString key="ToolTipLayout" value="TextToolTip"/>
+                    <UserString key="Caption_Text" value="#{OMWEngine:AudioExpressivenessTooltip}"/>
+                </Widget>
+                <Widget type="ScrollBar" skin="MW_HScroll" position="4 420 352 18" align="HStretch Top">
+                    <Property key="Range" value="41"/>
+                    <Property key="Page" value="2"/>
+                    <Property key="WheelPage" value="2"/>
+                    <UserString key="SettingType" value="Slider"/>
+                    <UserString key="SettingCategory" value="Sound"/>
+                    <UserString key="SettingName" value="speech expressiveness"/>
+                    <UserString key="SettingValueType" value="Float"/>
+                    <UserString key="SettingMin" value="0"/>
+                    <UserString key="SettingMax" value="2"/>
+                    <UserString key="SettingLabelWidget" value="ExpressivenessText"/>
+                    <UserString key="SettingLabelCaption" value="AudioExpressivenessValue"/>
+                </Widget>
                 <Widget type="AutoSizedButton" skin="MW_Button" position="216 306 80 24" align="Left Top" name="VoicesButton">
                     <Property key="Caption" value="#{OMWEngine:VoicesOpen}"/>
                 </Widget>

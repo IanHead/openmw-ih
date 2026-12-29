@@ -227,7 +227,7 @@ namespace MWGui
         if (!mMaking.valid())
             mStatus->setCaptionWithReplacing(!ready ? "#{OMWEngine:VoicesNoModel}"
                     : mRecordings.empty()           ? "#{OMWEngine:VoicesNothing}"
-                                                    : "");
+                                                    : "#{OMWEngine:VoicesMoods}");
         update();
     }
 

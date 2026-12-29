@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
 <MyGUI type="Layout">
-    <Widget type="Window" skin="MW_DialogNoTransp" layer="Modal" position="0 0 560 516" align="Center" name="_Main">
+    <Widget type="Window" skin="MW_DialogNoTransp" layer="Modal" position="0 0 560 538" align="Center" name="_Main">
         <Property key="Visible" value="false"/>
 
         <Widget type="TextBox" skin="NormalText" position="14 12 524 18" align="Left Top">
             <Property key="Caption" value="#{OMWEngine:VoicesAddTitle}"/>
         </Widget>
-        <Widget type="EditBox" skin="MW_TextEditClient" position="14 38 524 40" align="Left Top">
+        <Widget type="EditBox" skin="MW_TextEditClient" position="14 38 524 62" align="Left Top">
             <Property key="Caption" value="#{OMWEngine:VoicesAddHint}"/>
             <Property key="FontName" value="Default"/>
             <Property key="TextAlign" value="Left Top"/>
@@ -16,10 +16,10 @@
             <Property key="MultiLine" value="true"/>
             <Property key="NeedKey" value="false"/>
         </Widget>
-        <Widget type="TextBox" skin="NormalText" position="14 82 524 18" align="Left Top" name="Folder"/>
+        <Widget type="TextBox" skin="NormalText" position="14 104 524 18" align="Left Top" name="Folder"/>
 
-        <Widget type="ListBox" skin="MW_List" position="14 108 524 160" align="Left Top" name="RecordingList"/>
-        <Widget type="HBox" position="14 276 524 28" align="Left Top">
+        <Widget type="ListBox" skin="MW_List" position="14 130 524 160" align="Left Top" name="RecordingList"/>
+        <Widget type="HBox" position="14 298 524 28" align="Left Top">
             <Property key="Spacing" value="8"/>
             <Widget type="AutoSizedButton" skin="MW_Button" name="FolderButton">
                 <Property key="Caption" value="#{OMWEngine:VoicesFolder}"/>
@@ -32,17 +32,17 @@
             </Widget>
         </Widget>
 
-        <Widget type="TextBox" skin="SandText" position="14 316 60 18" align="Left Top">
+        <Widget type="TextBox" skin="SandText" position="14 338 60 18" align="Left Top">
             <Property key="Caption" value="#{OMWEngine:VoicesName}"/>
         </Widget>
-        <Widget type="EditBox" skin="MW_TextEdit" position="80 312 300 24" align="Left Top" name="NameEdit"/>
+        <Widget type="EditBox" skin="MW_TextEdit" position="80 334 300 24" align="Left Top" name="NameEdit"/>
 
-        <Widget type="Button" skin="MW_Button" position="14 346 44 24" align="Left Top" name="PermissionButton"/>
-        <Widget type="TextBox" skin="SandText" position="66 350 472 18" align="Left Top">
+        <Widget type="Button" skin="MW_Button" position="14 368 44 24" align="Left Top" name="PermissionButton"/>
+        <Widget type="TextBox" skin="SandText" position="66 372 472 18" align="Left Top">
             <Property key="Caption" value="#{OMWEngine:VoicesPermission}"/>
         </Widget>
 
-        <Widget type="EditBox" skin="MW_TextEditClient" position="14 378 524 84" align="Left Top" name="Status">
+        <Widget type="EditBox" skin="MW_TextEditClient" position="14 400 524 84" align="Left Top" name="Status">
             <Property key="FontName" value="Default"/>
             <Property key="TextAlign" value="Left Top"/>
             <Property key="Static" value="true"/>
@@ -51,7 +51,7 @@
             <Property key="NeedKey" value="false"/>
         </Widget>
 
-        <Widget type="HBox" position="14 466 524 28" align="Left Top">
+        <Widget type="HBox" position="14 488 524 28" align="Left Top">
             <Property key="Spacing" value="8"/>
             <Widget type="Spacer"/>
             <Widget type="AutoSizedButton" skin="MW_Button" name="MakeButton">

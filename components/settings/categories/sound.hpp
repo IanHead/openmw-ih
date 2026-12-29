@@ -21,6 +21,8 @@ namespace Settings
         SettingValue<float> mVoiceVolume{ mIndex, "Sound", "voice volume", makeClampSanitizerFloat(0, 1) };
         SettingValue<bool> mSpokenDialogue{ mIndex, "Sound", "spoken dialogue" };
         SettingValue<bool> mEmotionalSpeech{ mIndex, "Sound", "emotional speech" };
+        SettingValue<float> mSpeechExpressiveness{ mIndex, "Sound", "speech expressiveness",
+            makeClampSanitizerFloat(0, 2) };
         SettingValue<bool> mSpeakRecordedLines{ mIndex, "Sound", "speak recorded lines" };
         SettingValue<float> mReverb{ mIndex, "Sound", "reverb", makeClampSanitizerFloat(0, 1) };
         SettingValue<int> mBufferCacheMin{ mIndex, "Sound", "buffer cache min", makeMaxSanitizerInt(1) };

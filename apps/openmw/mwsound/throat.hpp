@@ -25,7 +25,11 @@ namespace MWSound
     class Throat
     {
     public:
-        Throat(const ThroatSettings& settings, float rate);
+        /// \param usual the pitch of what was said before, or 0
+        Throat(const ThroatSettings& settings, float rate, float usual = 0);
+
+        /// The pitch around which the voice goes up and down, or 0.
+        float getUsual() const { return mPitchCount == 0 ? 0 : static_cast<float>(mPitchSum / mPitchCount); }
 
         /// Adds what is finished to \a out, some 80 ms less than was given.
         void add(std::span<const float> in, std::vector<float>& out);
