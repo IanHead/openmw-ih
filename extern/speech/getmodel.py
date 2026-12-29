@@ -12,8 +12,8 @@ MODEL, TOKENS = (
     "08ffc58775e62aad9409511b9591c9af626270f3",
 )
 # The voices, made with Pocket TTS from recordings that may be passed on: CC BY 4.0 or CC0, see CREDITS.md.
-VOICES = "https://github.com/IanHead/openmw-ih/releases/download/ih-2026.12.28/openmw-ih-voices.zip"
-VOICES_SHA256 = "f7a4a200908553e601d3a543a2faef9efa25cf044ccef733afcb14d0a9344cbe"
+VOICES = "https://github.com/IanHead/openmw-ih/releases/download/ih-2026.12.30/openmw-ih-voices.zip"
+VOICES_SHA256 = "691e41b18f6f9192f17491b8278135bd4e933e706053f899c8177f808d17daf3"
 UNUSED = ("mimi.encoder.", "mimi.encoder_transformer.", "mimi.downsample.", "flow_lm.speaker_proj_weight")
 
 # The model's config.json: Pocket TTS's english_18m_refl_2026-10.yaml in the terms of the library that runs it.

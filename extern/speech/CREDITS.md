@@ -9,11 +9,13 @@
   CC0. Used as it is, without effects.
 - The other voices, from [Kyutai's collection](https://huggingface.co/kyutai/tts-voices):
   - charles, eve, george, jane, mary and all that begin with `v_`: speakers of the
-    [VCTK corpus](https://datashare.ed.ac.uk/handle/10283/3443), University of Edinburgh, CC BY 4.0. Changed: made into
-    voice files for the speech model.
+    [VCTK corpus](https://datashare.ed.ac.uk/handle/10283/3443), University of Edinburgh, CC BY 4.0. Changed: see below.
   - all that begin with `d_`: given to the Unmute Voice Donation Project, CC0.
   - bill_boerst, caro_davy, peter_yearsley: LibriVox readers, from
     [Voice-Zero](https://github.com/OwenTyme/voice-zero), CC0.
+
+  Changed: made clearer, those that end in `_low` or `_high` lowered or raised in pitch, and made into voice files for
+  the speech model.
 - Part of the pronunciation list and the settings of most voice effects come from
   [LORKHAN](https://github.com/Dwemer-Dynamics/LORKHAN) by Dwemer Dynamics, GPL-3.0.
 
