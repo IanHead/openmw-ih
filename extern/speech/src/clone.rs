@@ -11,11 +11,19 @@ use std::path::Path;
 const RATE: usize = 24000;
 const MOST_SECONDS: usize = 30;
 const LEAST_SECONDS: usize = 2;
-/// Spoken to find out how loud the voice is.
-const LINES: [&str; 2] = [
+/// Spoken to find out how loud and how clear the voice is.
+const LINES: [&str; 6] = [
     "Welcome, outlander. Speak quickly, or leave me to my work.",
     "Have you seen a ring? It was my family's. I'm sure one of the guards took it.",
+    "Some say it was the blight, but I don't believe them.",
+    "If I see your face here one more time, I will call the guards.",
+    "The road follows the river, and the old bridge is just past the first farm.",
+    "She sells fresh fish, bread and cheese at the market.",
 ];
+/// The model makes a voice duller than its recording. This is how often the recording is made brighter to undo it.
+const TRIES: usize = 4;
+/// The middles of the parts of the sound that are compared, in Hz.
+const BANDS: [f64; 10] = [200.0, 500.0, 1000.0, 1700.0, 2500.0, 3500.0, 5000.0, 7000.0, 9000.0, 11000.0];
 
 /// Pocket TTS's `mimi` section for the encoder, which is larger than the decoder.
 fn encoder_config(decoder: &MimiConfig) -> MimiConfig {
@@ -37,38 +45,62 @@ pub fn make_voice(dir: &Path, weights: &Path, samples: &[f32], rate: usize) -> R
     if rate == 0 || samples.iter().any(|v| !v.is_finite()) {
         bail!("the recording cannot be read")
     }
-    let sound = prepare(resample(samples, rate, RATE))?;
+    let sound = resample(samples, rate, RATE);
+    prepare(sound.clone())?;
     let (speaker, vb, mut config) = Speaker::load(dir, weights)
         .context("Kyutai's file is damaged, or it is another one than languages/english_18m_refl_2026-10/model.safetensors")?;
     config.speaker_mimi = Some(SpeakerMimiConfig { prefix: "mimi".into(), mimi: encoder_config(&config.mimi) });
-    let voice = listen(&speaker, &vb, &config, sound)?;
+    let encoder = load_encoder(&vb, &config)?;
 
-    speaker.add_voice("new", &voice)?;
-    let (mut total, mut count) = (0.0, 0);
-    for line in LINES {
-        speaker.say("new", line, 1, &mut |part: &[f32]| {
-            total += part.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
-            count += part.len();
-            true
-        })?;
+    let wanted = bands(&[&sound]);
+    let mut gains = [0.0; BANDS.len()];
+    let mut best: Option<(f64, Vec<u8>, f32)> = None;
+    for _ in 0..TRIES {
+        let voice = listen(&speaker, &encoder, prepare(equalize(&sound, &gains))?)?;
+        speaker.add_voice("new", &voice)?;
+        let mut spoken = Vec::new();
+        for line in LINES {
+            let mut made = Vec::new();
+            speaker.say("new", line, 1, &mut |part: &[f32]| {
+                made.extend_from_slice(part);
+                true
+            })?;
+            spoken.push(made);
+        }
+        let count = spoken.iter().map(Vec::len).sum::<usize>().max(1);
+        let total = spoken.iter().flatten().map(|v| (*v as f64).powi(2)).sum::<f64>();
+        let level = (total / count as f64).sqrt() * 32768.0;
+        if level < 10.0 {
+            continue;
+        }
+        let made = bands(&spoken.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        let mut missing: [f64; BANDS.len()] = std::array::from_fn(|i| wanted[i] - made[i]);
+        // The pitch of the lines is not that of the recording.
+        missing[..2].fill(0.0);
+        let error = (missing[2..].iter().map(|v| v * v).sum::<f64>() / (BANDS.len() - 2) as f64).sqrt();
+        if best.as_ref().is_none_or(|best| error < best.0) {
+            best = Some((error, voice, level as f32));
+        }
+        for i in 0..BANDS.len() {
+            let beside = missing[i.saturating_sub(1)] + missing[(i + 1).min(BANDS.len() - 1)];
+            gains[i] = (gains[i] + 0.8 * (0.7 * missing[i] + 0.15 * beside)).clamp(-6.0, 12.0);
+        }
     }
-    let loudness = (total / count.max(1) as f64).sqrt() * 32768.0;
-    if loudness < 10.0 {
-        bail!("the new voice stays silent, try another recording")
-    }
-    Ok((voice, loudness as f32))
+    let Some((_, voice, loudness)) = best else { bail!("the new voice stays silent, try another recording") };
+    Ok((voice, loudness))
 }
 
-fn listen(speaker: &Speaker, vb: &xn::nn::Path<xn::CpuDevice>, config: &TTSConfig, sound: Vec<f32>) -> Result<Vec<u8>> {
+fn load_encoder(vb: &xn::nn::Path<xn::CpuDevice>, config: &TTSConfig) -> Result<MimiEnc<Cpu>> {
     // The file that everybody can download has nothing but zeros there.
     let first = vb.tensor("mimi.encoder.model.0.conv.weight", (64, 1, 7));
-    let heard: Tensor = match first {
-        Ok(first) if first.to_vec()?.iter().any(|v: &f32| *v != 0.0) => {
-            let encoder = MimiEnc::<Cpu>::load(vb, config)?;
-            encoder.encode_audio(&Tensor::from_vec(sound, (1, 1, ()), &xn::CPU)?)?
-        }
+    match first {
+        Ok(first) if first.to_vec()?.iter().any(|v: &f32| *v != 0.0) => Ok(MimiEnc::<Cpu>::load(vb, config)?),
         _ => bail!("this is the file without voice copying, it has to be the one from huggingface.co/kyutai/pocket-tts"),
-    };
+    }
+}
+
+fn listen(speaker: &Speaker, encoder: &MimiEnc<Cpu>, sound: Vec<f32>) -> Result<Vec<u8>> {
+    let heard: Tensor = encoder.encode_audio(&Tensor::from_vec(sound, (1, 1, ()), &xn::CPU)?)?;
     let model = &speaker.model;
     let mut state = model.init_flow_lm_state(1, model.voice_prompt_len(heard.dims3()?.1))?;
     model.prompt_audio(&mut state, &heard)?;
@@ -89,6 +121,100 @@ fn listen(speaker: &Speaker, vb: &xn::nn::Path<xn::CpuDevice>, config: &TTSConfi
         }
     }
     Ok(bytes)
+}
+
+/// How strong the parts of the sound are where somebody speaks, in dB against the lower four of them.
+fn bands(sounds: &[&[f32]]) -> [f64; BANDS.len()] {
+    const SIZE: usize = 1024;
+    let window: Vec<f64> =
+        (0..SIZE).map(|i| (std::f64::consts::PI * i as f64 / SIZE as f64).sin().powi(2)).collect();
+    let band = |bin: usize| {
+        let hertz = (bin * RATE) as f64 / SIZE as f64;
+        let above = BANDS.windows(2).take_while(|pair| hertz >= (pair[0] * pair[1]).sqrt()).count();
+        (hertz >= 100.0).then_some(above)
+    };
+    let mut sums = [1e-12; BANDS.len()];
+    for sound in sounds {
+        let frames: Vec<&[f32]> = sound.windows(SIZE).step_by(SIZE / 2).collect();
+        let loudest = frames.iter().map(|frame| loudness(frame)).fold(0f32, f32::max);
+        for frame in frames.iter().filter(|frame| loudness(frame) > 0.03 * loudest) {
+            let mut wave: Vec<(f64, f64)> = frame.iter().zip(&window).map(|(v, w)| (*v as f64 * w, 0.0)).collect();
+            fourier(&mut wave);
+            for (bin, (re, im)) in wave[..SIZE / 2].iter().enumerate() {
+                if let Some(band) = band(bin) {
+                    sums[band] += re * re + im * im;
+                }
+            }
+        }
+    }
+    let low: f64 = sums[..4].iter().sum();
+    sums.map(|sum| 10.0 * (sum / low).log10())
+}
+
+/// The usual fast one, for a power of two.
+fn fourier(wave: &mut [(f64, f64)]) {
+    let size = wave.len();
+    let shift = usize::BITS - size.trailing_zeros();
+    for i in 0..size {
+        let j = i.reverse_bits() >> shift;
+        if i < j {
+            wave.swap(i, j);
+        }
+    }
+    let mut half = 1;
+    while half < size {
+        let turns: Vec<(f64, f64)> =
+            (0..half).map(|k| (-std::f64::consts::PI * k as f64 / half as f64).sin_cos()).collect();
+        for part in wave.chunks_exact_mut(half * 2) {
+            let (left, right) = part.split_at_mut(half);
+            for ((a, b), (sin, cos)) in left.iter_mut().zip(right).zip(&turns) {
+                let turned = (b.0 * cos - b.1 * sin, b.0 * sin + b.1 * cos);
+                *b = (a.0 - turned.0, a.1 - turned.1);
+                *a = (a.0 + turned.0, a.1 + turned.1);
+            }
+        }
+        half *= 2;
+    }
+}
+
+/// Makes the parts of the sound louder by so many dB.
+fn equalize(sound: &[f32], gains: &[f64; BANDS.len()]) -> Vec<f32> {
+    if gains.iter().all(|gain| *gain == 0.0) {
+        return sound.to_vec();
+    }
+    const REACH: usize = 256;
+    const STEPS: usize = 512;
+    let gain_at = |hertz: f64| {
+        let next = BANDS.partition_point(|band| *band < hertz);
+        let decibels = if next == 0 {
+            gains[0]
+        } else if next == BANDS.len() {
+            gains[next - 1]
+        } else {
+            let part = (hertz - BANDS[next - 1]) / (BANDS[next] - BANDS[next - 1]);
+            gains[next - 1] + (gains[next] - gains[next - 1]) * part
+        };
+        10f64.powf(decibels / 20.0)
+    };
+    let curve: Vec<f64> = (0..STEPS).map(|k| gain_at((k as f64 + 0.5) * RATE as f64 / 2.0 / STEPS as f64)).collect();
+    let filter: Vec<f32> = (0..=REACH)
+        .map(|i| {
+            let turn = std::f64::consts::PI * i as f64 / STEPS as f64;
+            let sum: f64 = curve.iter().enumerate().map(|(k, gain)| gain * ((k as f64 + 0.5) * turn).cos()).sum();
+            let window = (std::f64::consts::FRAC_PI_2 * i as f64 / (REACH + 1) as f64).cos().powi(2);
+            (sum / STEPS as f64 * window) as f32
+        })
+        .collect();
+    let mut padded = vec![0.0; REACH];
+    padded.extend_from_slice(sound);
+    padded.resize(sound.len() + 2 * REACH, 0.0);
+    (0..sound.len())
+        .map(|i| {
+            let middle = i + REACH;
+            let sides: f32 = (1..=REACH).map(|k| (padded[middle - k] + padded[middle + k]) * filter[k]).sum();
+            padded[middle] * filter[0] + sides
+        })
+        .collect()
 }
 
 fn loudness(part: &[f32]) -> f32 {
@@ -176,6 +302,19 @@ mod tests {
         }
         let gone = resample(&tone(15000.0, 48000, 1), 48000, RATE);
         assert!(loudness(&gone[500..gone.len() - 500]) < 0.002);
+    }
+
+    #[test]
+    fn equalizing_does_what_it_says() {
+        let mut sound = tone(500.0, RATE, 2);
+        sound.iter_mut().zip(tone(3500.0, RATE, 2)).for_each(|(a, b)| *a += b * 0.1);
+        let mut gains = [0.0; BANDS.len()];
+        gains[5] = 6.0;
+        let (before, after) = (bands(&[&sound]), bands(&[&equalize(&sound, &gains)]));
+        assert!((before[5] + 20.0).abs() < 0.2, "{before:?}");
+        assert!((after[5] - before[5] - 6.0).abs() < 0.3, "{before:?} {after:?}");
+        assert_eq!(equalize(&sound, &[0.0; BANDS.len()]), sound);
+        assert!(bands(&[&[]]).iter().all(|v| v.is_finite()));
     }
 
     #[test]
