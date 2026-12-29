@@ -16,14 +16,13 @@ namespace MWSound
         float mMelody = 1; // how far the pitch goes up and down
         float mFry = 0; // creak: slow uneven pulses. 1 is the usual amount for the voice, more for high ones.
         float mLift = 1; // also of the pitch, but of a voice that acts: its resonances go along a little
-        float mHarsh = 0; // roughness, only in the most stressed syllable of a phrase
-        float mAir = 0; // whisper mixed into the voice, most of it where the voice is weak
+        float mEmphasis = 0; // the most stressed syllable of a phrase is higher, louder and longer, 0 to 1
         float mGrowl = 0; // every second pulse is weaker, 0 to 1
         float mSpeed = 1; // of the speech, which changes nothing else
 
         bool isPlain() const
         {
-            return mPitch == 1 && mLift == 1 && mFormant == 1 && mMelody == 1 && mSpeed == 1 && mGrowl <= 0 && mHarsh <= 0 && mAir <= 0 && mFry <= 0;
+            return mPitch == 1 && mLift == 1 && mFormant == 1 && mMelody == 1 && mSpeed == 1 && mGrowl <= 0 && mEmphasis <= 0 && mFry <= 0;
         }
     };
 
@@ -65,7 +64,6 @@ namespace MWSound
         std::size_t mFirst = 0;
         double mNextBase = 0, mNextFry = 0;
         bool mWeak = false;
-        float mForce = 0, mUsualForce = 0;
         struct Stress
         {
             double mAt, mWidth;
@@ -74,23 +72,17 @@ namespace MWSound
         std::vector<Stress> mStresses;
         std::vector<float> mLoud; // for every hop
         std::size_t mPlanned = 0; // hops whose stresses are known
-        std::uint32_t mPulse = 0;
-        std::vector<float> mRough;
-        float mRough1 = 0, mRough2 = 0;
         struct Point
         {
             double mOut, mIn;
         };
         std::vector<Point> mMap; // which moment of the line is heard when
         double mSource = 0;
-        std::vector<float> mWhisper;
-        float mHigh1 = 0, mHigh2 = 0;
         float mPowerBase = 0, mPowerFry = 0;
         std::uint32_t mNoise = 1;
 
         float noise();
         double sourceAt(double out) const;
-        float weaknessOf(const Mark& mark, float period);
         float stressAt(double at) const;
         void planStresses(bool last);
         void findStresses(std::size_t begin, std::size_t end);

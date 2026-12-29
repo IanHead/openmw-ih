@@ -672,18 +672,17 @@ namespace MWSound
             float mMelody, mPitch, mSpeed;
             float mStress; // how much louder the loud words get
             float mBright, mGain; // in dB
-            float mBreath;
-            float mHarsh; // growl of the stressed syllables
+            float mEmphasis; // of the most stressed syllable
         };
         // By Mood. Many voices were recorded reading books, so that even the plain one is livelier than they are.
         // The directions are those of Scherer (2003), Vocal communication of emotion. Sad is grief, which is high, and
         // not the low and flat voice of somebody who has given up (Xu 2023, Phonetics of emotion).
         constexpr Delivery sDeliveries[] = {
-            { 1.45f, 1.f, 1.03f, 0.3f, 0.5f, 0.f, 0.f, 0.f },
-            { 1.8f, 1.12f, 1.08f, 0.35f, 2.f, 0.f, 0.f, 0.f },
-            { 1.6f, 1.12f, 1.17f, 0.5f, 5.f, 0.f, 0.f, 0.6f },
-            { 1.1f, 1.07f, 0.88f, 0.15f, -3.f, -2.f, 0.9f, 0.f },
-            { 1.6f, 1.2f, 1.2f, 0.4f, 2.f, -1.f, 0.5f, 0.f },
+            { 1.45f, 1.f, 1.03f, 0.3f, 0.5f, 0.f, 0.f },
+            { 1.8f, 1.12f, 1.08f, 0.35f, 2.f, 0.f, 0.f },
+            { 1.6f, 1.12f, 1.17f, 0.5f, 5.f, 0.f, 1.f },
+            { 1.1f, 1.07f, 0.88f, 0.15f, -3.f, -2.f, 0.f },
+            { 1.6f, 1.2f, 1.2f, 0.4f, 2.f, -1.f, 0.f },
         };
 
         struct Sentence
@@ -742,8 +741,6 @@ namespace MWSound
                     delivery.mStress += 0.1f;
                     delivery.mGain += sad ? 0.3f : 0.8f;
                     delivery.mBright += sad ? 0.f : 1.f;
-                    if (sentence.mMood == Mood::Angry)
-                        delivery.mHarsh += 0.1f;
                 }
                 else if (end.find('?') != std::string_view::npos)
                 {
@@ -778,8 +775,7 @@ namespace MWSound
                 delivery.mStress = std::min(delivery.mStress * strength, 0.7f);
                 delivery.mBright = std::clamp(delivery.mBright * strength, -6.f, 6.f);
                 delivery.mGain = std::clamp(delivery.mGain * strength, -4.f, 3.f);
-                delivery.mBreath = std::min(delivery.mBreath * strength, 1.5f);
-                delivery.mHarsh = std::min(delivery.mHarsh * strength, 0.9f);
+                delivery.mEmphasis = std::min(delivery.mEmphasis * strength, 1.2f);
                 sentence.mDelivery = delivery;
             }
             return result;
@@ -1222,12 +1218,11 @@ namespace MWSound
                     {
                         Delivery delivery = sentence.mDelivery;
                         if (acted)
-                            delivery = { 1.15f, 1.f, 1.f, 0.2f, 0.f, 0.f, 0.f, 0.f };
+                            delivery = { 1.15f, 1.f, 1.f, 0.2f, 0.f, 0.f, 0.f };
                         throat.mMelody = delivery.mMelody;
                         throat.mLift = delivery.mPitch;
                         throat.mSpeed = delivery.mSpeed;
-                        throat.mHarsh = delivery.mHarsh;
-                        throat.mAir = delivery.mBreath;
+                        throat.mEmphasis = delivery.mEmphasis;
                         line->mEffect->feel(delivery.mStress, delivery.mBright, delivery.mGain);
                     }
                     line->mThroat.reset();
